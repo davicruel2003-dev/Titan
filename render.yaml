@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: titan-vision-ai
+    runtime: python
+    plan: free
+    region: oregon
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: bash scripts/render_start.sh
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: TITAN_CONNECT
+        value: "1"
+      - key: APP_PASSWORD
+        sync: false

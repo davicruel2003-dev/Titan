@@ -1,0 +1,4164 @@
+{
+  "verdict": "LIMITE DE ACERTIVIDADE COMPLETO",
+  "reason": "A busca de 27370 configurações no desenvolvimento acha fatias seletivas com limite inferior de Wilson alto e n pequeno. Essas fatias não se repetem no holdout congelado. Nenhuma sobrevive a Bonferroni. O teto de Fano fica entre cerca de 0,51 e 0,52. PBO da CSCV é 0,47. Limite declarado.",
+  "holdout_sha256": "5f511b5e025adbf7b7a07e1110297e11ad918c5bf4467a8389589442a1085d2f",
+  "n_configs": 27370,
+  "bonferroni_alpha": 1.8268176835951773e-06,
+  "learning_curve": {
+    "0": {
+      "best_wilson_lb": 0.514171881578922,
+      "n_eligible": 250
+    },
+    "1": {
+      "best_wilson_lb": 0.5261324102277726,
+      "n_eligible": 1200
+    },
+    "2": {
+      "best_wilson_lb": 0.746755353906559,
+      "n_eligible": 15903
+    },
+    "3": {
+      "best_wilson_lb": 0.5855516283549665,
+      "n_eligible": 1200
+    },
+    "4": {
+      "best_wilson_lb": 0.6162261423525959,
+      "n_eligible": 2510
+    }
+  },
+  "gain_round4_minus_round1": 0.0900937321248233,
+  "directional_dependence_any_asset": true,
+  "fano_ceilings": {
+    "ADAUSDT.OTC": 0.5125088761529195,
+    "BTCUSDT.OTC": 0.5109822121334013,
+    "ETHUSDT.OTC": 0.5139541719153107,
+    "SOLUSDT.OTC": 0.5141890539939082,
+    "XRPUSDT.OTC": 0.5137482273487128,
+    "EURUSD.OTC": 0.5129876287646153,
+    "GBPUSD.OTC": 0.5094044863038771,
+    "EURGBP.OTC": 0.5116338016467004,
+    "USDJPY.OTC": 0.5155272535440636,
+    "GOOGLUSDT.OTC": 0.5139567649235091
+  },
+  "fano_max": 0.5155272535440636,
+  "predictability": {
+    "ADAUSDT.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 11.460261069329803,
+          "pvalue": 0.32280053589344654,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 11.003930315857668,
+          "pvalue": 0.3572118759382811,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": -1.0737073898037313,
+          "pvalue": 0.2829538482597307,
+          "n": 34744,
+          "runs": 17246,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 0.9929165028666775,
+          "stat": -1.3203456247601566,
+          "pvalue": 0.186719649158269,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 0.9858148385719997,
+          "stat": -0.893861360412192,
+          "pvalue": 0.37139607380720063,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.5020011256331687,
+          "null_mean": 0.4999093239947471,
+          "pvalue": 0.205,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.022789577393963034,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.294765190407732,
+        "normalized": 0.9367067210979851,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 1.4903736226479225e-05,
+        "h_y": 0.9999994160121428,
+        "h_cond": 0.9999845122759163,
+        "accuracy_ceiling": 0.5023168118035958,
+        "n": 33342
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.00045094582689664264,
+        "h_y": 0.9999994160121428,
+        "h_cond": 0.9995484701852462,
+        "accuracy_ceiling": 0.5125088761529195,
+        "n": 33342
+      },
+      "fano_accuracy_ceiling": 0.5125088761529195,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1380,
+          "hits": 686,
+          "p_value": 0.5852538513603853
+        },
+        {
+          "hour": 1,
+          "n": 1375,
+          "hits": 718,
+          "p_value": 0.049979991015787206
+        },
+        {
+          "hour": 2,
+          "n": 1382,
+          "hits": 661,
+          "p_value": 0.9467337469831503
+        },
+        {
+          "hour": 3,
+          "n": 1372,
+          "hits": 679,
+          "p_value": 0.6472715069443634
+        },
+        {
+          "hour": 4,
+          "n": 1390,
+          "hits": 722,
+          "p_value": 0.0737536125047169
+        },
+        {
+          "hour": 5,
+          "n": 1383,
+          "hits": 702,
+          "p_value": 0.28614315549185454
+        },
+        {
+          "hour": 6,
+          "n": 1382,
+          "hits": 685,
+          "p_value": 0.6265748698172078
+        },
+        {
+          "hour": 7,
+          "n": 1379,
+          "hits": 687,
+          "p_value": 0.5535534304672087
+        },
+        {
+          "hour": 8,
+          "n": 1394,
+          "hits": 704,
+          "p_value": 0.3538413485831008
+        },
+        {
+          "hour": 9,
+          "n": 1370,
+          "hits": 722,
+          "p_value": 0.022789577393963034
+        },
+        {
+          "hour": 10,
+          "n": 1387,
+          "hits": 691,
+          "p_value": 0.5533996915772426
+        },
+        {
+          "hour": 11,
+          "n": 1450,
+          "hits": 731,
+          "p_value": 0.3763294110060973
+        },
+        {
+          "hour": 12,
+          "n": 1452,
+          "hits": 734,
+          "p_value": 0.3372825030857467
+        },
+        {
+          "hour": 13,
+          "n": 1442,
+          "hits": 736,
+          "p_value": 0.21475775805553265
+        },
+        {
+          "hour": 14,
+          "n": 1402,
+          "hits": 680,
+          "p_value": 0.8690042028089289
+        },
+        {
+          "hour": 15,
+          "n": 1375,
+          "hits": 686,
+          "p_value": 0.5322408440091116
+        },
+        {
+          "hour": 16,
+          "n": 1376,
+          "hits": 665,
+          "p_value": 0.8925265224152361
+        },
+        {
+          "hour": 17,
+          "n": 1363,
+          "hits": 677,
+          "p_value": 0.5962986356958648
+        },
+        {
+          "hour": 18,
+          "n": 1387,
+          "hits": 705,
+          "p_value": 0.26842781180645525
+        },
+        {
+          "hour": 19,
+          "n": 1384,
+          "hits": 715,
+          "p_value": 0.10813867486244144
+        },
+        {
+          "hour": 20,
+          "n": 1386,
+          "hits": 670,
+          "p_value": 0.8916954672336865
+        },
+        {
+          "hour": 21,
+          "n": 1383,
+          "hits": 687,
+          "p_value": 0.5956133841477764
+        },
+        {
+          "hour": 22,
+          "n": 1370,
+          "hits": 668,
+          "p_value": 0.8208432634902134
+        },
+        {
+          "hour": 23,
+          "n": 1378,
+          "hits": 675,
+          "p_value": 0.7746598782746352
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 33341,
+          "hits": 16055,
+          "p_value": 0.9999999999921723,
+          "hit_rate": 0.4815392459734261
+        },
+        {
+          "k": 2,
+          "n": 16054,
+          "hits": 7689,
+          "p_value": 0.9999999522944408,
+          "hit_rate": 0.47894605705743115
+        },
+        {
+          "k": 3,
+          "n": 7689,
+          "hits": 3766,
+          "p_value": 0.9633100366825154,
+          "hit_rate": 0.4897906099622838
+        },
+        {
+          "k": 4,
+          "n": 3766,
+          "hits": 1860,
+          "p_value": 0.7732459854196254,
+          "hit_rate": 0.49389272437599574
+        },
+        {
+          "k": 5,
+          "n": 1860,
+          "hits": 894,
+          "p_value": 0.9524868768005313,
+          "hit_rate": 0.4806451612903226
+        },
+        {
+          "k": 6,
+          "n": 894,
+          "hits": 427,
+          "p_value": 0.9095191992971039,
+          "hit_rate": 0.47762863534675615
+        }
+      ],
+      "zero_return_fraction": 0.04035229104305779,
+      "min_tick": 9.999999999998899e-05,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.04035229104305779,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "BTCUSDT.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 7.192028915422802,
+          "pvalue": 0.707200405013715,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 6.275418990922176,
+          "pvalue": 0.7916172734294183,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": 0.9014526210493847,
+          "pvalue": 0.36734771399684396,
+          "n": 34744,
+          "runs": 17457,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 0.992071659117671,
+          "stat": -1.4778223239966397,
+          "pvalue": 0.13945534145616736,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 0.9821884518500948,
+          "stat": -1.1223738792915443,
+          "pvalue": 0.26170350576653567,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.49756785539533144,
+          "null_mean": 0.4998134876090148,
+          "pvalue": 0.785,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.07466714273685893,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.312206745104392,
+        "normalized": 0.940510799036227,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 1.7073007909651494e-05,
+        "h_y": 0.9999994974191265,
+        "h_cond": 0.9999824244112169,
+        "accuracy_ceiling": 0.5024680377165658,
+        "n": 34743
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0003474941430479106,
+        "h_y": 0.9999994621917327,
+        "h_cond": 0.9996519680486848,
+        "accuracy_ceiling": 0.5109822121334013,
+        "n": 34744
+      },
+      "fano_accuracy_ceiling": 0.5109822121334013,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1440,
+          "hits": 700,
+          "p_value": 0.8540797274281058
+        },
+        {
+          "hour": 1,
+          "n": 1430,
+          "hits": 703,
+          "p_value": 0.7371759053843789
+        },
+        {
+          "hour": 2,
+          "n": 1440,
+          "hits": 713,
+          "p_value": 0.643910941372388
+        },
+        {
+          "hour": 3,
+          "n": 1440,
+          "hits": 725,
+          "p_value": 0.39607369589794905
+        },
+        {
+          "hour": 4,
+          "n": 1440,
+          "hits": 739,
+          "p_value": 0.15831964959801625
+        },
+        {
+          "hour": 5,
+          "n": 1440,
+          "hits": 680,
+          "p_value": 0.9824925094901689
+        },
+        {
+          "hour": 6,
+          "n": 1439,
+          "hits": 731,
+          "p_value": 0.2721532047834756
+        },
+        {
+          "hour": 7,
+          "n": 1440,
+          "hits": 723,
+          "p_value": 0.4371835305814461
+        },
+        {
+          "hour": 8,
+          "n": 1440,
+          "hits": 704,
+          "p_value": 0.8004624017258817
+        },
+        {
+          "hour": 9,
+          "n": 1440,
+          "hits": 739,
+          "p_value": 0.15831964959801625
+        },
+        {
+          "hour": 10,
+          "n": 1440,
+          "hits": 730,
+          "p_value": 0.29908072634176475
+        },
+        {
+          "hour": 11,
+          "n": 1500,
+          "hits": 755,
+          "p_value": 0.3981267073688206
+        },
+        {
+          "hour": 12,
+          "n": 1500,
+          "hits": 760,
+          "p_value": 0.3027883081676721
+        },
+        {
+          "hour": 13,
+          "n": 1500,
+          "hits": 744,
+          "p_value": 0.621658177494663
+        },
+        {
+          "hour": 14,
+          "n": 1455,
+          "hits": 755,
+          "p_value": 0.07466714273685893
+        },
+        {
+          "hour": 15,
+          "n": 1440,
+          "hits": 698,
+          "p_value": 0.8768741501537365
+        },
+        {
+          "hour": 16,
+          "n": 1440,
+          "hits": 740,
+          "p_value": 0.1459202725718951
+        },
+        {
+          "hour": 17,
+          "n": 1440,
+          "hits": 721,
+          "p_value": 0.478983625902781
+        },
+        {
+          "hour": 18,
+          "n": 1440,
+          "hits": 704,
+          "p_value": 0.8004624017258817
+        },
+        {
+          "hour": 19,
+          "n": 1440,
+          "hits": 728,
+          "p_value": 0.33664498982999835
+        },
+        {
+          "hour": 20,
+          "n": 1440,
+          "hits": 733,
+          "p_value": 0.24662143056966068
+        },
+        {
+          "hour": 21,
+          "n": 1440,
+          "hits": 709,
+          "p_value": 0.7189586949822758
+        },
+        {
+          "hour": 22,
+          "n": 1440,
+          "hits": 734,
+          "p_value": 0.2302983093523865
+        },
+        {
+          "hour": 23,
+          "n": 1440,
+          "hits": 719,
+          "p_value": 0.521016374097219
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 34743,
+          "hits": 17287,
+          "p_value": 0.817711432270714,
+          "hit_rate": 0.49756785539533144
+        },
+        {
+          "k": 2,
+          "n": 17286,
+          "hits": 8568,
+          "p_value": 0.8730422757196412,
+          "hit_rate": 0.49566122874002083
+        },
+        {
+          "k": 3,
+          "n": 8567,
+          "hits": 4247,
+          "p_value": 0.7848545302183185,
+          "hit_rate": 0.4957394653904517
+        },
+        {
+          "k": 4,
+          "n": 4247,
+          "hits": 2116,
+          "p_value": 0.5910204542128936,
+          "hit_rate": 0.4982340475629856
+        },
+        {
+          "k": 5,
+          "n": 2116,
+          "hits": 1068,
+          "p_value": 0.33186011482279965,
+          "hit_rate": 0.504725897920605
+        },
+        {
+          "k": 6,
+          "n": 1068,
+          "hits": 552,
+          "p_value": 0.13532169462485077,
+          "hit_rate": 0.5168539325842697
+        }
+      ],
+      "zero_return_fraction": 0.0,
+      "min_tick": 0.00999999999476131,
+      "tick_multiple_fraction": 0.09699516463274234,
+      "repeated_close_fraction": 0.0,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "ETHUSDT.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 9.154986121263542,
+          "pvalue": 0.5174608094542736,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 11.525928384900055,
+          "pvalue": 0.31803576945688716,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": -0.41775432920883165,
+          "pvalue": 0.6761267456439493,
+          "n": 34744,
+          "runs": 17334,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 1.0007627887354693,
+          "stat": 0.14218185601507313,
+          "pvalue": 0.8869363629847142,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 0.9982061987151774,
+          "stat": -0.1130342904378738,
+          "pvalue": 0.9100033695784474,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.5010691169671753,
+          "null_mean": 0.4998347202958853,
+          "pvalue": 0.345,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.028889785561798442,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.3044058635412865,
+        "normalized": 0.9388093932860428,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 2.8577686270292446e-05,
+        "h_y": 0.9999999994000548,
+        "h_cond": 0.9999714217137845,
+        "accuracy_ceiling": 0.5031471278744988,
+        "n": 34675
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0005619129793856814,
+        "h_y": 1.0,
+        "h_cond": 0.9994380870206143,
+        "accuracy_ceiling": 0.5139541719153107,
+        "n": 34676
+      },
+      "fano_accuracy_ceiling": 0.5139541719153107,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1434,
+          "hits": 728,
+          "p_value": 0.28063286169149115
+        },
+        {
+          "hour": 1,
+          "n": 1428,
+          "hits": 713,
+          "p_value": 0.5211044113774804
+        },
+        {
+          "hour": 2,
+          "n": 1435,
+          "hits": 722,
+          "p_value": 0.4061020145700108
+        },
+        {
+          "hour": 3,
+          "n": 1437,
+          "hits": 701,
+          "p_value": 0.8220727975812322
+        },
+        {
+          "hour": 4,
+          "n": 1437,
+          "hits": 736,
+          "p_value": 0.1779272024187678
+        },
+        {
+          "hour": 5,
+          "n": 1437,
+          "hits": 721,
+          "p_value": 0.44753207570755804
+        },
+        {
+          "hour": 6,
+          "n": 1435,
+          "hits": 725,
+          "p_value": 0.346062562560686
+        },
+        {
+          "hour": 7,
+          "n": 1439,
+          "hits": 737,
+          "p_value": 0.1780944488933649
+        },
+        {
+          "hour": 8,
+          "n": 1437,
+          "hits": 754,
+          "p_value": 0.03053651895432974
+        },
+        {
+          "hour": 9,
+          "n": 1437,
+          "hits": 737,
+          "p_value": 0.16451913409776286
+        },
+        {
+          "hour": 10,
+          "n": 1437,
+          "hits": 683,
+          "p_value": 0.9694634810456703
+        },
+        {
+          "hour": 11,
+          "n": 1497,
+          "hits": 750,
+          "p_value": 0.4690980824146711
+        },
+        {
+          "hour": 12,
+          "n": 1498,
+          "hits": 768,
+          "p_value": 0.1630965973869103
+        },
+        {
+          "hour": 13,
+          "n": 1498,
+          "hits": 725,
+          "p_value": 0.892545908602338
+        },
+        {
+          "hour": 14,
+          "n": 1451,
+          "hits": 727,
+          "p_value": 0.4686130699574972
+        },
+        {
+          "hour": 15,
+          "n": 1440,
+          "hits": 727,
+          "p_value": 0.356089058627612
+        },
+        {
+          "hour": 16,
+          "n": 1439,
+          "hits": 728,
+          "p_value": 0.3270242881362406
+        },
+        {
+          "hour": 17,
+          "n": 1440,
+          "hits": 756,
+          "p_value": 0.028889785561798442
+        },
+        {
+          "hour": 18,
+          "n": 1434,
+          "hits": 706,
+          "p_value": 0.7193671383085088
+        },
+        {
+          "hour": 19,
+          "n": 1438,
+          "hits": 701,
+          "p_value": 0.8287768521662175
+        },
+        {
+          "hour": 20,
+          "n": 1437,
+          "hits": 667,
+          "p_value": 0.9967073649933076
+        },
+        {
+          "hour": 21,
+          "n": 1439,
+          "hits": 709,
+          "p_value": 0.7100705528531789
+        },
+        {
+          "hour": 22,
+          "n": 1435,
+          "hits": 706,
+          "p_value": 0.7281270449173287
+        },
+        {
+          "hour": 23,
+          "n": 1437,
+          "hits": 711,
+          "p_value": 0.6538357549859397
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 34676,
+          "hits": 17341,
+          "p_value": 0.4871479715534187,
+          "hit_rate": 0.5000865151689929
+        },
+        {
+          "k": 2,
+          "n": 17341,
+          "hits": 8560,
+          "p_value": 0.9533503005585876,
+          "hit_rate": 0.4936278184649098
+        },
+        {
+          "k": 3,
+          "n": 8560,
+          "hits": 4259,
+          "p_value": 0.6750692431196053,
+          "hit_rate": 0.4975467289719626
+        },
+        {
+          "k": 4,
+          "n": 4259,
+          "hits": 2127,
+          "p_value": 0.5305352540195332,
+          "hit_rate": 0.4994130077482977
+        },
+        {
+          "k": 5,
+          "n": 2127,
+          "hits": 1059,
+          "p_value": 0.5773605176089873,
+          "hit_rate": 0.4978843441466855
+        },
+        {
+          "k": 6,
+          "n": 1059,
+          "hits": 519,
+          "p_value": 0.7406382485345817,
+          "hit_rate": 0.49008498583569404
+        }
+      ],
+      "zero_return_fraction": 0.00195717246143219,
+      "min_tick": 0.009999999999763531,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.00195717246143219,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "SOLUSDT.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 7.3423482334543575,
+          "pvalue": 0.6927779425325825,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 11.841309178048446,
+          "pvalue": 0.29581751557034813,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": 0.6408408723386243,
+          "pvalue": 0.521626074789302,
+          "n": 34744,
+          "runs": 17428,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 1.00045684663286,
+          "stat": 0.0851550359278901,
+          "pvalue": 0.9321381368129843,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 1.0044398238328678,
+          "stat": 0.2797703072595294,
+          "pvalue": 0.7796537337147957,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.4983350832458377,
+          "null_mean": 0.49989350532473376,
+          "pvalue": 0.7,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.027677032782043254,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.303148227260477,
+        "normalized": 0.9385350974154417,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 6.585763880684325e-05,
+        "h_y": 0.9999879655587989,
+        "h_cond": 0.999922107919992,
+        "accuracy_ceiling": 0.5051956570313192,
+        "n": 34031
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0005687839209747025,
+        "h_y": 0.9999877924954599,
+        "h_cond": 0.9994190085744852,
+        "accuracy_ceiling": 0.5141890539939082,
+        "n": 34032
+      },
+      "fano_accuracy_ceiling": 0.5141890539939082,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1412,
+          "hits": 714,
+          "p_value": 0.3351278733375852
+        },
+        {
+          "hour": 1,
+          "n": 1402,
+          "hits": 736,
+          "p_value": 0.03077707151296627
+        },
+        {
+          "hour": 2,
+          "n": 1417,
+          "hits": 721,
+          "p_value": 0.25330258404589734
+        },
+        {
+          "hour": 3,
+          "n": 1418,
+          "hits": 692,
+          "p_value": 0.8167111484098325
+        },
+        {
+          "hour": 4,
+          "n": 1412,
+          "hits": 742,
+          "p_value": 0.027677032782043254
+        },
+        {
+          "hour": 5,
+          "n": 1403,
+          "hits": 694,
+          "p_value": 0.6555922440789758
+        },
+        {
+          "hour": 6,
+          "n": 1416,
+          "hits": 716,
+          "p_value": 0.33534719050212247
+        },
+        {
+          "hour": 7,
+          "n": 1407,
+          "hits": 713,
+          "p_value": 0.30624175263849596
+        },
+        {
+          "hour": 8,
+          "n": 1410,
+          "hits": 732,
+          "p_value": 0.07520513481072566
+        },
+        {
+          "hour": 9,
+          "n": 1414,
+          "hits": 709,
+          "p_value": 0.45764283030743036
+        },
+        {
+          "hour": 10,
+          "n": 1403,
+          "hits": 695,
+          "p_value": 0.6357298664296311
+        },
+        {
+          "hour": 11,
+          "n": 1476,
+          "hits": 770,
+          "p_value": 0.04787130256726979
+        },
+        {
+          "hour": 12,
+          "n": 1471,
+          "hits": 769,
+          "p_value": 0.04032719584438249
+        },
+        {
+          "hour": 13,
+          "n": 1476,
+          "hits": 761,
+          "p_value": 0.11558855425200754
+        },
+        {
+          "hour": 14,
+          "n": 1430,
+          "hits": 711,
+          "p_value": 0.5837726383294581
+        },
+        {
+          "hour": 15,
+          "n": 1403,
+          "hits": 694,
+          "p_value": 0.6555922440789758
+        },
+        {
+          "hour": 16,
+          "n": 1403,
+          "hits": 660,
+          "p_value": 0.9866506668342235
+        },
+        {
+          "hour": 17,
+          "n": 1413,
+          "hits": 695,
+          "p_value": 0.7296869931186573
+        },
+        {
+          "hour": 18,
+          "n": 1414,
+          "hits": 709,
+          "p_value": 0.45764283030743036
+        },
+        {
+          "hour": 19,
+          "n": 1415,
+          "hits": 690,
+          "p_value": 0.8239291467716333
+        },
+        {
+          "hour": 20,
+          "n": 1406,
+          "hits": 702,
+          "p_value": 0.521268727932374
+        },
+        {
+          "hour": 21,
+          "n": 1402,
+          "hits": 692,
+          "p_value": 0.6846447239674631
+        },
+        {
+          "hour": 22,
+          "n": 1406,
+          "hits": 693,
+          "p_value": 0.7031149788943155
+        },
+        {
+          "hour": 23,
+          "n": 1403,
+          "hits": 676,
+          "p_value": 0.9133338623743098
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 34031,
+          "hits": 16612,
+          "p_value": 0.9999939166234009,
+          "hit_rate": 0.48814316358614207
+        },
+        {
+          "k": 2,
+          "n": 16612,
+          "hits": 8107,
+          "p_value": 0.9989923327453949,
+          "hit_rate": 0.4880207079219841
+        },
+        {
+          "k": 3,
+          "n": 8107,
+          "hits": 3918,
+          "p_value": 0.9986929478788101,
+          "hit_rate": 0.4832860490933761
+        },
+        {
+          "k": 4,
+          "n": 3918,
+          "hits": 1908,
+          "p_value": 0.948401785676974,
+          "hit_rate": 0.4869831546707504
+        },
+        {
+          "k": 5,
+          "n": 1908,
+          "hits": 939,
+          "p_value": 0.753896503672092,
+          "hit_rate": 0.4921383647798742
+        },
+        {
+          "k": 6,
+          "n": 939,
+          "hits": 445,
+          "p_value": 0.9450957606589926,
+          "hit_rate": 0.4739084132055378
+        }
+      ],
+      "zero_return_fraction": 0.020492746949113516,
+      "min_tick": 0.009999999999990905,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.020492746949113516,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "XRPUSDT.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 4.7390634033193635,
+          "pvalue": 0.907913441460908,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 6.8903445059786455,
+          "pvalue": 0.7357549726578563,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": 0.5493412765375595,
+          "pvalue": 0.5827712657260636,
+          "n": 34744,
+          "runs": 17423,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 0.9986183076793835,
+          "stat": -0.25754389053235655,
+          "pvalue": 0.7967589378911533,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 1.0066723989893616,
+          "stat": 0.4204534201543055,
+          "pvalue": 0.6741542503306834,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.498895922272928,
+          "null_mean": 0.499966436037097,
+          "pvalue": 0.66,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.03189140411026936,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.305624323258436,
+        "normalized": 0.9390751445799647,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 9.506574221207487e-05,
+        "h_y": 0.9999937646824244,
+        "h_cond": 0.9998986989402123,
+        "accuracy_ceiling": 0.5059251540279499,
+        "n": 34353
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0005390881277227422,
+        "h_y": 0.999993640969584,
+        "h_cond": 0.9994545528418612,
+        "accuracy_ceiling": 0.5137482273487128,
+        "n": 34354
+      },
+      "fano_accuracy_ceiling": 0.5137482273487128,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1422,
+          "hits": 687,
+          "p_value": 0.8984717544954315
+        },
+        {
+          "hour": 1,
+          "n": 1417,
+          "hits": 678,
+          "p_value": 0.9474358908004616
+        },
+        {
+          "hour": 2,
+          "n": 1422,
+          "hits": 719,
+          "p_value": 0.3356745338502408
+        },
+        {
+          "hour": 3,
+          "n": 1423,
+          "hits": 704,
+          "p_value": 0.6545517905896395
+        },
+        {
+          "hour": 4,
+          "n": 1419,
+          "hits": 704,
+          "p_value": 0.614861478224783
+        },
+        {
+          "hour": 5,
+          "n": 1425,
+          "hits": 725,
+          "p_value": 0.25390032413763597
+        },
+        {
+          "hour": 6,
+          "n": 1420,
+          "hits": 732,
+          "p_value": 0.1214762536583156
+        },
+        {
+          "hour": 7,
+          "n": 1427,
+          "hits": 709,
+          "p_value": 0.5941558928303718
+        },
+        {
+          "hour": 8,
+          "n": 1426,
+          "hits": 748,
+          "p_value": 0.03189140411026936
+        },
+        {
+          "hour": 9,
+          "n": 1428,
+          "hits": 698,
+          "p_value": 0.8014494270868748
+        },
+        {
+          "hour": 10,
+          "n": 1415,
+          "hits": 714,
+          "p_value": 0.3648242453366828
+        },
+        {
+          "hour": 11,
+          "n": 1485,
+          "hits": 766,
+          "p_value": 0.11129910538388044
+        },
+        {
+          "hour": 12,
+          "n": 1489,
+          "hits": 731,
+          "p_value": 0.7579449469119923
+        },
+        {
+          "hour": 13,
+          "n": 1486,
+          "hits": 724,
+          "p_value": 0.8378762220492175
+        },
+        {
+          "hour": 14,
+          "n": 1437,
+          "hits": 692,
+          "p_value": 0.918962950377651
+        },
+        {
+          "hour": 15,
+          "n": 1420,
+          "hits": 684,
+          "p_value": 0.9161969353627042
+        },
+        {
+          "hour": 16,
+          "n": 1429,
+          "hits": 732,
+          "p_value": 0.17725570937625068
+        },
+        {
+          "hour": 17,
+          "n": 1425,
+          "hits": 718,
+          "p_value": 0.3853738090199521
+        },
+        {
+          "hour": 18,
+          "n": 1421,
+          "hits": 741,
+          "p_value": 0.05280951093203956
+        },
+        {
+          "hour": 19,
+          "n": 1420,
+          "hits": 724,
+          "p_value": 0.22872786925737754
+        },
+        {
+          "hour": 20,
+          "n": 1422,
+          "hits": 700,
+          "p_value": 0.7201908903557571
+        },
+        {
+          "hour": 21,
+          "n": 1426,
+          "hits": 741,
+          "p_value": 0.06904305126011046
+        },
+        {
+          "hour": 22,
+          "n": 1422,
+          "hits": 720,
+          "p_value": 0.3165620199493401
+        },
+        {
+          "hour": 23,
+          "n": 1428,
+          "hits": 737,
+          "p_value": 0.11174712280397603
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 34353,
+          "hits": 16945,
+          "p_value": 0.9937558207611589,
+          "hit_rate": 0.4932611416761273
+        },
+        {
+          "k": 2,
+          "n": 16944,
+          "hits": 8384,
+          "p_value": 0.9118262867455569,
+          "hit_rate": 0.4948064211520302
+        },
+        {
+          "k": 3,
+          "n": 8383,
+          "hits": 4130,
+          "p_value": 0.9104287737678681,
+          "hit_rate": 0.49266372420374566
+        },
+        {
+          "k": 4,
+          "n": 4130,
+          "hits": 2058,
+          "p_value": 0.586226117139971,
+          "hit_rate": 0.49830508474576274
+        },
+        {
+          "k": 5,
+          "n": 2058,
+          "hits": 986,
+          "p_value": 0.9710019148978706,
+          "hit_rate": 0.47910592808551994
+        },
+        {
+          "k": 6,
+          "n": 986,
+          "hits": 476,
+          "p_value": 0.8605470872045959,
+          "hit_rate": 0.4827586206896552
+        }
+      ],
+      "zero_return_fraction": 0.011224959705272854,
+      "min_tick": 9.999999999976694e-05,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.011224959705272854,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "EURUSD.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 11.495730867570664,
+          "pvalue": 0.3202209710775361,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 6.008045969093739,
+          "pvalue": 0.8145868043363309,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": -1.0626024634120237,
+          "pvalue": 0.2879622694157894,
+          "n": 34744,
+          "runs": 17261,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 1.0076091344246196,
+          "stat": 1.4183230622761764,
+          "pvalue": 0.15609646651554096,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 1.0010656814511791,
+          "stat": 0.0671526705248997,
+          "pvalue": 0.9464601634729248,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.5033317179549309,
+          "null_mean": 0.4997186212745335,
+          "pvalue": 0.09,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.029760438106564036,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.290224891662682,
+        "normalized": 0.935716462454793,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 3.85094154693455e-05,
+        "h_y": 0.9999962716075519,
+        "h_cond": 0.9999577621920825,
+        "accuracy_ceiling": 0.5038260117456297,
+        "n": 33869
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0004829323824555587,
+        "h_y": 0.9999961743631749,
+        "h_cond": 0.9995132419807193,
+        "accuracy_ceiling": 0.5129876287646153,
+        "n": 33870
+      },
+      "fano_accuracy_ceiling": 0.5129876287646153,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1412,
+          "hits": 684,
+          "p_value": 0.8791889241276118
+        },
+        {
+          "hour": 1,
+          "n": 1390,
+          "hits": 678,
+          "p_value": 0.8191027509333224
+        },
+        {
+          "hour": 2,
+          "n": 1405,
+          "hits": 676,
+          "p_value": 0.9213134553435998
+        },
+        {
+          "hour": 3,
+          "n": 1412,
+          "hits": 685,
+          "p_value": 0.868156107161618
+        },
+        {
+          "hour": 4,
+          "n": 1394,
+          "hits": 692,
+          "p_value": 0.6055871405659932
+        },
+        {
+          "hour": 5,
+          "n": 1400,
+          "hits": 703,
+          "p_value": 0.4363000304948653
+        },
+        {
+          "hour": 6,
+          "n": 1407,
+          "hits": 688,
+          "p_value": 0.7957245188037648
+        },
+        {
+          "hour": 7,
+          "n": 1416,
+          "hits": 725,
+          "p_value": 0.1831197359363379
+        },
+        {
+          "hour": 8,
+          "n": 1417,
+          "hits": 739,
+          "p_value": 0.052564109199538356
+        },
+        {
+          "hour": 9,
+          "n": 1402,
+          "hits": 721,
+          "p_value": 0.1426966218636999
+        },
+        {
+          "hour": 10,
+          "n": 1411,
+          "hits": 724,
+          "p_value": 0.16231092883028642
+        },
+        {
+          "hour": 11,
+          "n": 1460,
+          "hits": 766,
+          "p_value": 0.029760438106564036
+        },
+        {
+          "hour": 12,
+          "n": 1469,
+          "hits": 746,
+          "p_value": 0.27422287583220784
+        },
+        {
+          "hour": 13,
+          "n": 1461,
+          "hits": 732,
+          "p_value": 0.4687204491648844
+        },
+        {
+          "hour": 14,
+          "n": 1426,
+          "hits": 715,
+          "p_value": 0.45782075936204636
+        },
+        {
+          "hour": 15,
+          "n": 1405,
+          "hits": 698,
+          "p_value": 0.594876244524352
+        },
+        {
+          "hour": 16,
+          "n": 1397,
+          "hits": 690,
+          "p_value": 0.6753848359199989
+        },
+        {
+          "hour": 17,
+          "n": 1405,
+          "hits": 682,
+          "p_value": 0.8629829432987846
+        },
+        {
+          "hour": 18,
+          "n": 1399,
+          "hits": 701,
+          "p_value": 0.46803630228459914
+        },
+        {
+          "hour": 19,
+          "n": 1408,
+          "hits": 700,
+          "p_value": 0.5844147952291195
+        },
+        {
+          "hour": 20,
+          "n": 1397,
+          "hits": 694,
+          "p_value": 0.5951423188316026
+        },
+        {
+          "hour": 21,
+          "n": 1392,
+          "hits": 653,
+          "p_value": 0.9894178879501377
+        },
+        {
+          "hour": 22,
+          "n": 1396,
+          "hits": 707,
+          "p_value": 0.31498859510889554
+        },
+        {
+          "hour": 23,
+          "n": 1389,
+          "hits": 697,
+          "p_value": 0.44663853671141907
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 33869,
+          "hits": 16618,
+          "p_value": 0.999708666566265,
+          "hit_rate": 0.49065517139567155
+        },
+        {
+          "k": 2,
+          "n": 16618,
+          "hits": 8172,
+          "p_value": 0.9832275585079046,
+          "hit_rate": 0.4917559273077386
+        },
+        {
+          "k": 3,
+          "n": 8172,
+          "hits": 4038,
+          "p_value": 0.8558724644922515,
+          "hit_rate": 0.49412628487518356
+        },
+        {
+          "k": 4,
+          "n": 4038,
+          "hits": 1946,
+          "p_value": 0.9892070052760864,
+          "hit_rate": 0.48192174343734523
+        },
+        {
+          "k": 5,
+          "n": 1946,
+          "hits": 926,
+          "p_value": 0.9834499682295001,
+          "hit_rate": 0.47584789311408016
+        },
+        {
+          "k": 6,
+          "n": 926,
+          "hits": 447,
+          "p_value": 0.8535050605165795,
+          "hit_rate": 0.48272138228941686
+        }
+      ],
+      "zero_return_fraction": 0.025155422518996086,
+      "min_tick": 9.999999999998899e-05,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.025155422518996086,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "GBPUSD.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 12.365743301961322,
+          "pvalue": 0.2613240298841968,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 11.906711653833366,
+          "pvalue": 0.2913484787395351,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": 0.8722433169502364,
+          "pvalue": 0.38307565306192226,
+          "n": 34744,
+          "runs": 17442,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 0.9969670317994841,
+          "stat": -0.5653374623036732,
+          "pvalue": 0.5718442523423762,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 0.9869941289203654,
+          "stat": -0.819549758076077,
+          "pvalue": 0.4124728251868429,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.4978010979345485,
+          "null_mean": 0.49997573625307085,
+          "pvalue": 0.775,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.07491559191329222,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.303089513427084,
+        "normalized": 0.9385222916763797,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 3.4167107263893826e-05,
+        "h_y": 0.9999995409798454,
+        "h_cond": 0.9999653738725816,
+        "accuracy_ceiling": 0.5034641601130166,
+        "n": 33847
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0002547859128414487,
+        "h_y": 0.9999995743768346,
+        "h_cond": 0.9997447884639932,
+        "accuracy_ceiling": 0.5094044863038771,
+        "n": 33848
+      },
+      "fano_accuracy_ceiling": 0.5094044863038771,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1397,
+          "hits": 683,
+          "p_value": 0.796560657435648
+        },
+        {
+          "hour": 1,
+          "n": 1393,
+          "hits": 702,
+          "p_value": 0.3841019428564869
+        },
+        {
+          "hour": 2,
+          "n": 1406,
+          "hits": 730,
+          "p_value": 0.07491559191329222
+        },
+        {
+          "hour": 3,
+          "n": 1401,
+          "hits": 687,
+          "p_value": 0.764652215060363
+        },
+        {
+          "hour": 4,
+          "n": 1404,
+          "hits": 700,
+          "p_value": 0.5425071765569736
+        },
+        {
+          "hour": 5,
+          "n": 1403,
+          "hits": 706,
+          "p_value": 0.4050574461943822
+        },
+        {
+          "hour": 6,
+          "n": 1400,
+          "hits": 677,
+          "p_value": 0.890539385798685
+        },
+        {
+          "hour": 7,
+          "n": 1407,
+          "hits": 689,
+          "p_value": 0.7802764455600353
+        },
+        {
+          "hour": 8,
+          "n": 1406,
+          "hits": 685,
+          "p_value": 0.8314938681673827
+        },
+        {
+          "hour": 9,
+          "n": 1409,
+          "hits": 731,
+          "p_value": 0.07898183682874738
+        },
+        {
+          "hour": 10,
+          "n": 1400,
+          "hits": 697,
+          "p_value": 0.5636999695051363
+        },
+        {
+          "hour": 11,
+          "n": 1463,
+          "hits": 723,
+          "p_value": 0.6716427878262593
+        },
+        {
+          "hour": 12,
+          "n": 1451,
+          "hits": 730,
+          "p_value": 0.40661153541933037
+        },
+        {
+          "hour": 13,
+          "n": 1464,
+          "hits": 741,
+          "p_value": 0.3190212258672098
+        },
+        {
+          "hour": 14,
+          "n": 1425,
+          "hits": 710,
+          "p_value": 0.5526870952266361
+        },
+        {
+          "hour": 15,
+          "n": 1400,
+          "hits": 704,
+          "p_value": 0.41534800565318397
+        },
+        {
+          "hour": 16,
+          "n": 1405,
+          "hits": 705,
+          "p_value": 0.44694143602350966
+        },
+        {
+          "hour": 17,
+          "n": 1394,
+          "hits": 670,
+          "p_value": 0.9259553232365278
+        },
+        {
+          "hour": 18,
+          "n": 1401,
+          "hits": 715,
+          "p_value": 0.21923455584101736
+        },
+        {
+          "hour": 19,
+          "n": 1409,
+          "hits": 705,
+          "p_value": 0.4893731830396474
+        },
+        {
+          "hour": 20,
+          "n": 1405,
+          "hits": 706,
+          "p_value": 0.42592844916518513
+        },
+        {
+          "hour": 21,
+          "n": 1405,
+          "hits": 710,
+          "p_value": 0.3445127467945506
+        },
+        {
+          "hour": 22,
+          "n": 1407,
+          "hits": 707,
+          "p_value": 0.42598050417570443
+        },
+        {
+          "hour": 23,
+          "n": 1393,
+          "hits": 698,
+          "p_value": 0.4679676862289023
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 33847,
+          "hits": 16413,
+          "p_value": 0.9999999856879563,
+          "hit_rate": 0.48491742251898245
+        },
+        {
+          "k": 2,
+          "n": 16412,
+          "hits": 7950,
+          "p_value": 0.9999678687838114,
+          "hit_rate": 0.48440165732390933
+        },
+        {
+          "k": 3,
+          "n": 7950,
+          "hits": 3910,
+          "p_value": 0.9275807759919426,
+          "hit_rate": 0.4918238993710692
+        },
+        {
+          "k": 4,
+          "n": 3910,
+          "hits": 1907,
+          "p_value": 0.9376404113600132,
+          "hit_rate": 0.48772378516624043
+        },
+        {
+          "k": 5,
+          "n": 1907,
+          "hits": 916,
+          "p_value": 0.9570521637085208,
+          "hit_rate": 0.48033560566334554
+        },
+        {
+          "k": 6,
+          "n": 916,
+          "hits": 462,
+          "p_value": 0.39576380887853424,
+          "hit_rate": 0.5043668122270742
+        }
+      ],
+      "zero_return_fraction": 0.025788625374165323,
+      "min_tick": 9.999999999998899e-05,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.025788625374165323,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "EURGBP.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 7.392286522330235,
+          "pvalue": 0.6879638540297646,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 14.562301990115824,
+          "pvalue": 0.1488529542487696,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": -1.7408653378287102,
+          "pvalue": 0.08170718578895579,
+          "n": 34744,
+          "runs": 17193,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 1.0054279433001567,
+          "stat": 1.0117546535162671,
+          "pvalue": 0.3116553765889395,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 1.0024730694752444,
+          "stat": 0.15583758117636362,
+          "pvalue": 0.8761610470002468,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.5049574422648647,
+          "null_mean": 0.49977638121968326,
+          "pvalue": 0.025,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.08574453875584143,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.2917226125510854,
+        "normalized": 0.9360431218087503,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 9.123175786562854e-05,
+        "h_y": 0.9999907264531265,
+        "h_cond": 0.9998994946952608,
+        "accuracy_ceiling": 0.5059018366150009,
+        "n": 33747
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.00038143899088183275,
+        "h_y": 0.9999908796423418,
+        "h_cond": 0.99960944065146,
+        "accuracy_ceiling": 0.5116338016467004,
+        "n": 33748
+      },
+      "fano_accuracy_ceiling": 0.5116338016467004,
+      "directional_reject_bonferroni": false,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1399,
+          "hits": 675,
+          "p_value": 0.904910208309309
+        },
+        {
+          "hour": 1,
+          "n": 1370,
+          "hits": 665,
+          "p_value": 0.8600816946234752
+        },
+        {
+          "hour": 2,
+          "n": 1391,
+          "hits": 705,
+          "p_value": 0.30522315777980524
+        },
+        {
+          "hour": 3,
+          "n": 1397,
+          "hits": 692,
+          "p_value": 0.6360094882074041
+        },
+        {
+          "hour": 4,
+          "n": 1399,
+          "hits": 717,
+          "p_value": 0.17470132012822415
+        },
+        {
+          "hour": 5,
+          "n": 1394,
+          "hits": 715,
+          "p_value": 0.16747061382903272
+        },
+        {
+          "hour": 6,
+          "n": 1410,
+          "hits": 690,
+          "p_value": 0.7878360824369748
+        },
+        {
+          "hour": 7,
+          "n": 1406,
+          "hits": 712,
+          "p_value": 0.31559852526083454
+        },
+        {
+          "hour": 8,
+          "n": 1402,
+          "hits": 701,
+          "p_value": 0.5
+        },
+        {
+          "hour": 9,
+          "n": 1397,
+          "hits": 682,
+          "p_value": 0.8113571660185432
+        },
+        {
+          "hour": 10,
+          "n": 1402,
+          "hits": 705,
+          "p_value": 0.41540749282727174
+        },
+        {
+          "hour": 11,
+          "n": 1466,
+          "hits": 734,
+          "p_value": 0.47917065487670196
+        },
+        {
+          "hour": 12,
+          "n": 1447,
+          "hits": 694,
+          "p_value": 0.9395517034098377
+        },
+        {
+          "hour": 13,
+          "n": 1455,
+          "hits": 749,
+          "p_value": 0.12980922894524172
+        },
+        {
+          "hour": 14,
+          "n": 1424,
+          "hits": 734,
+          "p_value": 0.12180769416495885
+        },
+        {
+          "hour": 15,
+          "n": 1398,
+          "hits": 681,
+          "p_value": 0.8321831898899855
+        },
+        {
+          "hour": 16,
+          "n": 1408,
+          "hits": 691,
+          "p_value": 0.7558145757341945
+        },
+        {
+          "hour": 17,
+          "n": 1402,
+          "hits": 710,
+          "p_value": 0.3153552760325383
+        },
+        {
+          "hour": 18,
+          "n": 1391,
+          "hits": 721,
+          "p_value": 0.08574453875584143
+        },
+        {
+          "hour": 19,
+          "n": 1403,
+          "hits": 698,
+          "p_value": 0.5741237158187626
+        },
+        {
+          "hour": 20,
+          "n": 1396,
+          "hits": 692,
+          "p_value": 0.6259602162865612
+        },
+        {
+          "hour": 21,
+          "n": 1393,
+          "hits": 696,
+          "p_value": 0.5106876580105371
+        },
+        {
+          "hour": 22,
+          "n": 1400,
+          "hits": 681,
+          "p_value": 0.8450883133138125
+        },
+        {
+          "hour": 23,
+          "n": 1398,
+          "hits": 674,
+          "p_value": 0.9094313921167257
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 33747,
+          "hits": 16552,
+          "p_value": 0.9997675490983473,
+          "hit_rate": 0.4904732272498296
+        },
+        {
+          "k": 2,
+          "n": 16552,
+          "hits": 8066,
+          "p_value": 0.9994518200226779,
+          "hit_rate": 0.4873127114548091
+        },
+        {
+          "k": 3,
+          "n": 8066,
+          "hits": 3914,
+          "p_value": 0.9959755549595175,
+          "hit_rate": 0.4852467146045128
+        },
+        {
+          "k": 4,
+          "n": 3914,
+          "hits": 1886,
+          "p_value": 0.988388607642039,
+          "hit_rate": 0.48185998978027594
+        },
+        {
+          "k": 5,
+          "n": 1886,
+          "hits": 910,
+          "p_value": 0.9357135032545336,
+          "hit_rate": 0.48250265111346763
+        },
+        {
+          "k": 6,
+          "n": 910,
+          "hits": 430,
+          "p_value": 0.9512891553618283,
+          "hit_rate": 0.4725274725274725
+        }
+      ],
+      "zero_return_fraction": 0.028666820170389132,
+      "min_tick": 9.999999999998899e-05,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.028666820170389132,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "USDJPY.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 8.879604910660422,
+          "pvalue": 0.5435664472676356,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 5.900251038604809,
+          "pvalue": 0.8235729060177029,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": 1.2409265678536279,
+          "pvalue": 0.21463287712338563,
+          "n": 34744,
+          "runs": 17488,
+          "reject_5pct": false
+        },
+        "variance_ratio_q2": {
+          "vr": 0.9905245175446806,
+          "stat": -1.7662055291189787,
+          "pvalue": 0.07736137378274581,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 0.981361576863937,
+          "stat": -1.1744784396639718,
+          "pvalue": 0.24020344286506123,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.49655788230549874,
+          "null_mean": 0.4998533859492468,
+          "pvalue": 0.875,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.0049039878401190284,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.311246600216461,
+        "normalized": 0.9403013873152413,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 7.697966722908234e-05,
+        "h_y": 0.9999694539597224,
+        "h_cond": 0.9998924742924933,
+        "accuracy_ceiling": 0.5061044774283845,
+        "n": 34730
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0006654921425655047,
+        "h_y": 0.9999697254259612,
+        "h_cond": 0.9993042332833957,
+        "accuracy_ceiling": 0.5155272535440636,
+        "n": 34731
+      },
+      "fano_accuracy_ceiling": 0.5155272535440636,
+      "directional_reject_bonferroni": true,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1439,
+          "hits": 735,
+          "p_value": 0.20690549138100933
+        },
+        {
+          "hour": 1,
+          "n": 1429,
+          "hits": 683,
+          "p_value": 0.9522003649971688
+        },
+        {
+          "hour": 2,
+          "n": 1440,
+          "hits": 686,
+          "p_value": 0.9634301001705456
+        },
+        {
+          "hour": 3,
+          "n": 1440,
+          "hits": 735,
+          "p_value": 0.2145976502201754
+        },
+        {
+          "hour": 4,
+          "n": 1438,
+          "hits": 725,
+          "p_value": 0.37583139697612766
+        },
+        {
+          "hour": 5,
+          "n": 1440,
+          "hits": 728,
+          "p_value": 0.33664498982999835
+        },
+        {
+          "hour": 6,
+          "n": 1439,
+          "hits": 755,
+          "p_value": 0.030626532241684767
+        },
+        {
+          "hour": 7,
+          "n": 1440,
+          "hits": 694,
+          "p_value": 0.9147065335642792
+        },
+        {
+          "hour": 8,
+          "n": 1439,
+          "hits": 714,
+          "p_value": 0.614082760426282
+        },
+        {
+          "hour": 9,
+          "n": 1438,
+          "hits": 736,
+          "p_value": 0.18496579156981707
+        },
+        {
+          "hour": 10,
+          "n": 1438,
+          "hits": 735,
+          "p_value": 0.19937374851658451
+        },
+        {
+          "hour": 11,
+          "n": 1500,
+          "hits": 737,
+          "p_value": 0.7489907325404297
+        },
+        {
+          "hour": 12,
+          "n": 1500,
+          "hits": 769,
+          "p_value": 0.16325796315145746
+        },
+        {
+          "hour": 13,
+          "n": 1500,
+          "hits": 750,
+          "p_value": 0.5
+        },
+        {
+          "hour": 14,
+          "n": 1455,
+          "hits": 722,
+          "p_value": 0.6134710587817687
+        },
+        {
+          "hour": 15,
+          "n": 1439,
+          "hits": 735,
+          "p_value": 0.20690549138100933
+        },
+        {
+          "hour": 16,
+          "n": 1440,
+          "hits": 738,
+          "p_value": 0.1713908555739565
+        },
+        {
+          "hour": 17,
+          "n": 1439,
+          "hits": 740,
+          "p_value": 0.1398885467438924
+        },
+        {
+          "hour": 18,
+          "n": 1440,
+          "hits": 723,
+          "p_value": 0.4371835305814461
+        },
+        {
+          "hour": 19,
+          "n": 1440,
+          "hits": 721,
+          "p_value": 0.478983625902781
+        },
+        {
+          "hour": 20,
+          "n": 1439,
+          "hits": 744,
+          "p_value": 0.09822845582861517
+        },
+        {
+          "hour": 21,
+          "n": 1440,
+          "hits": 769,
+          "p_value": 0.0049039878401190284
+        },
+        {
+          "hour": 22,
+          "n": 1440,
+          "hits": 731,
+          "p_value": 0.2810413050177242
+        },
+        {
+          "hour": 23,
+          "n": 1439,
+          "hits": 673,
+          "p_value": 0.9928891947011278
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 34730,
+          "hits": 17239,
+          "p_value": 0.9118479215840075,
+          "hit_rate": 0.4963720126691621
+        },
+        {
+          "k": 2,
+          "n": 17239,
+          "hits": 8605,
+          "p_value": 0.587404207386587,
+          "hit_rate": 0.4991588839259818
+        },
+        {
+          "k": 3,
+          "n": 8605,
+          "hits": 4326,
+          "p_value": 0.30619432561479476,
+          "hit_rate": 0.5027309703660663
+        },
+        {
+          "k": 4,
+          "n": 4326,
+          "hits": 2185,
+          "p_value": 0.251755943379979,
+          "hit_rate": 0.505085529357374
+        },
+        {
+          "k": 5,
+          "n": 2185,
+          "hits": 1103,
+          "p_value": 0.3266236135995305,
+          "hit_rate": 0.5048054919908467
+        },
+        {
+          "k": 6,
+          "n": 1103,
+          "hits": 568,
+          "p_value": 0.16020068745782778,
+          "hit_rate": 0.514959202175884
+        }
+      ],
+      "zero_return_fraction": 0.0003741653235090951,
+      "min_tick": 0.00010000000000331966,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.0003741653235090951,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    },
+    "GOOGLUSDT.OTC": {
+      "tests": {
+        "ljung_box_returns": {
+          "stat": 17.20959597446231,
+          "pvalue": 0.06985291296505332,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "ljung_box_signs": {
+          "stat": 18.225774443303692,
+          "pvalue": 0.051272493654535144,
+          "lags": 10,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "runs_signs": {
+          "stat": -2.963279943521637,
+          "pvalue": 0.0030437961063496844,
+          "n": 34744,
+          "runs": 17092,
+          "reject_5pct": true
+        },
+        "variance_ratio_q2": {
+          "vr": 1.009263389476961,
+          "stat": 1.7266719441189127,
+          "pvalue": 0.08422659707907783,
+          "q": 2,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "variance_ratio_q8": {
+          "vr": 0.997885663995942,
+          "stat": -0.13323241096327515,
+          "pvalue": 0.8940095790898879,
+          "q": 8,
+          "n": 34744,
+          "reject_5pct": false
+        },
+        "label_permutation_mom1": {
+          "observed": 0.5086648404001906,
+          "null_mean": 0.4999088851834207,
+          "pvalue": 0.0,
+          "n_perm": 200
+        },
+        "hour_min_pvalue": 0.044040755831095346,
+        "hour_bonferroni_05": false
+      },
+      "permutation_entropy": {
+        "entropy": 4.281498804169739,
+        "normalized": 0.9338132653203409,
+        "n_patterns": 24,
+        "n": 34745,
+        "order": 4
+      },
+      "mutual_info_sign": {
+        "mi_bits": 0.00022253948450057237,
+        "h_y": 0.9999999975270253,
+        "h_cond": 0.9997774580425247,
+        "accuracy_ceiling": 0.5087819815176033,
+        "n": 34158
+      },
+      "mutual_info_hour": {
+        "mi_bits": 0.0005621212405975129,
+        "h_y": 0.9999999993817925,
+        "h_cond": 0.999437878141195,
+        "accuracy_ceiling": 0.5139567649235091,
+        "n": 34159
+      },
+      "fano_accuracy_ceiling": 0.5139567649235091,
+      "directional_reject_bonferroni": true,
+      "hour": [
+        {
+          "hour": 0,
+          "n": 1422,
+          "hits": 690,
+          "p_value": 0.867313252914661
+        },
+        {
+          "hour": 1,
+          "n": 1416,
+          "hits": 712,
+          "p_value": 0.41582042124951557
+        },
+        {
+          "hour": 2,
+          "n": 1405,
+          "hits": 702,
+          "p_value": 0.5106419297671386
+        },
+        {
+          "hour": 3,
+          "n": 1418,
+          "hits": 705,
+          "p_value": 0.5841210811879555
+        },
+        {
+          "hour": 4,
+          "n": 1417,
+          "hits": 720,
+          "p_value": 0.2705989981725774
+        },
+        {
+          "hour": 5,
+          "n": 1418,
+          "hits": 711,
+          "p_value": 0.4577023899481192
+        },
+        {
+          "hour": 6,
+          "n": 1413,
+          "hits": 721,
+          "p_value": 0.22021005472591582
+        },
+        {
+          "hour": 7,
+          "n": 1417,
+          "hits": 681,
+          "p_value": 0.928004995327057
+        },
+        {
+          "hour": 8,
+          "n": 1416,
+          "hits": 657,
+          "p_value": 0.9966421169683692
+        },
+        {
+          "hour": 9,
+          "n": 1410,
+          "hits": 710,
+          "p_value": 0.39499953508266417
+        },
+        {
+          "hour": 10,
+          "n": 1420,
+          "hits": 727,
+          "p_value": 0.18345770688156227
+        },
+        {
+          "hour": 11,
+          "n": 1473,
+          "hits": 747,
+          "p_value": 0.29213285767451136
+        },
+        {
+          "hour": 12,
+          "n": 1473,
+          "hits": 754,
+          "p_value": 0.18089992754121775
+        },
+        {
+          "hour": 13,
+          "n": 1470,
+          "hits": 698,
+          "p_value": 0.9732009153033251
+        },
+        {
+          "hour": 14,
+          "n": 1424,
+          "hits": 690,
+          "p_value": 0.8781923058350412
+        },
+        {
+          "hour": 15,
+          "n": 1408,
+          "hits": 736,
+          "p_value": 0.044040755831095346
+        },
+        {
+          "hour": 16,
+          "n": 1422,
+          "hits": 698,
+          "p_value": 0.7547403097568519
+        },
+        {
+          "hour": 17,
+          "n": 1422,
+          "hits": 732,
+          "p_value": 0.13268674708533812
+        },
+        {
+          "hour": 18,
+          "n": 1415,
+          "hits": 724,
+          "p_value": 0.1901686621715688
+        },
+        {
+          "hour": 19,
+          "n": 1409,
+          "hits": 716,
+          "p_value": 0.27002595075985014
+        },
+        {
+          "hour": 20,
+          "n": 1425,
+          "hits": 733,
+          "p_value": 0.13871371937307198
+        },
+        {
+          "hour": 21,
+          "n": 1419,
+          "hits": 707,
+          "p_value": 0.5527977156933408
+        },
+        {
+          "hour": 22,
+          "n": 1422,
+          "hits": 720,
+          "p_value": 0.3165620199493401
+        },
+        {
+          "hour": 23,
+          "n": 1405,
+          "hits": 689,
+          "p_value": 0.7643360689831333
+        }
+      ],
+      "streaks": [
+        {
+          "k": 1,
+          "n": 34158,
+          "hits": 17083,
+          "p_value": 0.4827369219675457,
+          "hit_rate": 0.5001171028748755
+        },
+        {
+          "k": 2,
+          "n": 17082,
+          "hits": 8488,
+          "p_value": 0.7913255573849587,
+          "hit_rate": 0.49689731881512705
+        },
+        {
+          "k": 3,
+          "n": 8488,
+          "hits": 4188,
+          "p_value": 0.8879444784727425,
+          "hit_rate": 0.4934024505183789
+        },
+        {
+          "k": 4,
+          "n": 4188,
+          "hits": 2070,
+          "p_value": 0.7708704192783837,
+          "hit_rate": 0.49426934097421205
+        },
+        {
+          "k": 5,
+          "n": 2070,
+          "hits": 1014,
+          "p_value": 0.8220309625357902,
+          "hit_rate": 0.48985507246376814
+        },
+        {
+          "k": 6,
+          "n": 1014,
+          "hits": 516,
+          "p_value": 0.2859461317989582,
+          "hit_rate": 0.5088757396449705
+        }
+      ],
+      "zero_return_fraction": 0.01683743955790928,
+      "min_tick": 0.009999999999990905,
+      "tick_multiple_fraction": 1.0,
+      "repeated_close_fraction": 0.01683743955790928,
+      "note_ticks": "Não há histórico de ticks do WebSocket gravado. A microestrutura abaixo usa só o OHLC de 1 minuto."
+    }
+  },
+  "selected_on_development": {
+    "ADAUSDT.OTC": {
+      "symbol": "ADAUSDT.OTC",
+      "interval": "30m",
+      "horizon": 4,
+      "family": "streak_2",
+      "coverage_target": 0.1,
+      "round": 2,
+      "n": 30,
+      "hits": 22,
+      "hit_rate": 0.7333333333333333,
+      "wilson": [
+        0.555520383048111,
+        0.8581733668040368
+      ],
+      "wilson_lb": 0.555520383048111,
+      "coverage": 0.09933774834437085
+    },
+    "BTCUSDT.OTC": {
+      "symbol": "BTCUSDT.OTC",
+      "interval": "5m",
+      "horizon": 3,
+      "family": "mom_10",
+      "coverage_target": 0.01,
+      "round": 2,
+      "n": 35,
+      "hits": 29,
+      "hit_rate": 0.8285714285714286,
+      "wilson": [
+        0.6731771770095504,
+        0.9189735994629841
+      ],
+      "wilson_lb": 0.6731771770095504,
+      "coverage": 0.010086455331412104
+    },
+    "ETHUSDT.OTC": {
+      "symbol": "ETHUSDT.OTC",
+      "interval": "15m",
+      "horizon": 2,
+      "family": "hgb_full",
+      "coverage_target": 0.05,
+      "round": 4,
+      "n": 58,
+      "hits": 40,
+      "hit_rate": 0.6896551724137931,
+      "wilson": [
+        0.5619693557571829,
+        0.7937790437718092
+      ],
+      "wilson_lb": 0.5619693557571829,
+      "coverage": 0.05025996533795494
+    },
+    "SOLUSDT.OTC": {
+      "symbol": "SOLUSDT.OTC",
+      "interval": "15m",
+      "horizon": 5,
+      "family": "rev_1",
+      "coverage_target": 0.1,
+      "round": 2,
+      "n": 114,
+      "hits": 78,
+      "hit_rate": 0.6842105263157895,
+      "wilson": [
+        0.5940657058910772,
+        0.762345360471455
+      ],
+      "wilson_lb": 0.5940657058910772,
+      "coverage": 0.10044052863436123
+    },
+    "XRPUSDT.OTC": {
+      "symbol": "XRPUSDT.OTC",
+      "interval": "5m",
+      "horizon": 4,
+      "family": "mom_3",
+      "coverage_target": 0.01,
+      "round": 2,
+      "n": 35,
+      "hits": 27,
+      "hit_rate": 0.7714285714285715,
+      "wilson": [
+        0.6098268310800976,
+        0.879341201658083
+      ],
+      "wilson_lb": 0.6098268310800976,
+      "coverage": 0.010139049826187718
+    },
+    "EURUSD.OTC": {
+      "symbol": "EURUSD.OTC",
+      "interval": "30m",
+      "horizon": 5,
+      "family": "streak_3",
+      "coverage_target": 0.2,
+      "round": 2,
+      "n": 32,
+      "hits": 27,
+      "hit_rate": 0.84375,
+      "wilson": [
+        0.682458504024696,
+        0.9313557971749429
+      ],
+      "wilson_lb": 0.682458504024696,
+      "coverage": 0.19875776397515527
+    },
+    "GBPUSD.OTC": {
+      "symbol": "GBPUSD.OTC",
+      "interval": "5m",
+      "horizon": 4,
+      "family": "rev_5",
+      "coverage_target": 0.01,
+      "round": 2,
+      "n": 34,
+      "hits": 27,
+      "hit_rate": 0.7941176470588235,
+      "wilson": [
+        0.632016119488364,
+        0.8965047310096808
+      ],
+      "wilson_lb": 0.632016119488364,
+      "coverage": 0.009918319719953326
+    },
+    "EURGBP.OTC": {
+      "symbol": "EURGBP.OTC",
+      "interval": "1m",
+      "horizon": 4,
+      "family": "mom_10",
+      "coverage_target": 0.01,
+      "round": 2,
+      "n": 169,
+      "hits": 112,
+      "hit_rate": 0.6627218934911243,
+      "wilson": [
+        0.5885297059191125,
+        0.7296809848217999
+      ],
+      "wilson_lb": 0.5885297059191125,
+      "coverage": 0.010011255257389965
+    },
+    "USDJPY.OTC": {
+      "symbol": "USDJPY.OTC",
+      "interval": "15m",
+      "horizon": 5,
+      "family": "rev_1",
+      "coverage_target": 0.05,
+      "round": 2,
+      "n": 58,
+      "hits": 39,
+      "hit_rate": 0.6724137931034483,
+      "wilson": [
+        0.544240546784708,
+        0.7791670891507392
+      ],
+      "wilson_lb": 0.544240546784708,
+      "coverage": 0.050347222222222224
+    },
+    "GOOGLUSDT.OTC": {
+      "symbol": "GOOGLUSDT.OTC",
+      "interval": "15m",
+      "horizon": 5,
+      "family": "rev_10",
+      "coverage_target": 0.05,
+      "round": 2,
+      "n": 57,
+      "hits": 49,
+      "hit_rate": 0.8596491228070176,
+      "wilson": [
+        0.746755353906559,
+        0.9271272385676139
+      ],
+      "wilson_lb": 0.746755353906559,
+      "coverage": 0.04978165938864629
+    }
+  },
+  "holdout": [
+    {
+      "symbol": "ADAUSDT.OTC",
+      "chosen_on_development": {
+        "family": "streak_2",
+        "interval": "30m",
+        "horizon": 4,
+        "coverage_target": 0.1,
+        "n": 30,
+        "hits": 22,
+        "hit_rate": 0.7333333333333333,
+        "wilson_lb": 0.555520383048111,
+        "wilson": [
+          0.555520383048111,
+          0.8581733668040368
+        ]
+      },
+      "holdout": {
+        "n": 14,
+        "hits": 7,
+        "hit_rate": 0.5,
+        "wilson": [
+          0.26799202452413634,
+          0.7320079754758637
+        ],
+        "wilson_lb": 0.26799202452413634,
+        "coverage": 0.10218978102189781
+      },
+      "p_value_vs_half": 0.5,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": 0.0,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.10852122222887622,
+        "n_returns": 14,
+        "n_trials": 5000,
+        "skew": 0.0,
+        "kurtosis_raw": 0.8622448979591836
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 1.0
+      }
+    },
+    {
+      "symbol": "BTCUSDT.OTC",
+      "chosen_on_development": {
+        "family": "mom_10",
+        "interval": "5m",
+        "horizon": 3,
+        "coverage_target": 0.01,
+        "n": 35,
+        "hits": 29,
+        "hit_rate": 0.8285714285714286,
+        "wilson_lb": 0.6731771770095504,
+        "wilson": [
+          0.6731771770095504,
+          0.9189735994629841
+        ]
+      },
+      "holdout": {
+        "n": 17,
+        "hits": 4,
+        "hit_rate": 0.23529411764705882,
+        "wilson": [
+          0.09555044322080117,
+          0.4726179811956498
+        ],
+        "wilson_lb": 0.09555044322080117,
+        "coverage": 0.009809578765147143
+      },
+      "p_value_vs_half": 0.9854754889190297,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": -0.6054055145966812,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.0023928589666704636,
+        "n_returns": 17,
+        "n_trials": 5000,
+        "skew": 1.1395868510055174,
+        "kurtosis_raw": 2.2656374767101406
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 3.25
+      }
+    },
+    {
+      "symbol": "ETHUSDT.OTC",
+      "chosen_on_development": {
+        "family": "hgb_full",
+        "interval": "15m",
+        "horizon": 2,
+        "coverage_target": 0.05,
+        "n": 58,
+        "hits": 40,
+        "hit_rate": 0.6896551724137931,
+        "wilson_lb": 0.5619693557571829,
+        "wilson": [
+          0.5619693557571829,
+          0.7937790437718092
+        ]
+      },
+      "holdout": {
+        "n": 29,
+        "hits": 17,
+        "hit_rate": 0.5862068965517241,
+        "wilson": [
+          0.4073783598787858,
+          0.744868226586776
+        ],
+        "wilson_lb": 0.4073783598787858,
+        "coverage": 0.050347222222222224
+      },
+      "p_value_vs_half": 0.17658017665799397,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": 0.41379310344827586,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": 0.17199069113290966,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.19031904032910973,
+        "n_returns": 29,
+        "n_trials": 5000,
+        "skew": -0.332119955291136,
+        "kurtosis_raw": 1.0464666246998204
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 0.7058823529411766
+      }
+    },
+    {
+      "symbol": "SOLUSDT.OTC",
+      "chosen_on_development": {
+        "family": "rev_1",
+        "interval": "15m",
+        "horizon": 5,
+        "coverage_target": 0.1,
+        "n": 114,
+        "hits": 78,
+        "hit_rate": 0.6842105263157895,
+        "wilson_lb": 0.5940657058910772,
+        "wilson": [
+          0.5940657058910772,
+          0.762345360471455
+        ]
+      },
+      "holdout": {
+        "n": 57,
+        "hits": 37,
+        "hit_rate": 0.6491228070175439,
+        "wilson": [
+          0.519418953556502,
+          0.7599957799083991
+        ],
+        "wilson_lb": 0.519418953556502,
+        "coverage": 0.09965034965034965
+      },
+      "p_value_vs_half": 0.012170460021995844,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": 0.30971315443083974,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.4116144244483226,
+        "n_returns": 57,
+        "n_trials": 5000,
+        "skew": -0.608559180636036,
+        "kurtosis_raw": 1.3421776346984104
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 0.5405405405405405
+      }
+    },
+    {
+      "symbol": "XRPUSDT.OTC",
+      "chosen_on_development": {
+        "family": "mom_3",
+        "interval": "5m",
+        "horizon": 4,
+        "coverage_target": 0.01,
+        "n": 35,
+        "hits": 27,
+        "hit_rate": 0.7714285714285715,
+        "wilson_lb": 0.6098268310800976,
+        "wilson": [
+          0.6098268310800976,
+          0.879341201658083
+        ]
+      },
+      "holdout": {
+        "n": 17,
+        "hits": 8,
+        "hit_rate": 0.47058823529411764,
+        "wilson": [
+          0.26165106442409436,
+          0.6903676493999558
+        ],
+        "wilson_lb": 0.26165106442409436,
+        "coverage": 0.009883720930232558
+      },
+      "p_value_vs_half": 0.5958174220427449,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": -0.05716619504750294,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.055544691567590065,
+        "n_returns": 17,
+        "n_trials": 5000,
+        "skew": 0.10760695538353487,
+        "kurtosis_raw": 0.8981161091887733
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 1.125
+      }
+    },
+    {
+      "symbol": "EURUSD.OTC",
+      "chosen_on_development": {
+        "family": "streak_3",
+        "interval": "30m",
+        "horizon": 5,
+        "coverage_target": 0.2,
+        "n": 32,
+        "hits": 27,
+        "hit_rate": 0.84375,
+        "wilson_lb": 0.682458504024696,
+        "wilson": [
+          0.682458504024696,
+          0.9313557971749429
+        ]
+      },
+      "holdout": {
+        "n": 11,
+        "hits": 3,
+        "hit_rate": 0.2727272727272727,
+        "wilson": [
+          0.09746059290024889,
+          0.5656453011761291
+        ],
+        "wilson_lb": 0.09746059290024889,
+        "coverage": 0.19298245614035087
+      },
+      "p_value_vs_half": 0.934165991988593,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": -0.4865618401009519,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.015340054058422148,
+        "n_returns": 11,
+        "n_trials": 5000,
+        "skew": 0.8846578910926404,
+        "kurtosis_raw": 1.6873278236914613
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 2.666666666666667
+      }
+    },
+    {
+      "symbol": "GBPUSD.OTC",
+      "chosen_on_development": {
+        "family": "rev_5",
+        "interval": "5m",
+        "horizon": 4,
+        "coverage_target": 0.01,
+        "n": 34,
+        "hits": 27,
+        "hit_rate": 0.7941176470588235,
+        "wilson_lb": 0.632016119488364,
+        "wilson": [
+          0.632016119488364,
+          0.8965047310096808
+        ]
+      },
+      "holdout": {
+        "n": 17,
+        "hits": 10,
+        "hit_rate": 0.5882352941176471,
+        "wilson": [
+          0.3600544264299978,
+          0.7838894320978518
+        ],
+        "wilson_lb": 0.3600544264299978,
+        "coverage": 0.009918319719953326
+      },
+      "p_value_vs_half": 0.23342713541136262,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": 0.17393131069573453,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.256120513902803,
+        "n_returns": 17,
+        "n_trials": 5000,
+        "skew": -0.3274001142507946,
+        "kurtosis_raw": 0.9997034107760756
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 0.7
+      }
+    },
+    {
+      "symbol": "EURGBP.OTC",
+      "chosen_on_development": {
+        "family": "mom_10",
+        "interval": "1m",
+        "horizon": 4,
+        "coverage_target": 0.01,
+        "n": 169,
+        "hits": 112,
+        "hit_rate": 0.6627218934911243,
+        "wilson_lb": 0.5885297059191125,
+        "wilson": [
+          0.5885297059191125,
+          0.7296809848217999
+        ]
+      },
+      "holdout": {
+        "n": 85,
+        "hits": 44,
+        "hit_rate": 0.5176470588235295,
+        "wilson": [
+          0.4129754550090092,
+          0.6207925632093185
+        ],
+        "wilson_lb": 0.4129754550090092,
+        "coverage": 0.010011778563015312
+      },
+      "p_value_vs_half": 0.37244080977297767,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": 0.035107764188277865,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.002456493217264155,
+        "n_returns": 85,
+        "n_trials": 5000,
+        "skew": -0.06938946333683171,
+        "kurtosis_raw": 0.9814812143717537
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 0.9318181818181817
+      }
+    },
+    {
+      "symbol": "USDJPY.OTC",
+      "chosen_on_development": {
+        "family": "rev_1",
+        "interval": "15m",
+        "horizon": 5,
+        "coverage_target": 0.05,
+        "n": 58,
+        "hits": 39,
+        "hit_rate": 0.6724137931034483,
+        "wilson_lb": 0.544240546784708,
+        "wilson": [
+          0.544240546784708,
+          0.7791670891507392
+        ]
+      },
+      "holdout": {
+        "n": 29,
+        "hits": 12,
+        "hit_rate": 0.41379310344827586,
+        "wilson": [
+          0.255131773413224,
+          0.5926216401212141
+        ],
+        "wilson_lb": 0.255131773413224,
+        "coverage": 0.0506108202443281
+      },
+      "p_value_vs_half": 0.823419823342006,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": -0.17199069113290966,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.004063441670886292,
+        "n_returns": 29,
+        "n_trials": 5000,
+        "skew": 0.332119955291136,
+        "kurtosis_raw": 1.0464666246998204
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 1.4166666666666667
+      }
+    },
+    {
+      "symbol": "GOOGLUSDT.OTC",
+      "chosen_on_development": {
+        "family": "rev_10",
+        "interval": "15m",
+        "horizon": 5,
+        "coverage_target": 0.05,
+        "n": 57,
+        "hits": 49,
+        "hit_rate": 0.8596491228070176,
+        "wilson_lb": 0.746755353906559,
+        "wilson": [
+          0.746755353906559,
+          0.9271272385676139
+        ]
+      },
+      "holdout": {
+        "n": 28,
+        "hits": 11,
+        "hit_rate": 0.39285714285714285,
+        "wilson": [
+          0.2356568654157959,
+          0.5759095570340281
+        ],
+        "wilson_lb": 0.2356568654157959,
+        "coverage": 0.0492091388400703
+      },
+      "p_value_vs_half": 0.8715803710210717,
+      "bonferroni_alpha": 1.8268176835951773e-06,
+      "survives": false,
+      "brier_predictions": null,
+      "dsr_unitario": {
+        "kind": "DSR_UNITARIO_NAO_MONETARIO",
+        "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+        "sharpe": -0.21542857953405603,
+        "sr0": 0.34236948372511644,
+        "dsr": 0.002758463833126723,
+        "n_returns": 28,
+        "n_trials": 5000,
+        "skew": 0.4154694033871082,
+        "kurtosis_raw": 1.108854905598603
+      },
+      "break_even_payouts": {
+        "para_50": null,
+        "para_acerto": 1.5454545454545456
+      }
+    }
+  ],
+  "survivors": [],
+  "pbo_cscv": {
+    "pbo": 0.4714285714285714,
+    "combinations": 70,
+    "n_models": 4770,
+    "definition": "fração em que o melhor IS tem posto OOS abaixo da mediana"
+  },
+  "older_history_probe": {
+    "host": "symbol-prices-aggregator.mybrokerdev.com",
+    "probes": [
+      {
+        "days_back": 31,
+        "interval": "1h",
+        "n": 10,
+        "first": 1794355200000
+      },
+      {
+        "days_back": 32,
+        "interval": "1h",
+        "n": 0,
+        "first": null
+      },
+      {
+        "days_back": 40,
+        "interval": "1h",
+        "n": 0,
+        "first": null
+      },
+      {
+        "days_back": 60,
+        "interval": "1h",
+        "n": 0,
+        "first": null
+      },
+      {
+        "days_back": 30,
+        "interval": "1d",
+        "n": 10,
+        "first": 1794441600000
+      },
+      {
+        "days_back": 60,
+        "interval": "1d",
+        "n": 0,
+        "first": null
+      },
+      {
+        "days_back": 365,
+        "interval": "1d",
+        "n": 0,
+        "first": null
+      }
+    ],
+    "conclusion": "sem candles públicos antes de cerca de 31 dias"
+  },
+  "prior_estudo_sha256": "76b54c6d3ff99935d992e33cffb86d3cb71694a2c4dc2d4f70237bbaab619d6a",
+  "generated_at_ms": 1797025956451,
+  "does_not_replace": [
+    "estudo.json",
+    "probabilidades-v1.json",
+    "m1.npz"
+  ],
+  "coverage_curves_development": {
+    "ADAUSDT.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 302,
+        "hits": 162,
+        "hit_rate": 0.5364238410596026,
+        "wilson": [
+          0.4800769985857371,
+          0.5918556951858355
+        ],
+        "wilson_lb": 0.4800769985857371,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 151,
+        "hits": 88,
+        "hit_rate": 0.5827814569536424,
+        "wilson": [
+          0.5030331208238333,
+          0.6584223458864739
+        ],
+        "wilson_lb": 0.5030331208238333,
+        "coverage": 0.5
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 60,
+        "hits": 35,
+        "hit_rate": 0.5833333333333334,
+        "wilson": [
+          0.45728081022640116,
+          0.6993572144165838
+        ],
+        "wilson_lb": 0.45728081022640116,
+        "coverage": 0.1986754966887417
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 30,
+        "hits": 22,
+        "hit_rate": 0.7333333333333333,
+        "wilson": [
+          0.555520383048111,
+          0.8581733668040368
+        ],
+        "wilson_lb": 0.555520383048111,
+        "coverage": 0.09933774834437085
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 15,
+        "hits": 9,
+        "hit_rate": 0.6,
+        "wilson": [
+          0.357468301206246,
+          0.8017550385865841
+        ],
+        "wilson_lb": 0.357468301206246,
+        "coverage": 0.04966887417218543
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 3,
+        "hits": 3,
+        "hit_rate": 1.0,
+        "wilson": [
+          0.4385029682449546,
+          1.0
+        ],
+        "wilson_lb": 0.4385029682449546,
+        "coverage": 0.009933774834437087
+      }
+    ],
+    "BTCUSDT.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 3470,
+        "hits": 1710,
+        "hit_rate": 0.49279538904899134,
+        "wilson": [
+          0.4761781109250162,
+          0.5094286012428517
+        ],
+        "wilson_lb": 0.4761781109250162,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 1735,
+        "hits": 834,
+        "hit_rate": 0.4806916426512968,
+        "wilson": [
+          0.4572506943770836,
+          0.5042179031996958
+        ],
+        "wilson_lb": 0.4572506943770836,
+        "coverage": 0.5
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 694,
+        "hits": 362,
+        "hit_rate": 0.521613832853026,
+        "wilson": [
+          0.48443226049271493,
+          0.5585574467263117
+        ],
+        "wilson_lb": 0.48443226049271493,
+        "coverage": 0.2
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 347,
+        "hits": 205,
+        "hit_rate": 0.590778097982709,
+        "wilson": [
+          0.5383246756818004,
+          0.6412436119765793
+        ],
+        "wilson_lb": 0.5383246756818004,
+        "coverage": 0.1
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 174,
+        "hits": 119,
+        "hit_rate": 0.6839080459770115,
+        "wilson": [
+          0.6114861255359296,
+          0.7483849665277438
+        ],
+        "wilson_lb": 0.6114861255359296,
+        "coverage": 0.05014409221902017
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 35,
+        "hits": 29,
+        "hit_rate": 0.8285714285714286,
+        "wilson": [
+          0.6731771770095504,
+          0.9189735994629841
+        ],
+        "wilson_lb": 0.6731771770095504,
+        "coverage": 0.010086455331412104
+      }
+    ],
+    "ETHUSDT.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 1154,
+        "hits": 579,
+        "hit_rate": 0.5017331022530329,
+        "wilson": [
+          0.47292745438733175,
+          0.5305272500279637
+        ],
+        "wilson_lb": 0.47292745438733175,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 577,
+        "hits": 299,
+        "hit_rate": 0.5181975736568457,
+        "wilson": [
+          0.47744193129814566,
+          0.558712512709066
+        ],
+        "wilson_lb": 0.47744193129814566,
+        "coverage": 0.5
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 231,
+        "hits": 132,
+        "hit_rate": 0.5714285714285714,
+        "wilson": [
+          0.506956731423127,
+          0.633563601595227
+        ],
+        "wilson_lb": 0.506956731423127,
+        "coverage": 0.2001733102253033
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 115,
+        "hits": 72,
+        "hit_rate": 0.6260869565217392,
+        "wilson": [
+          0.5349263866662735,
+          0.7090961984465085
+        ],
+        "wilson_lb": 0.5349263866662735,
+        "coverage": 0.09965337954939342
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 58,
+        "hits": 40,
+        "hit_rate": 0.6896551724137931,
+        "wilson": [
+          0.5619693557571829,
+          0.7937790437718092
+        ],
+        "wilson_lb": 0.5619693557571829,
+        "coverage": 0.05025996533795494
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 12,
+        "hits": 8,
+        "hit_rate": 0.6666666666666666,
+        "wilson": [
+          0.39062208887279953,
+          0.8618799089087867
+        ],
+        "wilson_lb": 0.39062208887279953,
+        "coverage": 0.010398613518197574
+      }
+    ],
+    "SOLUSDT.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 1135,
+        "hits": 576,
+        "hit_rate": 0.507488986784141,
+        "wilson": [
+          0.4784276507687799,
+          0.5364998001668437
+        ],
+        "wilson_lb": 0.4784276507687799,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 568,
+        "hits": 304,
+        "hit_rate": 0.5352112676056338,
+        "wilson": [
+          0.49409500430049164,
+          0.5758544535133783
+        ],
+        "wilson_lb": 0.49409500430049164,
+        "coverage": 0.5004405286343613
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 227,
+        "hits": 130,
+        "hit_rate": 0.5726872246696035,
+        "wilson": [
+          0.5076511511235907,
+          0.6353041055646488
+        ],
+        "wilson_lb": 0.5076511511235907,
+        "coverage": 0.2
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 114,
+        "hits": 78,
+        "hit_rate": 0.6842105263157895,
+        "wilson": [
+          0.5940657058910772,
+          0.762345360471455
+        ],
+        "wilson_lb": 0.5940657058910772,
+        "coverage": 0.10044052863436123
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 57,
+        "hits": 38,
+        "hit_rate": 0.6666666666666666,
+        "wilson": [
+          0.5372251158005144,
+          0.7750619392484925
+        ],
+        "wilson_lb": 0.5372251158005144,
+        "coverage": 0.050220264317180616
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 11,
+        "hits": 10,
+        "hit_rate": 0.9090909090909091,
+        "wilson": [
+          0.6226415635484043,
+          0.9837678271141151
+        ],
+        "wilson_lb": 0.6226415635484043,
+        "coverage": 0.009691629955947136
+      }
+    ],
+    "XRPUSDT.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 3452,
+        "hits": 1667,
+        "hit_rate": 0.4829084588644264,
+        "wilson": [
+          0.46626697441793963,
+          0.4995879406856405
+        ],
+        "wilson_lb": 0.46626697441793963,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 1726,
+        "hits": 813,
+        "hit_rate": 0.47103128621089224,
+        "wilson": [
+          0.4475729568534928,
+          0.4946182772101338
+        ],
+        "wilson_lb": 0.4475729568534928,
+        "coverage": 0.5
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 690,
+        "hits": 329,
+        "hit_rate": 0.47681159420289854,
+        "wilson": [
+          0.4397759284869138,
+          0.5141040255095083
+        ],
+        "wilson_lb": 0.4397759284869138,
+        "coverage": 0.19988412514484358
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 345,
+        "hits": 173,
+        "hit_rate": 0.5014492753623189,
+        "wilson": [
+          0.4489643814818799,
+          0.5539022502636147
+        ],
+        "wilson_lb": 0.4489643814818799,
+        "coverage": 0.09994206257242179
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 173,
+        "hits": 92,
+        "hit_rate": 0.5317919075144508,
+        "wilson": [
+          0.45755421084279413,
+          0.6046483974898667
+        ],
+        "wilson_lb": 0.45755421084279413,
+        "coverage": 0.05011587485515643
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 35,
+        "hits": 27,
+        "hit_rate": 0.7714285714285715,
+        "wilson": [
+          0.6098268310800976,
+          0.879341201658083
+        ],
+        "wilson_lb": 0.6098268310800976,
+        "coverage": 0.010139049826187718
+      }
+    ],
+    "EURUSD.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 161,
+        "hits": 81,
+        "hit_rate": 0.5031055900621118,
+        "wilson": [
+          0.42670648192148214,
+          0.5793599531073884
+        ],
+        "wilson_lb": 0.42670648192148214,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 80,
+        "hits": 51,
+        "hit_rate": 0.6375,
+        "wilson": [
+          0.5281079450222215,
+          0.7342920693555084
+        ],
+        "wilson_lb": 0.5281079450222215,
+        "coverage": 0.4968944099378882
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 32,
+        "hits": 27,
+        "hit_rate": 0.84375,
+        "wilson": [
+          0.682458504024696,
+          0.9313557971749429
+        ],
+        "wilson_lb": 0.682458504024696,
+        "coverage": 0.19875776397515527
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 16,
+        "hits": 12,
+        "hit_rate": 0.75,
+        "wilson": [
+          0.5050168346449122,
+          0.8981793250878696
+        ],
+        "wilson_lb": 0.5050168346449122,
+        "coverage": 0.09937888198757763
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 8,
+        "hits": 7,
+        "hit_rate": 0.875,
+        "wilson": [
+          0.5291118177871464,
+          0.9775825085499433
+        ],
+        "wilson_lb": 0.5291118177871464,
+        "coverage": 0.049689440993788817
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 2,
+        "hits": 2,
+        "hit_rate": 1.0,
+        "wilson": [
+          0.34238022750665303,
+          1.0
+        ],
+        "wilson_lb": 0.34238022750665303,
+        "coverage": 0.012422360248447204
+      }
+    ],
+    "GBPUSD.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 3428,
+        "hits": 1799,
+        "hit_rate": 0.5247957992998833,
+        "wilson": [
+          0.5080602006584118,
+          0.5414758871940899
+        ],
+        "wilson_lb": 0.5080602006584118,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 1714,
+        "hits": 886,
+        "hit_rate": 0.5169194865810969,
+        "wilson": [
+          0.49325085672706165,
+          0.540512445294894
+        ],
+        "wilson_lb": 0.49325085672706165,
+        "coverage": 0.5
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 686,
+        "hits": 350,
+        "hit_rate": 0.5102040816326531,
+        "wilson": [
+          0.4728434229740426,
+          0.5474510951663045
+        ],
+        "wilson_lb": 0.4728434229740426,
+        "coverage": 0.2001166861143524
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 343,
+        "hits": 178,
+        "hit_rate": 0.5189504373177842,
+        "wilson": [
+          0.46615772742698897,
+          0.5713233742965524
+        ],
+        "wilson_lb": 0.46615772742698897,
+        "coverage": 0.1000583430571762
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 171,
+        "hits": 92,
+        "hit_rate": 0.5380116959064327,
+        "wilson": [
+          0.4632730448462221,
+          0.6110800295772298
+        ],
+        "wilson_lb": 0.4632730448462221,
+        "coverage": 0.04988331388564761
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 34,
+        "hits": 27,
+        "hit_rate": 0.7941176470588235,
+        "wilson": [
+          0.632016119488364,
+          0.8965047310096808
+        ],
+        "wilson_lb": 0.632016119488364,
+        "coverage": 0.009918319719953326
+      }
+    ],
+    "EURGBP.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 16881,
+        "hits": 8356,
+        "hit_rate": 0.494994372371305,
+        "wilson": [
+          0.487454182994254,
+          0.502536839402245
+        ],
+        "wilson_lb": 0.487454182994254,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 8440,
+        "hits": 4194,
+        "hit_rate": 0.49691943127962085,
+        "wilson": [
+          0.4862563494004759,
+          0.5075853161194659
+        ],
+        "wilson_lb": 0.4862563494004759,
+        "coverage": 0.49997038090160534
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 3376,
+        "hits": 1655,
+        "hit_rate": 0.4902251184834123,
+        "wilson": [
+          0.47338284825597576,
+          0.5070896085725085
+        ],
+        "wilson_lb": 0.47338284825597576,
+        "coverage": 0.19998815236064213
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 1688,
+        "hits": 800,
+        "hit_rate": 0.47393364928909953,
+        "wilson": [
+          0.4501998660703408,
+          0.4977858038982029
+        ],
+        "wilson_lb": 0.4501998660703408,
+        "coverage": 0.09999407618032106
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 844,
+        "hits": 435,
+        "hit_rate": 0.5154028436018957,
+        "wilson": [
+          0.4816930902186147,
+          0.5489730204433534
+        ],
+        "wilson_lb": 0.4816930902186147,
+        "coverage": 0.04999703809016053
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 169,
+        "hits": 112,
+        "hit_rate": 0.6627218934911243,
+        "wilson": [
+          0.5885297059191125,
+          0.7296809848217999
+        ],
+        "wilson_lb": 0.5885297059191125,
+        "coverage": 0.010011255257389965
+      }
+    ],
+    "USDJPY.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 1152,
+        "hits": 572,
+        "hit_rate": 0.4965277777777778,
+        "wilson": [
+          0.46771503405206527,
+          0.5253636014831556
+        ],
+        "wilson_lb": 0.46771503405206527,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 576,
+        "hits": 279,
+        "hit_rate": 0.484375,
+        "wilson": [
+          0.44380116065197633,
+          0.525155871091478
+        ],
+        "wilson_lb": 0.44380116065197633,
+        "coverage": 0.5
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 230,
+        "hits": 123,
+        "hit_rate": 0.5347826086956522,
+        "wilson": [
+          0.47027877169818566,
+          0.598143654678604
+        ],
+        "wilson_lb": 0.47027877169818566,
+        "coverage": 0.1996527777777778
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 115,
+        "hits": 68,
+        "hit_rate": 0.591304347826087,
+        "wilson": [
+          0.49992055700149574,
+          0.6767854529077602
+        ],
+        "wilson_lb": 0.49992055700149574,
+        "coverage": 0.0998263888888889
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 58,
+        "hits": 39,
+        "hit_rate": 0.6724137931034483,
+        "wilson": [
+          0.544240546784708,
+          0.7791670891507392
+        ],
+        "wilson_lb": 0.544240546784708,
+        "coverage": 0.050347222222222224
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 12,
+        "hits": 7,
+        "hit_rate": 0.5833333333333334,
+        "wilson": [
+          0.31951131254954973,
+          0.8067396863412435
+        ],
+        "wilson_lb": 0.31951131254954973,
+        "coverage": 0.010416666666666666
+      }
+    ],
+    "GOOGLUSDT.OTC": [
+      {
+        "coverage_target": 1.0,
+        "n": 1145,
+        "hits": 618,
+        "hit_rate": 0.5397379912663756,
+        "wilson": [
+          0.5107836076801074,
+          0.5684266256391298
+        ],
+        "wilson_lb": 0.5107836076801074,
+        "coverage": 1.0
+      },
+      {
+        "coverage_target": 0.5,
+        "n": 572,
+        "hits": 324,
+        "hit_rate": 0.5664335664335665,
+        "wilson": [
+          0.5255118332372558,
+          0.6064689382682306
+        ],
+        "wilson_lb": 0.5255118332372558,
+        "coverage": 0.4995633187772926
+      },
+      {
+        "coverage_target": 0.2,
+        "n": 229,
+        "hits": 134,
+        "hit_rate": 0.5851528384279476,
+        "wilson": [
+          0.5204479823206796,
+          0.647047961904756
+        ],
+        "wilson_lb": 0.5204479823206796,
+        "coverage": 0.2
+      },
+      {
+        "coverage_target": 0.1,
+        "n": 114,
+        "hits": 78,
+        "hit_rate": 0.6842105263157895,
+        "wilson": [
+          0.5940657058910772,
+          0.762345360471455
+        ],
+        "wilson_lb": 0.5940657058910772,
+        "coverage": 0.09956331877729258
+      },
+      {
+        "coverage_target": 0.05,
+        "n": 57,
+        "hits": 49,
+        "hit_rate": 0.8596491228070176,
+        "wilson": [
+          0.746755353906559,
+          0.9271272385676139
+        ],
+        "wilson_lb": 0.746755353906559,
+        "coverage": 0.04978165938864629
+      },
+      {
+        "coverage_target": 0.01,
+        "n": 11,
+        "hits": 11,
+        "hit_rate": 1.0,
+        "wilson": [
+          0.7411670330319684,
+          1.0
+        ],
+        "wilson_lb": 0.7411670330319684,
+        "coverage": 0.00960698689956332
+      }
+    ]
+  }
+}

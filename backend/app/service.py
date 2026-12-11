@@ -1,0 +1,373 @@
+"""Monitoramento contínuo. Não afirma 24 horas se o feed estiver parado."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from .engine import decide
+from .experimental import ExperimentalLedger
+from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
+from .paper import PaperEngine
+from .probability import latest_probability, with_suggestion
+from .safety import ASSETS, safety_snapshot
+from .xglobal import XGlobalSocket, fetch_candles
+
+ROOT = Path(__file__).resolve().parents[2]
+ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
+PROBABILITIES = ROOT / "backend" / "artifacts" / "probabilidades-v1.json"
+LIMIT = ROOT / "backend" / "artifacts" / "limite-v1.json"
+
+
+def load_probabilities() -> dict:
+    if not PROBABILITIES.exists():
+        return {"assets": {}, "missing": True, "version": None}
+    return json.loads(PROBABILITIES.read_text())
+
+
+def load_limit() -> dict | None:
+    if not LIMIT.exists():
+        return None
+    try:
+        return json.loads(LIMIT.read_text())
+    except json.JSONDecodeError:
+        return None
+
+
+def load_artifact() -> dict:
+    if not ARTIFACT.exists():
+        return {"assets": {}, "approved": [], "correlations": {}, "ranking": [], "missing": True}
+    return json.loads(ARTIFACT.read_text())
+
+
+class Hub:
+    def __init__(self, store):
+        self.store = store
+        self.artifact = load_artifact()
+        self.probabilities = load_probabilities()
+        self.limit = load_limit()
+        self.paper = PaperEngine(store)
+        self.experimental = ExperimentalLedger(store)
+        self.interval = "1m"
+        self._prob_cache = {}
+        self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
+        self.status = "PARADO"
+        self.last_rx = {}
+        self.decisions = {}
+        self.socket = None
+        self.task = None
+        self.gate = AdvisorGate()
+        self.started_at_ms = None
+
+    def on_status(self, status: str) -> None:
+        self.status = status
+        self.store.audit("ws_status", {"status": status})
+
+    def on_price(self, micro: dict, received_at_ms: int) -> None:
+        symbol = micro["symbol"]
+        self.last_rx[symbol] = received_at_ms
+        closed = self.builders[symbol].update(micro, received_at_ms)
+        for candle in closed:
+            if self.store.insert_candle(candle):
+                self._on_closed_m1(candle)
+
+    def _frames(self, symbol: str, interval: str) -> list[Candle]:
+        rows = self.store.candles(symbol, "1m")
+        m1 = []
+        for row in rows:
+            candle = Candle(
+                symbol=row["symbol"], interval="1m", open_time_ms=row["open_time_ms"],
+                open=row["open"], high=row["high"], low=row["low"], close=row["close"], volume=row["volume"],
+                source=row["source"], received_at_ms=row["received_at_ms"], complete=True, integrity_ok=True,
+            )
+            checked = check_integrity(candle, now_ms=row["received_at_ms"])
+            if checked.integrity_ok:
+                m1.append(checked)
+        if interval == "1m":
+            return m1
+        return aggregate(m1, interval)
+
+    def _quality(self, symbol: str) -> tuple[float, bool]:
+        last = self.last_rx.get(symbol)
+        fresh = last is not None and (int(time.time() * 1000) - last) < 15_000
+        connected = self.status == "CONECTADO" and fresh
+        gaps = len(self.builders[symbol].gaps[-30:])
+        score = 1.0
+        if self.status != "CONECTADO":
+            score -= 0.45
+        if not fresh:
+            score -= 0.25
+        score -= min(0.3, gaps * 0.02)
+        return max(0.0, score), connected
+
+    def _on_closed_m1(self, candle: Candle) -> None:
+        self._touch_experimental(candle)
+        spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
+        interval = spec.get("timeframe") or "5m"
+        bar = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}[interval]
+        if (candle.open_time_ms + 60_000) % bar != 0:
+            return
+        frames = self._frames(candle.symbol, interval)
+        if len(frames) < 30:
+            return
+        quality, _fresh = self._quality(candle.symbol)
+        decision = decide(
+            candle.symbol,
+            np.array([c.open for c in frames]),
+            np.array([c.high for c in frames]),
+            np.array([c.low for c in frames]),
+            np.array([c.close for c in frames]),
+            spec,
+            quality,
+        )
+        decision["decided_at_ms"] = candle.received_at_ms
+        decision["close_at_decision"] = frames[-1].close
+        decision_id = self.store.add_decision(
+            {
+                "decided_at_ms": candle.received_at_ms,
+                "symbol": candle.symbol,
+                "interval": interval,
+                "horizon": int(decision["horizon"]),
+                "signal": decision["signal"],
+                "p_up": decision["p_up"],
+                "p_down": decision["p_down"],
+                "confidence": decision["confidence"],
+                "consensus": decision["consensus"],
+                "regime": decision["regime"],
+                "data_quality": quality,
+                "justification": decision["justification"],
+                "model_version": self.artifact.get("protocol_sha256"),
+                "features": {"close": frames[-1].close, "n": len(frames)},
+                "votes": decision["votes"],
+                "provenance": "LIVE_WS",
+                "close_at_decision": frames[-1].close,
+            }
+        )
+        self.decisions[candle.symbol] = decision
+        self._settle_due(candle)
+        if decision["signal"] in ("COMPRA", "VENDA"):
+            approved = [s for s, row in (self.artifact.get("assets") or {}).items() if row.get("approved")]
+            open_symbols = [t["symbol"] for t in self.store.open_trades()]
+            try:
+                asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
+            except RuntimeError:
+                pass
+            self.paper.try_open(
+                decision_id=decision_id,
+                symbol=candle.symbol,
+                direction=decision["signal"],
+                approved=bool(decision["approved"]),
+                now_ms=candle.received_at_ms,
+                horizon=int(decision["horizon"]),
+                entry_close=frames[-1].close,
+                open_symbols=open_symbols,
+                correlations=self.artifact.get("correlations") or {},
+                day_key=session_day(candle.open_time_ms),
+            )
+
+    def _touch_experimental(self, candle: Candle) -> None:
+        bars = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+        for trade in self.store.open_experimental():
+            if trade["symbol"] != candle.symbol:
+                continue
+            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * bars.get(trade["interval"], 60_000)
+            if candle.received_at_ms >= due:
+                self.experimental.settle(trade, candle.close, candle.received_at_ms)
+        bar = bars.get(self.interval, 60_000)
+        if (candle.open_time_ms + 60_000) % bar != 0:
+            return
+        panel = {row["symbol"]: row for row in self.probability_panel(self.interval)["rows"]}
+        row = panel.get(candle.symbol) or {}
+        if row.get("suggestion") not in ("COMPRA", "VENDA"):
+            return
+        payout = self.store.account().get("hypothetical_payout")
+        self.experimental.try_open(
+            symbol=candle.symbol,
+            direction=row["suggestion"],
+            now_ms=candle.received_at_ms,
+            horizon=int(row.get("horizon") or 1),
+            entry_close=candle.close,
+            interval=self.interval,
+            payout_profit_fraction=payout,
+        )
+
+    def _settle_due(self, candle: Candle) -> None:
+        horizon_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+        for trade in self.store.open_trades():
+            if trade["symbol"] != candle.symbol:
+                continue
+            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * horizon_ms.get(
+                (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m"), 300_000
+            )
+            if candle.received_at_ms < due:
+                continue
+            self.paper.settle(trade, candle.close, candle.received_at_ms, session_day(candle.open_time_ms))
+            if trade.get("decision_id"):
+                outcome = "empate" if candle.close == float(trade["entry_close"]) else (
+                    "alta" if candle.close > float(trade["entry_close"]) else "baixa"
+                )
+                try:
+                    self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, candle.received_at_ms)
+                except Exception:
+                    pass
+
+    async def maybe_advisors(self, symbol: str) -> None:
+        decision = self.decisions.get(symbol)
+        if not decision:
+            return
+        frames = self._frames(symbol, decision.get("timeframe") or "5m")
+        snapshot = {
+            "symbol": symbol,
+            "interval": decision.get("timeframe"),
+            "decided_at_ms": decision.get("decided_at_ms"),
+            "closed_candles": [
+                {"t": c.open_time_ms, "o": c.open, "h": c.high, "l": c.low, "c": c.close}
+                for c in frames[-30:]
+            ],
+            "committee": decision.get("votes"),
+            "context_labels": ["contexto externo não substitui o candle"],
+        }
+        prompt = build_prompt(snapshot)
+        minute = time.strftime("%Y%m%d%H%M", time.gmtime())
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        now = int(time.time() * 1000)
+        ollama = await ask_ollama(prompt, self.gate, minute)
+        gemini = await ask_gemini_free(prompt, self.gate, day, now)
+        for vote in (ollama, gemini):
+            vote["weight"] = 0.0
+        # Não alteram o sinal. Ficam no registro para validação forward.
+        self.store.audit("llm_votes", {"symbol": symbol, "votes": [ollama, gemini]})
+
+    async def backfill(self) -> None:
+        import httpx
+
+        now = int(time.time() * 1000)
+        start = now - 12 * 3_600_000
+        async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+            for symbol in ASSETS:
+                try:
+                    candles = await fetch_candles(client, symbol, "1m", start, now)
+                except Exception as exc:
+                    self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+                    continue
+                for candle in candles:
+                    self.store.insert_candle(candle)
+
+    async def start(self) -> None:
+        self.started_at_ms = int(time.time() * 1000)
+        await self.backfill()
+        self.socket = XGlobalSocket(self.on_price, self.on_status)
+        import asyncio
+        self.task = asyncio.create_task(self.socket.run())
+
+    async def stop(self) -> None:
+        if self.socket:
+            self.socket.stop()
+        if self.task:
+            self.task.cancel()
+        self.status = "PARADO"
+
+    def monitoring(self) -> dict:
+        now = int(time.time() * 1000)
+        fresh = [s for s, ts in self.last_rx.items() if now - ts < 20_000]
+        feed_up = self.status == "CONECTADO" and len(fresh) > 0
+        approved = [s for s, row in (self.artifact.get("assets") or {}).items() if row.get("approved")]
+        suspended = [
+            {"symbol": s, "reason": row.get("reason")}
+            for s, row in (self.artifact.get("assets") or {}).items()
+            if not row.get("approved")
+        ]
+        if not self.artifact.get("assets"):
+            suspended = [{"symbol": s, "reason": "estudo ainda não gravado — sem aprovação"} for s in ASSETS]
+        opportunities = [
+            {"symbol": s, "signal": d["signal"], "confidence": d["confidence"]}
+            for s, d in self.decisions.items()
+            if d.get("approved") and d.get("signal") in ("COMPRA", "VENDA")
+        ]
+        opportunities.sort(key=lambda item: item["confidence"], reverse=True)
+        return {
+            "monitoring": "MONITORAMENTO ATIVO" if feed_up else "MONITORAMENTO INTERROMPIDO",
+            "claims_unattended_24h": False,
+            "claims_24h_text": "Sessão ativa neste processo, com o feed XGlobal." if feed_up else "Não há monitoramento de 24 horas: feed ausente ou processo sem conexão.",
+            "connection": self.status,
+            "connection_label": "CONEXÃO XGLOBAL",
+            "data_label": "DADOS ATUALIZADOS" if feed_up else "DADOS NÃO ATUALIZADOS",
+            "approved_label": "ATIVOS APROVADOS",
+            "suspended_label": "ATIVOS SUSPENSOS",
+            "opportunity_label": "OPORTUNIDADES IDENTIFICADAS",
+            "approved": approved,
+            "suspended": suspended,
+            "opportunities": opportunities,
+            "best": opportunities[0] if opportunities else None,
+            "fresh_symbols": fresh,
+        }
+
+    def state(self) -> dict:
+        monitor = self.monitoring()
+        hit = None
+        account = self.paper.state(monitor["approved"], monitor["suspended"], self.artifact.get("correlations") or {}, hit)
+        return {
+            "safety": safety_snapshot(),
+            "monitoring": monitor,
+            "decisions": self.decisions,
+            "paper": account,
+            "artifact_present": not self.artifact.get("missing", False),
+            "protocol": self.artifact.get("protocol_sha256"),
+            "forming": {s: b.snapshot_forming() for s, b in self.builders.items()},
+            "probabilities": self.probability_panel(self.interval),
+            "experimental": self.experimental.state(),
+            "interval": self.interval,
+            "limit": None
+            if self.limit is None
+            else {
+                "verdict": self.limit.get("verdict"),
+                "n_configs": self.limit.get("n_configs"),
+                "survivors": self.limit.get("survivors") or [],
+            },
+        }
+
+    def probability_panel(self, interval: str) -> dict:
+        payout = self.store.account().get("hypothetical_payout")
+        cache_key = (interval, payout)
+        cached = self._prob_cache.get(cache_key)
+        if cached and time.time() - cached[0] < 20:
+            return cached[1]
+        assets = (self.probabilities.get("assets") or {})
+        rows = []
+        for symbol in ASSETS:
+            row = dict((assets.get(symbol) or {}).get(interval) or {})
+            if not row:
+                rows.append({"symbol": symbol, "interval": interval, "suggestion": "AGUARDAR", "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)", "p_up": None, "p_down": None, "certified_signal": "AGUARDAR"})
+                continue
+            frames = self._frames(symbol, interval)
+            if len(frames) >= 80:
+                row["p_up"] = latest_probability(
+                    np.array([c.open_time_ms for c in frames]),
+                    np.array([c.open for c in frames]),
+                    np.array([c.high for c in frames]),
+                    np.array([c.low for c in frames]),
+                    np.array([c.close for c in frames]),
+                    np.array([c.volume for c in frames]),
+                    row.get("method") or "platt",
+                )
+                row["p_down"] = 1.0 - row["p_up"]
+            view = with_suggestion(row, payout)
+            view["symbol"] = symbol
+            view["reliability"] = row.get("reliability") or []
+            view["holdout_suggestions"] = row.get("holdout_suggestions")
+            view["walkforward_suggestions"] = row.get("walkforward_suggestions")
+            if self.limit is not None and not (self.limit.get("survivors") or []):
+                view["suggestion"] = "AGUARDAR"
+                view["certified"] = False
+                view["certified_signal"] = "AGUARDAR"
+                view["reason"] = "LIMITE DE ACERTIVIDADE COMPLETO — nenhum candidato sobreviveu ao holdout corrigido"
+                view["limit_verdict"] = self.limit.get("verdict")
+            rows.append(view)
+        result = {"interval": interval, "version": self.probabilities.get("version"), "rows": rows}
+        self._prob_cache[cache_key] = (time.time(), result)
+        return result

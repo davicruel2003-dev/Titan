@@ -1,0 +1,134 @@
+{
+  "protocol": {
+    "holdout_fraction": 0.2,
+    "coverages": [
+      1.0,
+      0.5,
+      0.2,
+      0.1,
+      0.05,
+      0.01
+    ],
+    "families": [
+      "base_rate",
+      "mom_1",
+      "mom_2",
+      "mom_3",
+      "mom_5",
+      "mom_10",
+      "mom_20",
+      "rev_1",
+      "rev_5",
+      "rev_10",
+      "body",
+      "engulf",
+      "vol_mom",
+      "hour",
+      "streak_2",
+      "streak_3",
+      "logistic_small",
+      "logistic_full",
+      "hgb_full",
+      "tcn_fixed"
+    ],
+    "timeframes": [
+      "1m",
+      "5m",
+      "15m",
+      "30m",
+      "1h"
+    ],
+    "horizons": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "assets": {
+    "ADAUSDT.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "145a5dcb75b0cd217699f4f03e9e1e3e3c70fef60b52406ebf128f1775e27980"
+    },
+    "BTCUSDT.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "92a6eb0a700fffac33590f4aa26c06332cc7b7173c2ed4b2999a40e2b5254b18"
+    },
+    "ETHUSDT.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "68ae89464cf22e1280adec7efceafa7643ee646b8bc5396a017166c90c680784"
+    },
+    "SOLUSDT.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "4e8cddb241da49a2c6144a7d7e3cacf79f6a5b60da825b6a081adef5bb8e0698"
+    },
+    "XRPUSDT.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "6a98d5caad1a2c06a18af477f246797977bdd67abb41eb64e58f978107301595"
+    },
+    "EURUSD.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "ec3defd829c714dd3e1316d8f262a84862b68556c9250cebcd7231e5182f9b09"
+    },
+    "GBPUSD.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "29e5521404ae39e875a8fb3d417911380f5d9de22d84fc595a581ec801f267ff"
+    },
+    "EURGBP.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "d5d028028274c039291b798aa1483546d20bcb5d12c187ced8a4b82b901c522a"
+    },
+    "USDJPY.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "cde884ef797799e81e2f6d507dbf1e4a33f328647789383fe2aacbcfb20a5b3a"
+    },
+    "GOOGLUSDT.OTC": {
+      "n": 43432,
+      "cut": 34745,
+      "holdout_n": 8687,
+      "holdout_first_ms": 1796490960000,
+      "holdout_last_ms": 1797012120000,
+      "holdout_sha256": "980067ad50d5ff6a5bf5570cf5108639d5d30b594c21b2cba54637f71c817997"
+    }
+  },
+  "sha256": "5f511b5e025adbf7b7a07e1110297e11ad918c5bf4467a8389589442a1085d2f",
+  "frozen_before_metrics": true,
+  "generated_at_ms": 1797025837272
+}

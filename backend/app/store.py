@@ -1,0 +1,451 @@
+"""SQLite local. O resultado futuro não reescreve os dados da decisão."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from .candles import Candle
+from .safety import SafetyError, assert_candle_source
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init()
+
+    def _init(self) -> None:
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS candles (
+              symbol TEXT NOT NULL,
+              interval TEXT NOT NULL,
+              open_time_ms INTEGER NOT NULL,
+              open REAL NOT NULL,
+              high REAL NOT NULL,
+              low REAL NOT NULL,
+              close REAL NOT NULL,
+              volume REAL NOT NULL,
+              source TEXT NOT NULL,
+              received_at_ms INTEGER NOT NULL,
+              complete INTEGER NOT NULL,
+              integrity_ok INTEGER NOT NULL,
+              content_sha256 TEXT NOT NULL,
+              PRIMARY KEY (symbol, interval, open_time_ms)
+            );
+            CREATE TABLE IF NOT EXISTS decisions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decided_at_ms INTEGER NOT NULL,
+              symbol TEXT NOT NULL,
+              interval TEXT NOT NULL,
+              horizon INTEGER NOT NULL,
+              signal TEXT NOT NULL,
+              p_up REAL,
+              p_down REAL,
+              confidence REAL,
+              consensus REAL,
+              regime TEXT,
+              data_quality REAL,
+              justification TEXT,
+              model_version TEXT,
+              features_json TEXT NOT NULL,
+              votes_json TEXT NOT NULL,
+              provenance TEXT NOT NULL,
+              outcome TEXT,
+              resolved_at_ms INTEGER,
+              close_at_decision REAL,
+              close_at_horizon REAL
+            );
+            CREATE TABLE IF NOT EXISTS paper_account (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              balance REAL NOT NULL,
+              peak REAL NOT NULL,
+              stake REAL NOT NULL,
+              consecutive_losses INTEGER NOT NULL,
+              status TEXT NOT NULL,
+              wins INTEGER NOT NULL,
+              losses INTEGER NOT NULL,
+              ties INTEGER NOT NULL,
+              hypothetical_payout REAL,
+              day_key TEXT,
+              day_pnl REAL NOT NULL,
+              reserved REAL NOT NULL,
+              exposure REAL NOT NULL,
+              last_was_loss INTEGER NOT NULL,
+              created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS paper_trades (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decision_id INTEGER,
+              symbol TEXT NOT NULL,
+              direction TEXT NOT NULL,
+              stake REAL NOT NULL,
+              payout_source TEXT NOT NULL,
+              payout_rate REAL,
+              result TEXT,
+              pnl REAL,
+              balance_after REAL,
+              opened_at_ms INTEGER NOT NULL,
+              closed_at_ms INTEGER,
+              horizon INTEGER NOT NULL,
+              entry_close REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS audit (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              ts_ms INTEGER NOT NULL,
+              kind TEXT NOT NULL,
+              payload_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS model_versions (
+              version TEXT PRIMARY KEY,
+              role TEXT NOT NULL,
+              parent_version TEXT,
+              created_at_ms INTEGER NOT NULL,
+              metrics_json TEXT NOT NULL,
+              artifact_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS experimental_account (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              balance REAL NOT NULL,
+              stake REAL NOT NULL,
+              wins INTEGER NOT NULL,
+              losses INTEGER NOT NULL,
+              ties INTEGER NOT NULL,
+              status TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS experimental_trades (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              symbol TEXT NOT NULL,
+              direction TEXT NOT NULL,
+              stake REAL NOT NULL,
+              payout_source TEXT NOT NULL,
+              payout_rate REAL,
+              result TEXT,
+              pnl REAL,
+              balance_after REAL,
+              opened_at_ms INTEGER NOT NULL,
+              closed_at_ms INTEGER,
+              horizon INTEGER NOT NULL,
+              entry_close REAL NOT NULL,
+              interval TEXT NOT NULL
+            );
+            """
+        )
+        self._conn.commit()
+
+    def insert_candle(self, candle: Candle) -> bool:
+        assert_candle_source(candle.source)
+        if not candle.integrity_ok or not candle.complete:
+            return False
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """INSERT INTO candles VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        candle.symbol,
+                        candle.interval,
+                        candle.open_time_ms,
+                        candle.open,
+                        candle.high,
+                        candle.low,
+                        candle.close,
+                        candle.volume,
+                        candle.source,
+                        candle.received_at_ms,
+                        1,
+                        1,
+                        candle.content_sha256(),
+                    ),
+                )
+                self._conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def candles(self, symbol: str, interval: str, day: str | None = None) -> list[dict]:
+        from .candles import session_day
+
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM candles WHERE symbol=? AND interval=? ORDER BY open_time_ms""",
+                (symbol, interval),
+            ).fetchall()
+        out = [dict(row) for row in rows]
+        if day:
+            out = [row for row in out if session_day(row["open_time_ms"]) == day]
+        return out
+
+    def add_decision(self, payload: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO decisions (
+                    decided_at_ms, symbol, interval, horizon, signal, p_up, p_down,
+                    confidence, consensus, regime, data_quality, justification,
+                    model_version, features_json, votes_json, provenance, outcome,
+                    close_at_decision
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    payload["decided_at_ms"],
+                    payload["symbol"],
+                    payload["interval"],
+                    payload["horizon"],
+                    payload["signal"],
+                    payload.get("p_up"),
+                    payload.get("p_down"),
+                    payload.get("confidence"),
+                    payload.get("consensus"),
+                    payload.get("regime"),
+                    payload.get("data_quality"),
+                    payload.get("justification"),
+                    payload.get("model_version"),
+                    json.dumps(payload.get("features") or {}, sort_keys=True),
+                    json.dumps(payload.get("votes") or [], ensure_ascii=False),
+                    payload.get("provenance") or "LIVE_WS",
+                    "pending",
+                    payload.get("close_at_decision"),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def resolve_decision(self, decision_id: int, outcome: str, close_at_horizon: float, resolved_at_ms: int) -> None:
+        with self._lock:
+            row = self._conn.execute("SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)).fetchone()
+            if row is None:
+                raise SafetyError("decisão inexistente")
+            before = (row["features_json"], row["votes_json"])
+            self._conn.execute(
+                """UPDATE decisions SET outcome=?, resolved_at_ms=?, close_at_horizon=? WHERE id=?""",
+                (outcome, resolved_at_ms, close_at_horizon, decision_id),
+            )
+            after = self._conn.execute(
+                "SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)
+            ).fetchone()
+            if (after["features_json"], after["votes_json"]) != before:
+                raise SafetyError("resolução alterou dados da decisão")
+            self._conn.commit()
+
+    def recent_decisions(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM decisions ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def ensure_account(self, balance: float = 20.0) -> None:
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM paper_account WHERE id=1").fetchone()
+            if row:
+                return
+            now = int(time.time() * 1000)
+            self._conn.execute(
+                """INSERT INTO paper_account (
+                    id, balance, peak, stake, consecutive_losses, status, wins, losses, ties,
+                    hypothetical_payout, day_key, day_pnl, reserved, exposure, last_was_loss, created_at_ms
+                ) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (balance, balance, 1.0, 0, "ATIVA", 0, 0, 0, None, None, 0.0, balance * 0.30, 0.0, 0, now),
+            )
+            self._conn.commit()
+
+    def reset_simulation(self) -> dict:
+        """Volta os dois livros paper ao início. Não apaga candles nem artefatos."""
+        current = self.account()
+        payout = current.get("hypothetical_payout")
+        fields = {
+            "balance": 20.0,
+            "peak": 20.0,
+            "stake": 1.0,
+            "consecutive_losses": 0,
+            "status": "ATIVA",
+            "wins": 0,
+            "losses": 0,
+            "ties": 0,
+            "hypothetical_payout": payout,
+            "day_key": None,
+            "day_pnl": 0.0,
+            "reserved": 6.0,
+            "exposure": 0.0,
+            "last_was_loss": 0,
+        }
+        self.save_account(fields)
+        self.ensure_experimental()
+        with self._lock:
+            self._conn.execute("DELETE FROM paper_trades")
+            self._conn.execute("DELETE FROM experimental_trades")
+            self._conn.execute(
+                "UPDATE experimental_account SET balance=?, stake=?, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1",
+                (20.0, 0.40),
+            )
+            self._conn.commit()
+        self.audit("paper_reset", {"balance": 20.0, "experimental": 20.0})
+        return {"paper": self.account(), "experimental": self.experimental_account()}
+
+    def account(self) -> dict:
+        self.ensure_account()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+        return dict(row)
+
+    def save_account(self, fields: dict) -> None:
+        self.ensure_account()
+        keys = [
+            "balance", "peak", "stake", "consecutive_losses", "status", "wins", "losses",
+            "ties", "hypothetical_payout", "day_key", "day_pnl", "reserved", "exposure", "last_was_loss",
+        ]
+        sets = ", ".join(f"{key}=?" for key in keys)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE paper_account SET {sets} WHERE id=1",
+                [fields.get(key) for key in keys],
+            )
+            self._conn.commit()
+
+    def add_trade(self, trade: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO paper_trades (
+                    decision_id, symbol, direction, stake, payout_source, payout_rate,
+                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    trade.get("decision_id"),
+                    trade["symbol"],
+                    trade["direction"],
+                    trade["stake"],
+                    trade["payout_source"],
+                    trade.get("payout_rate"),
+                    trade.get("result"),
+                    trade.get("pnl"),
+                    trade.get("balance_after"),
+                    trade["opened_at_ms"],
+                    trade.get("closed_at_ms"),
+                    trade["horizon"],
+                    trade["entry_close"],
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def open_trades(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM paper_trades WHERE result IS NULL ORDER BY id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def trades(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM paper_trades ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def settle_trade(self, trade_id: int, result: str, pnl: float | None, balance_after: float, closed_at_ms: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                """UPDATE paper_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=? WHERE id=?""",
+                (result, pnl, balance_after, closed_at_ms, trade_id),
+            )
+            self._conn.commit()
+
+    def audit(self, kind: str, payload: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                (int(time.time() * 1000), kind, json.dumps(payload, ensure_ascii=False, default=str)),
+            )
+            self._conn.commit()
+
+    def save_version(self, version: str, role: str, parent: str | None, metrics: dict, artifact: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO model_versions VALUES (?,?,?,?,?,?)""",
+                (
+                    version,
+                    role,
+                    parent,
+                    int(time.time() * 1000),
+                    json.dumps(metrics, ensure_ascii=False, default=str),
+                    json.dumps(artifact, ensure_ascii=False, default=str),
+                ),
+            )
+            self._conn.commit()
+
+    def ensure_experimental(self) -> None:
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM experimental_account WHERE id=1").fetchone()
+            if row:
+                return
+            self._conn.execute(
+                "INSERT INTO experimental_account VALUES (1, ?, ?, 0, 0, 0, 'ATIVA')",
+                (20.0, 0.40),
+            )
+            self._conn.commit()
+
+    def experimental_account(self) -> dict:
+        self.ensure_experimental()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM experimental_account WHERE id=1").fetchone()
+        return dict(row)
+
+    def save_experimental_account(self, fields: dict) -> None:
+        self.ensure_experimental()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE experimental_account SET balance=?, stake=?, wins=?, losses=?, ties=?, status=? WHERE id=1",
+                (fields["balance"], fields["stake"], fields["wins"], fields["losses"], fields["ties"], fields["status"]),
+            )
+            self._conn.commit()
+
+    def add_experimental_trade(self, trade: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO experimental_trades (
+                    symbol, direction, stake, payout_source, payout_rate, result, pnl, balance_after,
+                    opened_at_ms, closed_at_ms, horizon, entry_close, interval
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    trade["symbol"], trade["direction"], trade["stake"], trade["payout_source"],
+                    trade.get("payout_rate"), trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
+                    trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
+                    trade["interval"],
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def open_experimental(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM experimental_trades WHERE result IS NULL ORDER BY id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def experimental_trades(self, limit: int = 80) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM experimental_trades ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def settle_experimental(self, trade_id: int, result: str, pnl: float | None, balance_after: float, closed_at_ms: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE experimental_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=? WHERE id=?",
+                (result, pnl, balance_after, closed_at_ms, trade_id),
+            )
+            self._conn.commit()
+
+    def versions(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version, role, parent_version, created_at_ms, metrics_json FROM model_versions ORDER BY created_at_ms"
+            ).fetchall()
+        return [dict(row) for row in rows]

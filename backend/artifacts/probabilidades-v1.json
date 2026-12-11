@@ -1,0 +1,6021 @@
+{
+  "version": "probabilidades-v1",
+  "generated_at_ms": 1797024882184,
+  "does_not_replace": "estudo.json",
+  "prior_estudo_sha256": "76b54c6d3ff99935d992e33cffb86d3cb71694a2c4dc2d4f70237bbaab619d6a",
+  "horizon": 1,
+  "threshold_rule": "grade 0.52, 0.55, 0.58, 0.60 escolhida no bloco de validação do desenvolvimento; senão 0.55",
+  "calibration": "Platt ou isotônica, ajustados só na fatia de calibração anterior ao teste. Isotônica só se o Brier na validação for melhor e n>=500.",
+  "assets": {
+    "ADAUSDT.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5075322314382432,
+        "p_down": 0.4924677685617568,
+        "brier_oos": 0.2501147276797307,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 4152,
+            "hits": 2046,
+            "mean_p": 0.49008585419934947,
+            "freq_up": 0.49277456647398843,
+            "wilson95": [
+              0.4775812553732899,
+              0.5079812352571814
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 2755,
+            "hits": 1399,
+            "mean_p": 0.5135522453562624,
+            "freq_up": 0.5078039927404718,
+            "wilson95": [
+              0.48913784117875386,
+              0.5264484114717991
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 649,
+          "hits": 309,
+          "hit_rate": 0.4761171032357473,
+          "wilson95": [
+            0.43794684147419094,
+            0.5145684291460314
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 6907,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 2755,
+          "hits": 1399,
+          "freq_up": 0.5078039927404718,
+          "hit_rate": 0.5078039927404718,
+          "wilson95": [
+            0.48913784117875386,
+            0.5264484114717991
+          ],
+          "mean_p": 0.5135522453562624
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5113913808971969,
+        "p_down": 0.48860861910280307,
+        "brier_oos": 0.25021880021206655,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 853,
+            "hits": 421,
+            "mean_p": 0.4751695476493215,
+            "freq_up": 0.4935521688159437,
+            "wilson95": [
+              0.4601052035810314,
+              0.5270569488956476
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 570,
+            "hits": 276,
+            "mean_p": 0.511394921139453,
+            "freq_up": 0.4842105263157895,
+            "wilson95": [
+              0.4434271839231116,
+              0.5252052672124478
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 981,
+          "hits": 503,
+          "hit_rate": 0.5127420998980632,
+          "wilson95": [
+            0.48147516469349694,
+            0.543909631789316
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 1423,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 570,
+          "hits": 276,
+          "freq_up": 0.4842105263157895,
+          "hit_rate": 0.4842105263157895,
+          "wilson95": [
+            0.4434271839231116,
+            0.5252052672124478
+          ],
+          "mean_p": 0.511394921139453
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5224872682730192,
+        "p_down": 0.47751273172698083,
+        "brier_oos": 0.2512397908528902,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 95,
+            "hits": 49,
+            "mean_p": 0.43457297546845236,
+            "freq_up": 0.5157894736842106,
+            "wilson95": [
+              0.41665221352231663,
+              0.6136994226817002
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 93,
+            "hits": 41,
+            "mean_p": 0.47881566573162,
+            "freq_up": 0.44086021505376344,
+            "wilson95": [
+              0.34429385129378526,
+              0.5421184339613663
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 286,
+            "hits": 141,
+            "mean_p": 0.5196199961919785,
+            "freq_up": 0.493006993006993,
+            "wilson95": [
+              0.4355429707239692,
+              0.5506563811000411
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 95,
+          "hits": 46,
+          "hit_rate": 0.4842105263157895,
+          "wilson95": [
+            0.3863005773182999,
+            0.5833477864776834
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 474,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 286,
+          "hits": 141,
+          "freq_up": 0.493006993006993,
+          "hit_rate": 0.493006993006993,
+          "wilson95": [
+            0.4355429707239692,
+            0.5506563811000411
+          ],
+          "mean_p": 0.5196199961919785
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5258893134938588,
+        "p_down": 0.4741106865061412,
+        "brier_oos": 0.25505087282270844,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 96,
+            "hits": 45,
+            "mean_p": 0.41501219500075964,
+            "freq_up": 0.46875,
+            "wilson95": [
+              0.3720607443853214,
+              0.5678439798557835
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 20,
+            "mean_p": 0.5439719276429907,
+            "freq_up": 0.4166666666666667,
+            "wilson95": [
+              0.2884966777841157,
+              0.5571866771602373
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 95,
+            "hits": 46,
+            "mean_p": 0.5532516887209918,
+            "freq_up": 0.4842105263157895,
+            "wilson95": [
+              0.3863005773182999,
+              0.5833477864776834
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 571,
+          "hits": 280,
+          "hit_rate": 0.4903677758318739,
+          "wilson95": [
+            0.4495659695412674,
+            0.5312983195053737
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 239,
+          "hits": 117,
+          "hit_rate": 0.4895397489539749,
+          "wilson95": [
+            0.4268323708941463,
+            0.5525780641103156
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 239,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 48,
+          "hits": 20,
+          "freq_up": 0.4166666666666667,
+          "hit_rate": 0.4166666666666667,
+          "wilson95": [
+            0.2884966777841157,
+            0.5571866771602373
+          ],
+          "mean_p": 0.5439719276429907
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.0% (IC 45.0–53.1, n=571)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5809511890449257,
+        "p_down": 0.4190488109550743,
+        "brier_oos": 0.24906280552782067,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 24,
+            "hits": 10,
+            "mean_p": 0.30433221724865156,
+            "freq_up": 0.4166666666666667,
+            "wilson95": [
+              0.24467602609811764,
+              0.6116533413477124
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 48,
+            "hits": 19,
+            "mean_p": 0.4348014967439739,
+            "freq_up": 0.3958333333333333,
+            "wilson95": [
+              0.2702082786059137,
+              0.5368959150745274
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 20,
+            "mean_p": 0.5219201334529374,
+            "freq_up": 0.4166666666666667,
+            "wilson95": [
+              0.2884966777841157,
+              0.5571866771602373
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 286,
+          "hits": 142,
+          "hit_rate": 0.4965034965034965,
+          "wilson95": [
+            0.4389889661013825,
+            0.5541107098106226
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 120,
+          "hits": 63,
+          "hit_rate": 0.525,
+          "wilson95": [
+            0.43626995305824834,
+            0.6121790886208165
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.55,
+          "hi": 0.6,
+          "n": 0,
+          "hits": 0,
+          "freq_up": null,
+          "hit_rate": null,
+          "wilson95": null,
+          "mean_p": null
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.7% (IC 43.9–55.4, n=286)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "BTCUSDT.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5058406689169818,
+        "p_down": 0.49415933108301824,
+        "brier_oos": 0.25020099359329606,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 2,
+            "hits": 0,
+            "mean_p": 0.03280051404199976,
+            "freq_up": 0.0,
+            "wilson95": [
+              0.0,
+              0.6576197724933469
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 5443,
+            "hits": 2742,
+            "mean_p": 0.49574079214882927,
+            "freq_up": 0.5037663053463164,
+            "wilson95": [
+              0.4904856261420712,
+              0.5170416720746971
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 1749,
+            "hits": 873,
+            "mean_p": 0.5133587484847039,
+            "freq_up": 0.49914236706689535,
+            "wilson95": [
+              0.4757372259057791,
+              0.5225512673376324
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 4,
+            "hits": 2,
+            "mean_p": 0.6666666666666666,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.15003898915214947,
+              0.8499610108478506
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 2,
+            "hits": 0,
+            "mean_p": 1.0,
+            "freq_up": 0.0,
+            "wilson95": [
+              0.0,
+              0.6576197724933469
+            ]
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 8,
+          "hits": 4,
+          "hit_rate": 0.5,
+          "wilson95": [
+            0.21521606221387757,
+            0.7847839377861224
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 7200,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 1749,
+          "hits": 873,
+          "freq_up": 0.49914236706689535,
+          "hit_rate": 0.49914236706689535,
+          "wilson95": [
+            0.4757372259057791,
+            0.5225512673376324
+          ],
+          "mean_p": 0.5133587484847039
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.4999324581873215,
+        "p_down": 0.5000675418126785,
+        "brier_oos": 0.2505517036534333,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 1147,
+            "hits": 578,
+            "mean_p": 0.4853223463774471,
+            "freq_up": 0.5039232781168265,
+            "wilson95": [
+              0.4750235429394182,
+              0.5327968218302196
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 293,
+            "hits": 143,
+            "mean_p": 0.51886841371525,
+            "freq_up": 0.4880546075085324,
+            "wilson95": [
+              0.4313457128063209,
+              0.5450726755555678
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 3473,
+          "hits": 1709,
+          "hit_rate": 0.49208177368269507,
+          "wilson95": [
+            0.4754728096128989,
+            0.5087082349784596
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 138,
+          "hits": 63,
+          "hit_rate": 0.45652173913043476,
+          "wilson95": [
+            0.37571826809265996,
+            0.5396802331652159
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 1440,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 1147,
+          "hits": 578,
+          "freq_up": 0.5039232781168265,
+          "hit_rate": 0.5039232781168265,
+          "wilson95": [
+            0.4750235429394182,
+            0.5327968218302196
+          ],
+          "mean_p": 0.4853223463774471
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.2% (IC 47.5–50.9, n=3473)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.4904834588074995,
+        "p_down": 0.5095165411925004,
+        "brier_oos": 0.25177019731867484,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 96,
+            "hits": 47,
+            "mean_p": 0.4105971517899132,
+            "freq_up": 0.4895833333333333,
+            "wilson95": [
+              0.3919286123125563,
+              0.5880396291011453
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 288,
+            "hits": 139,
+            "mean_p": 0.48764690471496663,
+            "freq_up": 0.4826388888888889,
+            "wilson95": [
+              0.4255368620788757,
+              0.5401979583252945
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 96,
+            "hits": 47,
+            "mean_p": 0.536947073292355,
+            "freq_up": 0.4895833333333333,
+            "wilson95": [
+              0.3919286123125563,
+              0.5880396291011453
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 1157,
+          "hits": 565,
+          "hit_rate": 0.48833189282627487,
+          "wilson95": [
+            0.45961548019997317,
+            0.5171255296986315
+          ],
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 96,
+          "hits": 49,
+          "hit_rate": 0.5104166666666666,
+          "wilson95": [
+            0.41196037089885484,
+            0.6080713876874437
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 480,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 288,
+          "hits": 139,
+          "freq_up": 0.4826388888888889,
+          "hit_rate": 0.4826388888888889,
+          "wilson95": [
+            0.4255368620788757,
+            0.5401979583252945
+          ],
+          "mean_p": 0.48764690471496663
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 48.8% (IC 46.0–51.7, n=1157)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5042679455390415,
+        "p_down": 0.49573205446095847,
+        "brier_oos": 0.2502649210710381,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 48,
+            "hits": 21,
+            "mean_p": 0.4254833200379717,
+            "freq_up": 0.4375,
+            "wilson95": [
+              0.30701269040654244,
+              0.5772498258017222
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 101,
+            "hits": 50,
+            "mean_p": 0.4798162796219476,
+            "freq_up": 0.49504950495049505,
+            "wilson95": [
+              0.3995266805102293,
+              0.5909351080679871
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 91,
+            "hits": 41,
+            "mean_p": 0.514010125669433,
+            "freq_up": 0.45054945054945056,
+            "wilson95": [
+              0.3523976853313362,
+              0.5527071062660257
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 577,
+          "hits": 292,
+          "hit_rate": 0.5060658578856152,
+          "wilson95": [
+            0.4653666612596857,
+            0.5466848200760513
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 110,
+          "hits": 55,
+          "hit_rate": 0.5,
+          "wilson95": [
+            0.4081523880302757,
+            0.5918476119697244
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 240,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 91,
+          "hits": 41,
+          "freq_up": 0.45054945054945056,
+          "hit_rate": 0.45054945054945056,
+          "wilson95": [
+            0.3523976853313362,
+            0.5527071062660257
+          ],
+          "mean_p": 0.514010125669433
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.6% (IC 46.5–54.7, n=577)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.49306540475223914,
+        "p_down": 0.5069345952477609,
+        "brier_oos": 0.24877009331597447,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 24,
+            "hits": 10,
+            "mean_p": 0.39107694259621134,
+            "freq_up": 0.4166666666666667,
+            "wilson95": [
+              0.24467602609811764,
+              0.6116533413477124
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 24,
+            "hits": 13,
+            "mean_p": 0.4373581379777491,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.3507486535891948,
+              0.72108666268789
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 46,
+            "hits": 19,
+            "mean_p": 0.4778729814990685,
+            "freq_up": 0.41304347826086957,
+            "wilson95": [
+              0.2828860322481277,
+              0.5566050222015385
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 26,
+            "hits": 16,
+            "mean_p": 0.5080078864907522,
+            "freq_up": 0.6153846153846154,
+            "wilson95": [
+              0.4253485008511553,
+              0.7757140556428721
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 288,
+          "hits": 149,
+          "hit_rate": 0.5173611111111112,
+          "wilson95": [
+            0.4598020416747055,
+            0.5744631379211242
+          ],
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 48,
+          "hits": 25,
+          "hit_rate": 0.5208333333333334,
+          "wilson95": [
+            0.3832923230334281,
+            0.6552868382304838
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 46,
+          "hits": 19,
+          "freq_up": 0.41304347826086957,
+          "hit_rate": 0.41304347826086957,
+          "wilson95": [
+            0.2828860322481277,
+            0.5566050222015385
+          ],
+          "mean_p": 0.4778729814990685
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 51.7% (IC 46.0–57.4, n=288)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "ETHUSDT.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5025336182822766,
+        "p_down": 0.4974663817177234,
+        "brier_oos": 0.25015751385088963,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 1438,
+            "hits": 727,
+            "mean_p": 0.4895928750563159,
+            "freq_up": 0.5055632823365785,
+            "wilson95": [
+              0.47974175698939786,
+              0.5313551634813776
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 5753,
+            "hits": 2884,
+            "mean_p": 0.5092017519043244,
+            "freq_up": 0.50130366765166,
+            "wilson95": [
+              0.4883869033360374,
+              0.51421869212934
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 7191,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 5753,
+          "hits": 2884,
+          "freq_up": 0.50130366765166,
+          "hit_rate": 0.50130366765166,
+          "wilson95": [
+            0.4883869033360374,
+            0.51421869212934
+          ],
+          "mean_p": 0.5092017519043244
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.50608450645257,
+        "p_down": 0.49391549354743003,
+        "brier_oos": 0.25207454013435604,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 251,
+            "hits": 132,
+            "mean_p": 0.44192492712368314,
+            "freq_up": 0.5258964143426295,
+            "wilson95": [
+              0.464199263776229,
+              0.5868128441443538
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 464,
+            "hits": 231,
+            "mean_p": 0.4711829229080695,
+            "freq_up": 0.4978448275862069,
+            "wilson95": [
+              0.4525555826948787,
+              0.5431694648350227
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 724,
+            "hits": 345,
+            "mean_p": 0.524499133864014,
+            "freq_up": 0.47651933701657456,
+            "wilson95": [
+              0.44035862536322096,
+              0.5129279048447593
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 1151,
+          "hits": 568,
+          "hit_rate": 0.4934839270199826,
+          "wilson95": [
+            0.4646705890228198,
+            0.5223406150819256
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 1439,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 724,
+          "hits": 345,
+          "freq_up": 0.47651933701657456,
+          "hit_rate": 0.47651933701657456,
+          "wilson95": [
+            0.44035862536322096,
+            0.5129279048447593
+          ],
+          "mean_p": 0.524499133864014
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5102913430169189,
+        "p_down": 0.4897086569830811,
+        "brier_oos": 0.25001650588770674,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 94,
+            "hits": 49,
+            "mean_p": 0.4375334202710026,
+            "freq_up": 0.5212765957446809,
+            "wilson95": [
+              0.42145414630705824,
+              0.6194283185315994
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 193,
+            "hits": 84,
+            "mean_p": 0.4680691814343627,
+            "freq_up": 0.43523316062176165,
+            "wilson95": [
+              0.36722512305725613,
+              0.5057691122538484
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 192,
+            "hits": 94,
+            "mean_p": 0.5158980839540621,
+            "freq_up": 0.4895833333333333,
+            "wilson95": [
+              0.41977551678441105,
+              0.5597997987586464
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 1157,
+          "hits": 586,
+          "hit_rate": 0.5064822817631807,
+          "wilson95": [
+            0.47770040820518367,
+            0.5352212529622582
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 221,
+          "hits": 120,
+          "hit_rate": 0.5429864253393665,
+          "wilson95": [
+            0.4771346687237058,
+            0.6073693195516595
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 479,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 192,
+          "hits": 94,
+          "freq_up": 0.4895833333333333,
+          "hit_rate": 0.4895833333333333,
+          "wilson95": [
+            0.41977551678441105,
+            0.5597997987586464
+          ],
+          "mean_p": 0.5158980839540621
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.6% (IC 47.8–53.5, n=1157)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.542062229958268,
+        "p_down": 0.457937770041732,
+        "brier_oos": 0.2528323492234631,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 48,
+            "hits": 28,
+            "mean_p": 0.44687704166010667,
+            "freq_up": 0.5833333333333334,
+            "wilson95": [
+              0.4428133228397628,
+              0.7115033222158844
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 96,
+            "hits": 46,
+            "mean_p": 0.46805186401608845,
+            "freq_up": 0.4791666666666667,
+            "wilson95": [
+              0.3819741598954924,
+              0.577962322931911
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 22,
+            "mean_p": 0.5321261984380145,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.32575242292867446,
+              0.5970892545435019
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 48,
+            "hits": 26,
+            "mean_p": 0.5745485750408608,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.40291074545649797,
+              0.6742475770713254
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 577,
+          "hits": 317,
+          "hit_rate": 0.5493934142114385,
+          "wilson95": [
+            0.5086022684154191,
+            0.5895312224612986
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 240,
+          "hits": 118,
+          "hit_rate": 0.49166666666666664,
+          "wilson95": [
+            0.4290492186818604,
+            0.5545466799838322
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 240,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 48,
+          "hits": 22,
+          "freq_up": 0.4583333333333333,
+          "hit_rate": 0.4583333333333333,
+          "wilson95": [
+            0.32575242292867446,
+            0.5970892545435019
+          ],
+          "mean_p": 0.5321261984380145
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 54.9% (IC 50.9–59.0, n=577)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5430297231182449,
+        "p_down": 0.45697027688175507,
+        "brier_oos": 0.2637597183256833,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 24,
+            "hits": 13,
+            "mean_p": 0.3465262206020963,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.3507486535891948,
+              0.72108666268789
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 18,
+            "mean_p": 0.5220486069475371,
+            "freq_up": 0.375,
+            "wilson95": [
+              0.25215266760868205,
+              0.5163723648078473
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 24,
+            "hits": 16,
+            "mean_p": 0.5649877480215917,
+            "freq_up": 0.6666666666666666,
+            "wilson95": [
+              0.4670631683813174,
+              0.8202780967270225
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 24,
+            "hits": 12,
+            "mean_p": 0.6956622166333603,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.3142742581957335,
+              0.6857257418042665
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 288,
+          "hits": 159,
+          "hit_rate": 0.5520833333333334,
+          "wilson95": [
+            0.4943410392670096,
+            0.6084544995204791
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 120,
+          "hits": 57,
+          "hit_rate": 0.475,
+          "wilson95": [
+            0.3878209113791835,
+            0.5637300469417518
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 48,
+          "hits": 18,
+          "freq_up": 0.375,
+          "hit_rate": 0.375,
+          "wilson95": [
+            0.25215266760868205,
+            0.5163723648078473
+          ],
+          "mean_p": 0.5220486069475371
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 55.2% (IC 49.4–60.8, n=288)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "SOLUSDT.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5,
+        "p_down": 0.5,
+        "brier_oos": 0.2504526650804401,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 4226,
+            "hits": 2120,
+            "mean_p": 0.49148747103578666,
+            "freq_up": 0.5016564126833886,
+            "wilson95": [
+              0.4865869757398553,
+              0.5167228409840801
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 2823,
+            "hits": 1376,
+            "mean_p": 0.5172207563029789,
+            "freq_up": 0.48742472546935883,
+            "wilson95": [
+              0.46901585293407083,
+              0.505867775654842
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 7049,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 2823,
+          "hits": 1376,
+          "freq_up": 0.48742472546935883,
+          "hit_rate": 0.48742472546935883,
+          "wilson95": [
+            0.46901585293407083,
+            0.505867775654842
+          ],
+          "mean_p": 0.5172207563029789
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.49341574186866577,
+        "p_down": 0.5065842581313342,
+        "brier_oos": 0.2508392293375728,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 857,
+            "hits": 437,
+            "mean_p": 0.4822709542934779,
+            "freq_up": 0.5099183197199533,
+            "wilson95": [
+              0.47647983030245666,
+              0.5432682891983036
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 571,
+            "hits": 272,
+            "mean_p": 0.5140788346537574,
+            "freq_up": 0.4763572679509632,
+            "wilson95": [
+              0.4356869692725617,
+              0.5173435583873754
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 1428,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 857,
+          "hits": 437,
+          "freq_up": 0.5099183197199533,
+          "hit_rate": 0.5099183197199533,
+          "wilson95": [
+            0.47647983030245666,
+            0.5432682891983036
+          ],
+          "mean_p": 0.4822709542934779
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.48366459892131924,
+        "p_down": 0.5163354010786807,
+        "brier_oos": 0.25813412424041565,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 191,
+            "hits": 98,
+            "mean_p": 0.436764707868065,
+            "freq_up": 0.5130890052356021,
+            "wilson95": [
+              0.44264801635592094,
+              0.5830138732145185
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 95,
+            "hits": 46,
+            "mean_p": 0.4786696592257165,
+            "freq_up": 0.4842105263157895,
+            "wilson95": [
+              0.3863005773182999,
+              0.5833477864776834
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 96,
+            "hits": 42,
+            "mean_p": 0.5472212519442908,
+            "freq_up": 0.4375,
+            "wilson95": [
+              0.3425682747577502,
+              0.5372411737244593
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 75,
+            "hits": 32,
+            "mean_p": 0.5977361340602942,
+            "freq_up": 0.4266666666666667,
+            "wilson95": [
+              0.3210074201902476,
+              0.5394720767072307
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 21,
+            "hits": 10,
+            "mean_p": 0.6013207991513391,
+            "freq_up": 0.47619047619047616,
+            "wilson95": [
+              0.2834400610153417,
+              0.6763046541715557
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 478,
+          "hits": 226,
+          "hit_rate": 0.47280334728033474,
+          "wilson95": [
+            0.4284414364927155,
+            0.5175989061883919
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 478,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 95,
+          "hits": 46,
+          "freq_up": 0.4842105263157895,
+          "hit_rate": 0.4842105263157895,
+          "wilson95": [
+            0.3863005773182999,
+            0.5833477864776834
+          ],
+          "mean_p": 0.4786696592257165
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5239486112696234,
+        "p_down": 0.47605138873037656,
+        "brier_oos": 0.256799155553726,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 93,
+            "hits": 41,
+            "mean_p": 0.39094481669336595,
+            "freq_up": 0.44086021505376344,
+            "wilson95": [
+              0.34429385129378526,
+              0.5421184339613663
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 51,
+            "hits": 31,
+            "mean_p": 0.42402480506504747,
+            "freq_up": 0.6078431372549019,
+            "wilson95": [
+              0.4708515898394834,
+              0.7297265901824019
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 94,
+            "hits": 36,
+            "mean_p": 0.5172809129873005,
+            "freq_up": 0.3829787234042553,
+            "wilson95": [
+              0.29114203155133633,
+              0.4840044118360465
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 573,
+          "hits": 309,
+          "hit_rate": 0.5392670157068062,
+          "wilson95": [
+            0.4983279095864674,
+            0.5796831267422994
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 189,
+          "hits": 90,
+          "hit_rate": 0.47619047619047616,
+          "wilson95": [
+            0.40617359137981945,
+            0.5471559464952892
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 238,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 94,
+          "hits": 36,
+          "freq_up": 0.3829787234042553,
+          "hit_rate": 0.3829787234042553,
+          "wilson95": [
+            0.29114203155133633,
+            0.4840044118360465
+          ],
+          "mean_p": 0.5172809129873005
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 53.9% (IC 49.8–58.0, n=573)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.4573022062729233,
+        "p_down": 0.5426977937270767,
+        "brier_oos": 0.26200586068392234,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 48,
+            "hits": 22,
+            "mean_p": 0.3691547449498968,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.32575242292867446,
+              0.5970892545435019
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 48,
+            "hits": 23,
+            "mean_p": 0.47826886562265963,
+            "freq_up": 0.4791666666666667,
+            "wilson95": [
+              0.34471316176951616,
+              0.616707676966572
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 24,
+            "hits": 8,
+            "mean_p": 0.6082433890310659,
+            "freq_up": 0.3333333333333333,
+            "wilson95": [
+              0.1797219032729775,
+              0.5329368316186824
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 283,
+          "hits": 142,
+          "hit_rate": 0.5017667844522968,
+          "wilson95": [
+            0.44388098755334665,
+            0.5596052588355519
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 120,
+          "hits": 59,
+          "hit_rate": 0.49166666666666664,
+          "wilson95": [
+            0.4038757172769723,
+            0.5799746021633394
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 48,
+          "hits": 23,
+          "freq_up": 0.4791666666666667,
+          "hit_rate": 0.4791666666666667,
+          "wilson95": [
+            0.34471316176951616,
+            0.616707676966572
+          ],
+          "mean_p": 0.47826886562265963
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.2% (IC 44.4–56.0, n=283)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "XRPUSDT.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5005969898882248,
+        "p_down": 0.49940301011177524,
+        "brier_oos": 0.25035210653321094,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 4277,
+            "hits": 2118,
+            "mean_p": 0.4867046843773408,
+            "freq_up": 0.49520692073883565,
+            "wilson95": [
+              0.48023391990138364,
+              0.5101885238180587
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 2854,
+            "hits": 1403,
+            "mean_p": 0.5089182126899342,
+            "freq_up": 0.49159074982480727,
+            "wilson95": [
+              0.4732730994226404,
+              0.5099310073510755
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 7131,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 2854,
+          "hits": 1403,
+          "freq_up": 0.49159074982480727,
+          "hit_rate": 0.49159074982480727,
+          "wilson95": [
+            0.4732730994226404,
+            0.5099310073510755
+          ],
+          "mean_p": 0.5089182126899342
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5093109315850094,
+        "p_down": 0.4906890684149906,
+        "brier_oos": 0.25408781628751564,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 575,
+            "hits": 295,
+            "mean_p": 0.431756650813338,
+            "freq_up": 0.5130434782608696,
+            "wilson95": [
+              0.47223844706678886,
+              0.5536753843829494
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 287,
+            "hits": 125,
+            "mean_p": 0.4984238628223859,
+            "freq_up": 0.4355400696864111,
+            "wilson95": [
+              0.3794014143247488,
+              0.49338150957465715
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 575,
+            "hits": 266,
+            "mean_p": 0.5356481603555868,
+            "freq_up": 0.46260869565217394,
+            "wilson95": [
+              0.42223790081579926,
+              0.5034757823616182
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 1150,
+          "hits": 546,
+          "hit_rate": 0.4747826086956522,
+          "wilson95": [
+            0.4460532103882444,
+            0.5036799184080809
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 1437,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 575,
+          "hits": 266,
+          "freq_up": 0.46260869565217394,
+          "hit_rate": 0.46260869565217394,
+          "wilson95": [
+            0.42223790081579926,
+            0.5034757823616182
+          ],
+          "mean_p": 0.5356481603555868
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5021363536338055,
+        "p_down": 0.4978636463661945,
+        "brier_oos": 0.2573094986783632,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 96,
+            "hits": 46,
+            "mean_p": 0.35774684510022786,
+            "freq_up": 0.4791666666666667,
+            "wilson95": [
+              0.3819741598954924,
+              0.577962322931911
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 288,
+            "hits": 147,
+            "mean_p": 0.4912063882698734,
+            "freq_up": 0.5104166666666666,
+            "wilson95": [
+              0.4529271567907819,
+              0.5676319509667157
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 96,
+            "hits": 34,
+            "mean_p": 0.5577496431181372,
+            "freq_up": 0.3541666666666667,
+            "wilson95": [
+              0.2657984032143951,
+              0.4537569765774271
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 1153,
+          "hits": 575,
+          "hit_rate": 0.4986990459670425,
+          "wilson95": [
+            0.46989094789275915,
+            0.5275157840521193
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 192,
+          "hits": 84,
+          "hit_rate": 0.4375,
+          "wilson95": [
+            0.36923733031323985,
+            0.5082145629451044
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 480,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 0,
+          "hits": 0,
+          "freq_up": null,
+          "hit_rate": null,
+          "wilson95": null,
+          "mean_p": null
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.9% (IC 47.0–52.8, n=1153)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5000960568991067,
+        "p_down": 0.49990394310089326,
+        "brier_oos": 0.26376457279145094,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 48,
+            "hits": 25,
+            "mean_p": 0.34011215360184394,
+            "freq_up": 0.5208333333333334,
+            "wilson95": [
+              0.3832923230334281,
+              0.6552868382304838
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 48,
+            "hits": 27,
+            "mean_p": 0.4466922487412612,
+            "freq_up": 0.5625,
+            "wilson95": [
+              0.42275017419827776,
+              0.6929873095934576
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 22,
+            "mean_p": 0.5103767980106367,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.32575242292867446,
+              0.5970892545435019
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 96,
+            "hits": 40,
+            "mean_p": 0.5639985461476887,
+            "freq_up": 0.4166666666666667,
+            "wilson95": [
+              0.32311561071330697,
+              0.5166303205963058
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 192,
+          "hits": 84,
+          "hit_rate": 0.4375,
+          "wilson95": [
+            0.36923733031323985,
+            0.5082145629451044
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 240,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 48,
+          "hits": 22,
+          "freq_up": 0.4583333333333333,
+          "hit_rate": 0.4583333333333333,
+          "wilson95": [
+            0.32575242292867446,
+            0.5970892545435019
+          ],
+          "mean_p": 0.5103767980106367
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5141397673089416,
+        "p_down": 0.4858602326910584,
+        "brier_oos": 0.2712494824711239,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 48,
+            "hits": 25,
+            "mean_p": 0.30442264903101063,
+            "freq_up": 0.5208333333333334,
+            "wilson95": [
+              0.3832923230334281,
+              0.6552868382304838
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 47,
+            "hits": 17,
+            "mean_p": 0.46682372328328636,
+            "freq_up": 0.3617021276595745,
+            "wilson95": [
+              0.23966213245714155,
+              0.5046410346520489
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 24,
+            "hits": 7,
+            "mean_p": 0.5652870200862841,
+            "freq_up": 0.2916666666666667,
+            "wilson95": [
+              0.14914648196960875,
+              0.49167693664496637
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 288,
+          "hits": 142,
+          "hit_rate": 0.4930555555555556,
+          "wilson95": [
+            0.4357877408981614,
+            0.5505061872635066
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 111,
+          "hits": 55,
+          "hit_rate": 0.4954954954954955,
+          "wilson95": [
+            0.40420290969708794,
+            0.5870894335884382
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 119,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 0,
+          "hits": 0,
+          "freq_up": null,
+          "hit_rate": null,
+          "wilson95": null,
+          "mean_p": null
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.3% (IC 43.6–55.1, n=288)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "EURUSD.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "isotonic",
+        "threshold": 0.52,
+        "p_up": 0.509397590361446,
+        "p_down": 0.49060240963855395,
+        "brier_oos": 0.24997172023644482,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 7,
+            "hits": 1,
+            "mean_p": 0.23529411764705885,
+            "freq_up": 0.14285714285714285,
+            "wilson95": [
+              0.02567962434474355,
+              0.5131278292743189
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 4565,
+            "hits": 2262,
+            "mean_p": 0.49251456759829376,
+            "freq_up": 0.49550930996714126,
+            "wilson95": [
+              0.4810154377781164,
+              0.5100107336551593
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 2460,
+            "hits": 1224,
+            "mean_p": 0.5046195717241676,
+            "freq_up": 0.4975609756097561,
+            "wilson95": [
+              0.4778220778930015,
+              0.5173074788578848
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 1778,
+          "hits": 876,
+          "hit_rate": 0.49268841394825647,
+          "wilson95": [
+            0.4694908586377543,
+            0.5159174952473281
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 343,
+          "hits": 171,
+          "hit_rate": 0.49854227405247814,
+          "wilson95": [
+            0.4459384283464117,
+            0.5511784099825465
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 7032,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 2460,
+          "hits": 1224,
+          "freq_up": 0.4975609756097561,
+          "hit_rate": 0.4975609756097561,
+          "wilson95": [
+            0.4778220778930015,
+            0.5173074788578848
+          ],
+          "mean_p": 0.5046195717241676
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.3% (IC 46.9–51.6, n=1778)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5198361315827217,
+        "p_down": 0.4801638684172783,
+        "brier_oos": 0.25020856668139235,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 1142,
+            "hits": 567,
+            "mean_p": 0.48367395280783154,
+            "freq_up": 0.4964973730297723,
+            "wilson95": [
+              0.46755933959715335,
+              0.5254588917310851
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 282,
+            "hits": 132,
+            "mean_p": 0.5110115997836524,
+            "freq_up": 0.46808510638297873,
+            "wilson95": [
+              0.410667005926857,
+              0.5263610232671471
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 1424,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 282,
+          "hits": 132,
+          "freq_up": 0.46808510638297873,
+          "hit_rate": 0.46808510638297873,
+          "wilson95": [
+            0.410667005926857,
+            0.5263610232671471
+          ],
+          "mean_p": 0.5110115997836524
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5584369301124119,
+        "p_down": 0.4415630698875881,
+        "brier_oos": 0.2555154883462231,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 191,
+            "hits": 97,
+            "mean_p": 0.4253961538543192,
+            "freq_up": 0.5078534031413613,
+            "wilson95": [
+              0.43750054278981076,
+              0.577896590952453
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 96,
+            "hits": 53,
+            "mean_p": 0.4893947420429375,
+            "freq_up": 0.5520833333333334,
+            "wilson95": [
+              0.4525163859774741,
+              0.6476424069540183
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 95,
+            "hits": 46,
+            "mean_p": 0.5106747136539145,
+            "freq_up": 0.4842105263157895,
+            "wilson95": [
+              0.3863005773182999,
+              0.5833477864776834
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 95,
+            "hits": 40,
+            "mean_p": 0.5580634992305581,
+            "freq_up": 0.42105263157894735,
+            "wilson95": [
+              0.3267381838783353,
+              0.5215036351015815
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 286,
+          "hits": 134,
+          "hit_rate": 0.46853146853146854,
+          "wilson95": [
+            0.4114988842767251,
+            0.5263981989313213
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 477,
+        "band": {
+          "lo": 0.55,
+          "hi": 0.6,
+          "n": 95,
+          "hits": 40,
+          "freq_up": 0.42105263157894735,
+          "hit_rate": 0.42105263157894735,
+          "wilson95": [
+            0.3267381838783353,
+            0.5215036351015815
+          ],
+          "mean_p": 0.5580634992305581
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5824299464885118,
+        "p_down": 0.41757005351148824,
+        "brier_oos": 0.25734003512823256,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 95,
+            "hits": 51,
+            "mean_p": 0.4082931005102064,
+            "freq_up": 0.5368421052631579,
+            "wilson95": [
+              0.4370969126824784,
+              0.6337235717935605
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 41,
+            "hits": 16,
+            "mean_p": 0.5354681748961636,
+            "freq_up": 0.3902439024390244,
+            "wilson95": [
+              0.2565614506012352,
+              0.5427314306587621
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 103,
+            "hits": 55,
+            "mean_p": 0.5631814672407038,
+            "freq_up": 0.5339805825242718,
+            "wilson95": [
+              0.43816142979955147,
+              0.6273562079907344
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 239,
+          "hits": 115,
+          "hit_rate": 0.4811715481171548,
+          "wilson95": [
+            0.41862689724954455,
+            0.5443118857584867
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 239,
+        "band": {
+          "lo": 0.55,
+          "hi": 0.6,
+          "n": 103,
+          "hits": 55,
+          "freq_up": 0.5339805825242718,
+          "hit_rate": 0.5339805825242718,
+          "wilson95": [
+            0.43816142979955147,
+            0.6273562079907344
+          ],
+          "mean_p": 0.5631814672407038
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5636158569320404,
+        "p_down": 0.4363841430679596,
+        "brier_oos": 0.25617794432482716,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 48,
+            "hits": 22,
+            "mean_p": 0.35581152833487373,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.32575242292867446,
+              0.5970892545435019
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 23,
+            "hits": 12,
+            "mean_p": 0.47720457766645413,
+            "freq_up": 0.5217391304347826,
+            "wilson95": [
+              0.32962737336427406,
+              0.7076284258335335
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 42,
+            "hits": 17,
+            "mean_p": 0.5324145113571059,
+            "freq_up": 0.40476190476190477,
+            "wilson95": [
+              0.27042861147481323,
+              0.5550568724996064
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 5,
+            "hits": 3,
+            "mean_p": 0.5508616039012815,
+            "freq_up": 0.6,
+            "wilson95": [
+              0.2307242812760128,
+              0.882379225767352
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 286,
+          "hits": 140,
+          "hit_rate": 0.48951048951048953,
+          "wilson95": [
+            0.43209975379465915,
+            0.5471992739413564
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 118,
+          "hits": 57,
+          "hit_rate": 0.4830508474576271,
+          "wilson95": [
+            0.394853534727032,
+            0.572316917443222
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 118,
+        "band": {
+          "lo": 0.55,
+          "hi": 0.6,
+          "n": 5,
+          "hits": 3,
+          "freq_up": 0.6,
+          "hit_rate": 0.6,
+          "wilson95": [
+            0.2307242812760128,
+            0.882379225767352
+          ],
+          "mean_p": 0.5508616039012815
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.0% (IC 43.2–54.7, n=286)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "GBPUSD.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5085148147833506,
+        "p_down": 0.4914851852166494,
+        "brier_oos": 0.2501032862565735,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 2795,
+            "hits": 1399,
+            "mean_p": 0.49230368444284617,
+            "freq_up": 0.5005366726296959,
+            "wilson95": [
+              0.4820121951956779,
+              0.5190596768785855
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 4216,
+            "hits": 2110,
+            "mean_p": 0.5083911804240239,
+            "freq_up": 0.5004743833017078,
+            "wilson95": [
+              0.4853880998026542,
+              0.5155598031076883
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 7011,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 4216,
+          "hits": 2110,
+          "freq_up": 0.5004743833017078,
+          "hit_rate": 0.5004743833017078,
+          "wilson95": [
+            0.4853880998026542,
+            0.5155598031076883
+          ],
+          "mean_p": 0.5083911804240239
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.501115140798946,
+        "p_down": 0.49888485920105397,
+        "brier_oos": 0.25027680490333964,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 568,
+            "hits": 283,
+            "mean_p": 0.47604863855998947,
+            "freq_up": 0.4982394366197183,
+            "wilson95": [
+              0.45727073063267326,
+              0.5392317964766331
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 855,
+            "hits": 430,
+            "mean_p": 0.5228347774223012,
+            "freq_up": 0.5029239766081871,
+            "wilson95": [
+              0.4694718272552039,
+              0.5363499690130685
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 1423,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 855,
+          "hits": 430,
+          "freq_up": 0.5029239766081871,
+          "hit_rate": 0.5029239766081871,
+          "wilson95": [
+            0.4694718272552039,
+            0.5363499690130685
+          ],
+          "mean_p": 0.5228347774223012
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5292668137079135,
+        "p_down": 0.4707331862920865,
+        "brier_oos": 0.2512142374874524,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 96,
+            "hits": 44,
+            "mean_p": 0.44682316279085854,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.36218849483208426,
+              0.5576844708227221
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 93,
+            "hits": 47,
+            "mean_p": 0.45238106014974533,
+            "freq_up": 0.5053763440860215,
+            "wilson95": [
+              0.40558509572190393,
+              0.6047410601639914
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 192,
+            "hits": 93,
+            "mean_p": 0.5187728793295984,
+            "freq_up": 0.484375,
+            "wilson95": [
+              0.41468797555276693,
+              0.5546749977618192
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 96,
+            "hits": 51,
+            "mean_p": 0.5684744181918026,
+            "freq_up": 0.53125,
+            "wilson95": [
+              0.4321560201442166,
+              0.6279392556146787
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 1150,
+          "hits": 569,
+          "hit_rate": 0.49478260869565216,
+          "wilson95": [
+            0.46595159692069055,
+            0.5236483607613077
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 381,
+          "hits": 188,
+          "hit_rate": 0.49343832020997375,
+          "wilson95": [
+            0.44355328368862584,
+            0.5434543531306453
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 477,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 192,
+          "hits": 93,
+          "freq_up": 0.484375,
+          "hit_rate": 0.484375,
+          "wilson95": [
+            0.41468797555276693,
+            0.5546749977618192
+          ],
+          "mean_p": 0.5187728793295984
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 49.5% (IC 46.6–52.4, n=1150)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.4981249556808519,
+        "p_down": 0.5018750443191481,
+        "brier_oos": 0.25273493513127837,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 95,
+            "hits": 46,
+            "mean_p": 0.436439396015784,
+            "freq_up": 0.4842105263157895,
+            "wilson95": [
+              0.3863005773182999,
+              0.5833477864776834
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 96,
+            "hits": 48,
+            "mean_p": 0.5274073112662042,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.401924024529863,
+              0.598075975470137
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 48,
+            "hits": 25,
+            "mean_p": 0.6379612693828808,
+            "freq_up": 0.5208333333333334,
+            "wilson95": [
+              0.3832923230334281,
+              0.6552868382304838
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 574,
+          "hits": 292,
+          "hit_rate": 0.5087108013937283,
+          "wilson95": [
+            0.4678915698239621,
+            0.5494142150887524
+          ],
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 143,
+          "hits": 74,
+          "hit_rate": 0.5174825174825175,
+          "wilson95": [
+            0.43620214588680606,
+            0.5978481832243031
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 239,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 0,
+          "hits": 0,
+          "freq_up": null,
+          "hit_rate": null,
+          "wilson95": null,
+          "mean_p": null
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.9% (IC 46.8–54.9, n=574)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5142635256674386,
+        "p_down": 0.4857364743325614,
+        "brier_oos": 0.25750533377770274,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 24,
+            "hits": 12,
+            "mean_p": 0.43454545364274516,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.3142742581957335,
+              0.6857257418042665
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 24,
+            "hits": 13,
+            "mean_p": 0.4759460334593409,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.3507486535891948,
+              0.72108666268789
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 24,
+            "hits": 16,
+            "mean_p": 0.5651063549024403,
+            "freq_up": 0.6666666666666666,
+            "wilson95": [
+              0.4670631683813174,
+              0.8202780967270225
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 34,
+            "hits": 15,
+            "mean_p": 0.6342965043788155,
+            "freq_up": 0.4411764705882353,
+            "wilson95": [
+              0.2888348224624216,
+              0.6054610074379694
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 14,
+            "hits": 7,
+            "mean_p": 0.7041949020819551,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.26799202452413634,
+              0.7320079754758637
+            ]
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 287,
+          "hits": 144,
+          "hit_rate": 0.5017421602787456,
+          "wilson95": [
+            0.4442562765605489,
+            0.5591820227935211
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 119,
+          "hits": 61,
+          "hit_rate": 0.5126050420168067,
+          "wilson95": [
+            0.42381908116572403,
+            0.6006026411811176
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 0,
+          "hits": 0,
+          "freq_up": null,
+          "hit_rate": null,
+          "wilson95": null,
+          "mean_p": null
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.2% (IC 44.4–55.9, n=287)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "EURGBP.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5016836161342689,
+        "p_down": 0.49831638386573107,
+        "brier_oos": 0.25024926958134075,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 2824,
+            "hits": 1437,
+            "mean_p": 0.48571302081779844,
+            "freq_up": 0.5088526912181303,
+            "wilson95": [
+              0.49041502554512817,
+              0.527266305154667
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 4174,
+            "hits": 2050,
+            "mean_p": 0.5067579162606447,
+            "freq_up": 0.4911356013416387,
+            "wilson95": [
+              0.4759846345532897,
+              0.5063028694773469
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 6998,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 4174,
+          "hits": 2050,
+          "freq_up": 0.4911356013416387,
+          "hit_rate": 0.4911356013416387,
+          "wilson95": [
+            0.4759846345532897,
+            0.5063028694773469
+          ],
+          "mean_p": 0.5067579162606447
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.4910158096179168,
+        "p_down": 0.5089841903820832,
+        "brier_oos": 0.25062944051371727,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 283,
+            "hits": 136,
+            "mean_p": 0.44220369433073997,
+            "freq_up": 0.48056537102473496,
+            "wilson95": [
+              0.4230062934078845,
+              0.5386449963142328
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 856,
+            "hits": 425,
+            "mean_p": 0.48937211585897944,
+            "freq_up": 0.49649532710280375,
+            "wilson95": [
+              0.4630916128039163,
+              0.5299303566086435
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 286,
+            "hits": 127,
+            "mean_p": 0.5183282720112469,
+            "freq_up": 0.44405594405594406,
+            "wilson95": [
+              0.3875917855361439,
+              0.5020030290559386
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 3428,
+          "hits": 1732,
+          "hit_rate": 0.5052508751458576,
+          "wilson95": [
+            0.488517515810127,
+            0.5219724792645206
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 641,
+          "hits": 330,
+          "hit_rate": 0.514820592823713,
+          "wilson95": [
+            0.4761576628490255,
+            0.5533069439005899
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 1425,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 856,
+          "hits": 425,
+          "freq_up": 0.49649532710280375,
+          "hit_rate": 0.49649532710280375,
+          "wilson95": [
+            0.4630916128039163,
+            0.5299303566086435
+          ],
+          "mean_p": 0.48937211585897944
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.5% (IC 48.9–52.2, n=3428)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.518053494336576,
+        "p_down": 0.481946505663424,
+        "brier_oos": 0.2553224096935601,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 94,
+            "hits": 47,
+            "mean_p": 0.41031078891443556,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.4009266984859888,
+              0.5990733015140113
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 96,
+            "hits": 49,
+            "mean_p": 0.4946163263633454,
+            "freq_up": 0.5104166666666666,
+            "wilson95": [
+              0.41196037089885484,
+              0.6080713876874437
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 96,
+            "hits": 54,
+            "mean_p": 0.5052844339614125,
+            "freq_up": 0.5625,
+            "wilson95": [
+              0.46275882627554077,
+              0.6574317252422498
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 192,
+            "hits": 88,
+            "mean_p": 0.5684382494046009,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.38936237692201736,
+              0.5289388852502123
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 286,
+          "hits": 135,
+          "hit_rate": 0.47202797202797203,
+          "wilson95": [
+            0.414925395226872,
+            0.5298720120691693
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 478,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 96,
+          "hits": 54,
+          "freq_up": 0.5625,
+          "hit_rate": 0.5625,
+          "wilson95": [
+            0.46275882627554077,
+            0.6574317252422498
+          ],
+          "mean_p": 0.5052844339614125
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5131139593591619,
+        "p_down": 0.48688604064083807,
+        "brier_oos": 0.2585669677096416,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 48,
+            "hits": 26,
+            "mean_p": 0.3829578508428962,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.40291074545649797,
+              0.6742475770713254
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 60,
+            "hits": 32,
+            "mean_p": 0.5352488909452163,
+            "freq_up": 0.5333333333333333,
+            "wilson95": [
+              0.4089342702715789,
+              0.6537209395856151
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 132,
+            "hits": 63,
+            "mean_p": 0.5696388442294112,
+            "freq_up": 0.4772727272727273,
+            "wilson95": [
+              0.39391809314525594,
+              0.5619127698910446
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 240,
+          "hits": 117,
+          "hit_rate": 0.4875,
+          "wilson95": [
+            0.4249589194528996,
+            0.5504349285456392
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 240,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 60,
+          "hits": 32,
+          "freq_up": 0.5333333333333333,
+          "hit_rate": 0.5333333333333333,
+          "wilson95": [
+            0.4089342702715789,
+            0.6537209395856151
+          ],
+          "mean_p": 0.5352488909452163
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5238611740080419,
+        "p_down": 0.4761388259919581,
+        "brier_oos": 0.2613577719649785,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 47,
+            "hits": 23,
+            "mean_p": 0.3687810408887524,
+            "freq_up": 0.48936170212765956,
+            "wilson95": [
+              0.3527555503368215,
+              0.6275754625177314
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 24,
+            "hits": 8,
+            "mean_p": 0.45474259652415894,
+            "freq_up": 0.3333333333333333,
+            "wilson95": [
+              0.1797219032729775,
+              0.5329368316186824
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 24,
+            "hits": 12,
+            "mean_p": 0.5217889042574004,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.3142742581957335,
+              0.6857257418042665
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 24,
+            "hits": 9,
+            "mean_p": 0.6090381776240852,
+            "freq_up": 0.375,
+            "wilson95": [
+              0.21159367559548778,
+              0.5729003755732572
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 287,
+          "hits": 145,
+          "hit_rate": 0.5052264808362369,
+          "wilson95": [
+            0.4476973296659891,
+            0.5626175683962212
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 119,
+          "hits": 61,
+          "hit_rate": 0.5126050420168067,
+          "wilson95": [
+            0.42381908116572403,
+            0.6006026411811176
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 119,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 24,
+          "hits": 12,
+          "freq_up": 0.5,
+          "hit_rate": 0.5,
+          "wilson95": [
+            0.3142742581957335,
+            0.6857257418042665
+          ],
+          "mean_p": 0.5217889042574004
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.5% (IC 44.8–56.3, n=287)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "USDJPY.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5027509058047474,
+        "p_down": 0.49724909419525265,
+        "brier_oos": 0.2514116420523815,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 7,
+            "hits": 3,
+            "mean_p": 0.00039588678857632465,
+            "freq_up": 0.42857142857142855,
+            "wilson95": [
+              0.15821985525146975,
+              0.7495416354723428
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 2,
+            "hits": 1,
+            "mean_p": 0.42857142857142855,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.09453120573423074,
+              0.9054687942657693
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 1760,
+            "hits": 877,
+            "mean_p": 0.4902942817570418,
+            "freq_up": 0.49829545454545454,
+            "wilson95": [
+              0.47496534897937775,
+              0.5216329847484099
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 5257,
+            "hits": 2702,
+            "mean_p": 0.5142147117759497,
+            "freq_up": 0.5139813581890812,
+            "wilson95": [
+              0.5004653352939675,
+              0.5274769627491581
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 132,
+            "hits": 60,
+            "mean_p": 0.5702240182229574,
+            "freq_up": 0.45454545454545453,
+            "wilson95": [
+              0.3720873778212364,
+              0.5395743482513644
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 17,
+            "hits": 10,
+            "mean_p": 0.6228785051289919,
+            "freq_up": 0.5882352941176471,
+            "wilson95": [
+              0.3600544264299978,
+              0.7838894320978518
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 23,
+            "hits": 6,
+            "mean_p": 0.9060571061104445,
+            "freq_up": 0.2608695652173913,
+            "wilson95": [
+              0.12548616044986347,
+              0.4647000483742537
+            ]
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 181,
+          "hits": 81,
+          "hit_rate": 0.44751381215469616,
+          "wilson95": [
+            0.37691393898175113,
+            0.5202952687294313
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 7198,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 5257,
+          "hits": 2702,
+          "freq_up": 0.5139813581890812,
+          "hit_rate": 0.5139813581890812,
+          "wilson95": [
+            0.5004653352939675,
+            0.5274769627491581
+          ],
+          "mean_p": 0.5142147117759497
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.49081241403218057,
+        "p_down": 0.5091875859678194,
+        "brier_oos": 0.25080059350725564,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 288,
+            "hits": 159,
+            "mean_p": 0.48087779114868034,
+            "freq_up": 0.5520833333333334,
+            "wilson95": [
+              0.4943410392670096,
+              0.6084544995204791
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 1152,
+            "hits": 588,
+            "mean_p": 0.5253026106665168,
+            "freq_up": 0.5104166666666666,
+            "wilson95": [
+              0.48156330554124654,
+              0.5392007878530907
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 1440,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 288,
+          "hits": 159,
+          "freq_up": 0.5520833333333334,
+          "hit_rate": 0.5520833333333334,
+          "wilson95": [
+            0.4943410392670096,
+            0.6084544995204791
+          ],
+          "mean_p": 0.48087779114868034
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.49619123395536147,
+        "p_down": 0.5038087660446385,
+        "brier_oos": 0.2521961043440126,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 96,
+            "hits": 48,
+            "mean_p": 0.47388282240097784,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.401924024529863,
+              0.598075975470137
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 187,
+            "hits": 108,
+            "mean_p": 0.5252186017237309,
+            "freq_up": 0.5775401069518716,
+            "wilson95": [
+              0.5058816846913597,
+              0.6460769105698884
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 197,
+            "hits": 96,
+            "mean_p": 0.5731497135997112,
+            "freq_up": 0.4873096446700508,
+            "wilson95": [
+              0.4184243438197581,
+              0.5566803978538032
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 384,
+          "hits": 196,
+          "hit_rate": 0.5104166666666666,
+          "wilson95": [
+            0.460562970200538,
+            0.560064014919427
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 480,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 96,
+          "hits": 48,
+          "freq_up": 0.5,
+          "hit_rate": 0.5,
+          "wilson95": [
+            0.401924024529863,
+            0.598075975470137
+          ],
+          "mean_p": 0.47388282240097784
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.47204840907049933,
+        "p_down": 0.5279515909295007,
+        "brier_oos": 0.24980934345423064,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 96,
+            "hits": 48,
+            "mean_p": 0.46839062424972805,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.401924024529863,
+              0.598075975470137
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 23,
+            "mean_p": 0.5321495765604612,
+            "freq_up": 0.4791666666666667,
+            "wilson95": [
+              0.34471316176951616,
+              0.616707676966572
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 96,
+            "hits": 53,
+            "mean_p": 0.5757232809277294,
+            "freq_up": 0.5520833333333334,
+            "wilson95": [
+              0.4525163859774741,
+              0.6476424069540183
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 240,
+          "hits": 124,
+          "hit_rate": 0.5166666666666667,
+          "wilson95": [
+            0.4536811164159315,
+            0.5791270862526832
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 240,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 96,
+          "hits": 48,
+          "freq_up": 0.5,
+          "hit_rate": 0.5,
+          "wilson95": [
+            0.401924024529863,
+            0.598075975470137
+          ],
+          "mean_p": 0.46839062424972805
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.47615783193882916,
+        "p_down": 0.5238421680611709,
+        "brier_oos": 0.25274818579848296,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 48,
+            "hits": 28,
+            "mean_p": 0.4795104427749592,
+            "freq_up": 0.5833333333333334,
+            "wilson95": [
+              0.4428133228397628,
+              0.7115033222158844
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 24,
+            "hits": 12,
+            "mean_p": 0.5216596733263394,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.3142742581957335,
+              0.6857257418042665
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 48,
+            "hits": 26,
+            "mean_p": 0.6091289053902431,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.40291074545649797,
+              0.6742475770713254
+            ]
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 288,
+          "hits": 132,
+          "hit_rate": 0.4583333333333333,
+          "wilson95": [
+            0.4017140000485507,
+            0.5160495689214581
+          ],
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 48,
+          "hits": 26,
+          "hit_rate": 0.5416666666666666,
+          "wilson95": [
+            0.40291074545649797,
+            0.6742475770713254
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.45,
+          "hi": 0.5,
+          "n": 48,
+          "hits": 28,
+          "freq_up": 0.5833333333333334,
+          "hit_rate": 0.5833333333333334,
+          "wilson95": [
+            0.4428133228397628,
+            0.7115033222158844
+          ],
+          "mean_p": 0.4795104427749592
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 45.8% (IC 40.2–51.6, n=288)",
+        "certified_signal": "AGUARDAR"
+      }
+    },
+    "GOOGLUSDT.OTC": {
+      "1m": {
+        "interval": "1m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5036064431878525,
+        "p_down": 0.4963935568121475,
+        "brier_oos": 0.2500837578494515,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 2838,
+            "hits": 1449,
+            "mean_p": 0.4937216269017527,
+            "freq_up": 0.5105708245243129,
+            "wilson95": [
+              0.4921775630855605,
+              0.5289355077417259
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 4227,
+            "hits": 2096,
+            "mean_p": 0.5025709139256235,
+            "freq_up": 0.4958599479536314,
+            "wilson95": [
+              0.480797988598836,
+              0.5109294253587279
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 7065,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 4227,
+          "hits": 2096,
+          "freq_up": 0.4958599479536314,
+          "hit_rate": 0.4958599479536314,
+          "wilson95": [
+            0.480797988598836,
+            0.5109294253587279
+          ],
+          "mean_p": 0.5025709139256235
+        },
+        "decision_time_ms": 1797012120000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "5m": {
+        "interval": "5m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5049934267929124,
+        "p_down": 0.49500657320708763,
+        "brier_oos": 0.25034785311172614,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 984,
+            "hits": 478,
+            "mean_p": 0.48610945990266463,
+            "freq_up": 0.48577235772357724,
+            "wilson95": [
+              0.4546603797503498,
+              0.5169949909065701
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 447,
+            "hits": 235,
+            "mean_p": 0.5092433414923188,
+            "freq_up": 0.5257270693512305,
+            "wilson95": [
+              0.4794148112483235,
+              0.5716009051415648
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "oos_n": 1431,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 447,
+          "hits": 235,
+          "freq_up": 0.5257270693512305,
+          "hit_rate": 0.5257270693512305,
+          "wilson95": [
+            0.4794148112483235,
+            0.5716009051415648
+          ],
+          "mean_p": 0.5092433414923188
+        },
+        "decision_time_ms": 1797011700000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "15m": {
+        "interval": "15m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5058234314851465,
+        "p_down": 0.4941765685148535,
+        "brier_oos": 0.2553091872267419,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 96,
+            "hits": 46,
+            "mean_p": 0.37898141518486606,
+            "freq_up": 0.4791666666666667,
+            "wilson95": [
+              0.3819741598954924,
+              0.577962322931911
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 192,
+            "hits": 102,
+            "mean_p": 0.4627220759369462,
+            "freq_up": 0.53125,
+            "wilson95": [
+              0.46074420275554173,
+              0.6005298506152861
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 192,
+            "hits": 88,
+            "mean_p": 0.5263039537172712,
+            "freq_up": 0.4583333333333333,
+            "wilson95": [
+              0.38936237692201736,
+              0.5289388852502123
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 0,
+          "hits": 0,
+          "hit_rate": null,
+          "wilson95": null,
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 96,
+          "hits": 50,
+          "hit_rate": 0.5208333333333334,
+          "wilson95": [
+            0.4220376770680893,
+            0.6180258401045079
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 480,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 192,
+          "hits": 88,
+          "freq_up": 0.4583333333333333,
+          "hit_rate": 0.4583333333333333,
+          "wilson95": [
+            0.38936237692201736,
+            0.5289388852502123
+          ],
+          "mean_p": 0.5263039537172712
+        },
+        "decision_time_ms": 1797011100000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+        "certified_signal": "AGUARDAR"
+      },
+      "30m": {
+        "interval": "30m",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.55,
+        "p_up": 0.5064319571814486,
+        "p_down": 0.4935680428185514,
+        "brier_oos": 0.26124139017947506,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 48,
+            "hits": 24,
+            "mean_p": 0.3403990822186831,
+            "freq_up": 0.5,
+            "wilson95": [
+              0.36389330502679385,
+              0.6361066949732062
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 96,
+            "hits": 52,
+            "mean_p": 0.4780673126044639,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.442315529177278,
+              0.6378115051679158
+            ]
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 48,
+            "hits": 30,
+            "mean_p": 0.510310442283176,
+            "freq_up": 0.625,
+            "wilson95": [
+              0.4836276351921527,
+              0.747847332391318
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 48,
+            "hits": 17,
+            "mean_p": 0.5748320847788673,
+            "freq_up": 0.3541666666666667,
+            "wilson95": [
+              0.23433644125604858,
+              0.4956094298965691
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 576,
+          "hits": 291,
+          "hit_rate": 0.5052083333333334,
+          "wilson95": [
+            0.4644789214426213,
+            0.5458687346428941
+          ],
+          "threshold": 0.55
+        },
+        "walkforward_suggestions": {
+          "n": 96,
+          "hits": 41,
+          "hit_rate": 0.4270833333333333,
+          "wilson95": [
+            0.33282083114008043,
+            0.5269568587558306
+          ],
+          "threshold": 0.55
+        },
+        "oos_n": 240,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 48,
+          "hits": 30,
+          "freq_up": 0.625,
+          "hit_rate": 0.625,
+          "wilson95": [
+            0.4836276351921527,
+            0.747847332391318
+          ],
+          "mean_p": 0.510310442283176
+        },
+        "decision_time_ms": 1797010200000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.5% (IC 46.4–54.6, n=576)",
+        "certified_signal": "AGUARDAR"
+      },
+      "1h": {
+        "interval": "1h",
+        "horizon": 1,
+        "method": "platt",
+        "threshold": 0.52,
+        "p_up": 0.5210744707934819,
+        "p_down": 0.4789255292065181,
+        "brier_oos": 0.2591701572076621,
+        "reliability": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 24,
+            "hits": 13,
+            "mean_p": 0.3480206550078881,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.3507486535891948,
+              0.72108666268789
+            ]
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.45,
+            "n": 24,
+            "hits": 13,
+            "mean_p": 0.43387977647172415,
+            "freq_up": 0.5416666666666666,
+            "wilson95": [
+              0.3507486535891948,
+              0.72108666268789
+            ]
+          },
+          {
+            "lo": 0.45,
+            "hi": 0.5,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.55,
+            "n": 24,
+            "hits": 14,
+            "mean_p": 0.519730538062982,
+            "freq_up": 0.5833333333333334,
+            "wilson95": [
+              0.3883466586522876,
+              0.7553239739018824
+            ]
+          },
+          {
+            "lo": 0.55,
+            "hi": 0.6,
+            "n": 48,
+            "hits": 25,
+            "mean_p": 0.5655173481474759,
+            "freq_up": 0.5208333333333334,
+            "wilson95": [
+              0.3832923230334281,
+              0.6552868382304838
+            ]
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 1.0,
+            "n": 0,
+            "hits": 0,
+            "mean_p": null,
+            "freq_up": null,
+            "wilson95": null
+          }
+        ],
+        "holdout_suggestions": {
+          "n": 288,
+          "hits": 145,
+          "hit_rate": 0.5034722222222222,
+          "wilson95": [
+            0.4460631995099853,
+            0.5607898364091803
+          ],
+          "threshold": 0.52
+        },
+        "walkforward_suggestions": {
+          "n": 108,
+          "hits": 54,
+          "hit_rate": 0.5,
+          "wilson95": [
+            0.40733479651649573,
+            0.5926652034835043
+          ],
+          "threshold": 0.52
+        },
+        "oos_n": 120,
+        "band": {
+          "lo": 0.5,
+          "hi": 0.55,
+          "n": 24,
+          "hits": 14,
+          "freq_up": 0.5833333333333334,
+          "hit_rate": 0.5833333333333334,
+          "wilson95": [
+            0.3883466586522876,
+            0.7553239739018824
+          ],
+          "mean_p": 0.519730538062982
+        },
+        "decision_time_ms": 1797008400000,
+        "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico 50.3% (IC 44.6–56.1, n=288)",
+        "certified_signal": "AGUARDAR"
+      }
+    }
+  },
+  "data_audit": {
+    "file": "m1.npz",
+    "sha256": "9da5b1f8339bc06ff47fa1343ca6b4b4fbe962233a6771c474698e8dd1261dfd",
+    "bytes": 6967154,
+    "symbols": {
+      "ADAUSDT.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "BTCUSDT.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "ETHUSDT.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "SOLUSDT.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "XRPUSDT.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "EURUSD.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "GBPUSD.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "EURGBP.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "USDJPY.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      },
+      "GOOGLUSDT.OTC": {
+        "present": true,
+        "count": 43432,
+        "unique": 43432,
+        "duplicate_timestamps": 0,
+        "gaps_not_60s": 4,
+        "first_ms": 1794405600000,
+        "last_ms": 1797012120000
+      }
+    },
+    "note": "Contagem do arquivo M1 já baixado. Este relatório não regrava o npz nem o estudo.json."
+  }
+}

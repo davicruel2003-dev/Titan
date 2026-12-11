@@ -1,0 +1,104 @@
+"""Decisão ao vivo. Só opera ativo aprovado no artefato do estudo."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from app.committee import classical_votes, rationale_for, stack_votes
+from app.safety import INSUFFICIENT
+
+def _last_vote(direction: float, prob: float, name: str, weight: float) -> dict:
+    side = "COMPRA" if direction > 0 else "VENDA" if direction < 0 else "ABSTÉM"
+    return {
+        "member": name,
+        "direction": side,
+        "p_up": float(prob),
+        "weight": float(weight),
+        "rationale": rationale_for(name, int(np.sign(direction)) if direction else 0, float(prob)),
+    }
+
+
+def decide(symbol: str, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, asset_spec: dict | None, data_quality: float) -> dict:
+    if len(close) < 30:
+        return _aguardar(symbol, "candles insuficientes para uma decisão causal", data_quality, [])
+    votes = classical_votes(open_, high, low, close)
+    names = list(votes)
+    spec = asset_spec or {}
+    weights_map = spec.get("weights") or {}
+    weights = np.array([float(weights_map.get(name, 0.0)) for name in names])
+    tau = float(spec.get("tau", 1.0))
+    dirs, probs = stack_votes(votes, names)
+    from app.committee import chair_arrays
+
+    chair = chair_arrays(dirs[:, -1:], probs[:, -1:], weights, tau)
+    signal = str(chair["signal"][0])
+    p_up = float(chair["p_up"][0])
+    consensus = float(chair["consensus"][0])
+    listed = [
+        _last_vote(float(dirs[i, -1]), float(probs[i, -1]), names[i], float(weights[i]))
+        for i in range(len(names))
+    ]
+    listed.append(
+        {
+            "member": "ollama",
+            "direction": "ABSTÉM",
+            "p_up": 0.5,
+            "weight": 0.0,
+            "rationale": "peso zero até validação forward; desligado se OLLAMA_ENABLED não for 1",
+        }
+    )
+    listed.append(
+        {
+            "member": "gemini_free",
+            "direction": "ABSTÉM",
+            "p_up": 0.5,
+            "weight": 0.0,
+            "rationale": "peso zero até validação forward; só com chave gratuita do usuário",
+        }
+    )
+    if data_quality < 0.70:
+        signal = "AGUARDAR"
+        reason = "dados atrasados ou incompletos — sinal bloqueado"
+    elif not spec.get("approved"):
+        signal = "AGUARDAR"
+        reason = spec.get("reason") or INSUFFICIENT
+    else:
+        reason = "quórum e limiar do campeão congelado" if signal != "AGUARDAR" else "sem quórum ou abaixo do limiar"
+    regime = "ALTA_VOLATILIDADE" if votes["volatilidade"][0][-1] == 0 and votes["momentum"][0][-1] != 0 else (
+        "TENDENCIA_ALTA" if votes["tendencia"][0][-1] > 0 else "TENDENCIA_BAIXA" if votes["tendencia"][0][-1] < 0 else "LATERAL"
+    )
+    return {
+        "symbol": symbol,
+        "signal": signal,
+        "p_up": p_up,
+        "p_down": 1.0 - p_up,
+        "confidence": abs(p_up - 0.5) * 2.0 * data_quality * max(consensus, 0.0),
+        "consensus": consensus,
+        "regime": regime,
+        "data_quality": data_quality,
+        "justification": reason,
+        "votes": listed,
+        "timeframe": spec.get("timeframe") or "5m",
+        "horizon": spec.get("horizon") or 1,
+        "approved": bool(spec.get("approved")),
+        "certificate": spec.get("certificate") or {"status": INSUFFICIENT, "symbol": symbol},
+    }
+
+
+def _aguardar(symbol: str, reason: str, data_quality: float, votes: list) -> dict:
+    return {
+        "symbol": symbol,
+        "signal": "AGUARDAR",
+        "p_up": 0.5,
+        "p_down": 0.5,
+        "confidence": 0.0,
+        "consensus": 0.0,
+        "regime": "INDEFINIDO",
+        "data_quality": data_quality,
+        "justification": reason,
+        "votes": votes,
+        "timeframe": "5m",
+        "horizon": 1,
+        "approved": False,
+        "certificate": {"status": INSUFFICIENT, "symbol": symbol},
+    }

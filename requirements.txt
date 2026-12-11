@@ -1,0 +1,7 @@
+# Runtime minimo para o Render (plano gratis, 512 MB). torch e pytest ficam so em backend/requirements.txt (pesquisa/testes).
+numpy==2.5.5
+scikit-learn==1.10.0
+fastapi==0.167.0
+uvicorn==0.56.0
+httpx==0.29.0
+websockets==17.4

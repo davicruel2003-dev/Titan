@@ -1,0 +1,210 @@
+"""Candles, integridade, agregação e dia civil em America/Sao_Paulo."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .protocol import INTERVAL_MS
+from .safety import SafetyError, assert_candle_source
+
+SAO_PAULO = ZoneInfo("America/Sao_Paulo")
+
+
+@dataclass
+class Candle:
+    symbol: str
+    interval: str
+    open_time_ms: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    source: str
+    received_at_ms: int
+    complete: bool = True
+    integrity_ok: bool = True
+    issues: tuple[str, ...] = ()
+
+    def content_sha256(self) -> str:
+        payload = {
+            "symbol": self.symbol,
+            "interval": self.interval,
+            "open_time_ms": self.open_time_ms,
+            "open": self.open,
+            "high": self.high,
+            "low": self.low,
+            "close": self.close,
+            "volume": self.volume,
+            "source": self.source,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(raw).hexdigest()
+
+    def to_dict(self) -> dict:
+        data = asdict(self)
+        data["issues"] = list(self.issues)
+        data["sha256"] = self.content_sha256()
+        return data
+
+
+def check_integrity(candle: Candle, *, now_ms: int | None = None) -> Candle:
+    issues: list[str] = []
+    try:
+        assert_candle_source(candle.source)
+    except SafetyError as exc:
+        issues.append(str(exc))
+    bar = INTERVAL_MS.get(candle.interval)
+    if bar is None:
+        issues.append("intervalo desconhecido")
+    else:
+        if candle.open_time_ms % bar != 0:
+            issues.append("timestamp fora da grade")
+        if now_ms is not None and candle.open_time_ms + bar > now_ms:
+            issues.append("candle incompleto")
+    prices = (candle.open, candle.high, candle.low, candle.close)
+    if not all(_finite_positive(p) for p in prices):
+        issues.append("preço inválido")
+    else:
+        if candle.high + 1e-9 < max(candle.open, candle.close, candle.low):
+            issues.append("high inconsistente")
+        if candle.low - 1e-9 > min(candle.open, candle.close, candle.high):
+            issues.append("low inconsistente")
+        if candle.high + 1e-9 < candle.low:
+            issues.append("high < low")
+    if candle.volume is None or candle.volume < 0 or candle.volume != candle.volume:
+        issues.append("volume inválido")
+    ok = not issues
+    return Candle(
+        symbol=candle.symbol,
+        interval=candle.interval,
+        open_time_ms=candle.open_time_ms,
+        open=candle.open,
+        high=candle.high,
+        low=candle.low,
+        close=candle.close,
+        volume=candle.volume,
+        source=candle.source,
+        received_at_ms=candle.received_at_ms,
+        complete="candle incompleto" not in issues,
+        integrity_ok=ok,
+        issues=tuple(issues),
+    )
+
+
+def _finite_positive(value: float) -> bool:
+    return value is not None and value == value and value > 0 and abs(value) != float("inf")
+
+
+def session_day(open_time_ms: int) -> str:
+    moment = datetime.fromtimestamp(open_time_ms / 1000, tz=SAO_PAULO)
+    return moment.date().isoformat()
+
+
+def aggregate(candles: list[Candle], target: str) -> list[Candle]:
+    """Agrega M1 fechados e íntegros. Baldes incompletos são descartados."""
+    if target not in INTERVAL_MS:
+        raise SafetyError("intervalo alvo inválido")
+    bar = INTERVAL_MS[target]
+    base = INTERVAL_MS["1m"]
+    need = bar // base
+    usable = [
+        c
+        for c in candles
+        if c.interval == "1m" and c.complete and c.integrity_ok and c.open_time_ms % base == 0
+    ]
+    usable.sort(key=lambda c: c.open_time_ms)
+    buckets: dict[int, list[Candle]] = {}
+    for candle in usable:
+        buckets.setdefault((candle.open_time_ms // bar) * bar, []).append(candle)
+    out: list[Candle] = []
+    for start, group in sorted(buckets.items()):
+        expected = [start + i * base for i in range(need)]
+        have = {c.open_time_ms for c in group}
+        if have != set(expected) or len(group) != need:
+            continue
+        group.sort(key=lambda c: c.open_time_ms)
+        sources = {c.source for c in group}
+        source = "LIVE_WS" if sources == {"LIVE_WS"} else "REST_HISTORICAL"
+        merged = Candle(
+            symbol=group[0].symbol,
+            interval=target,
+            open_time_ms=start,
+            open=group[0].open,
+            high=max(c.high for c in group),
+            low=min(c.low for c in group),
+            close=group[-1].close,
+            volume=sum(c.volume for c in group),
+            source=source,
+            received_at_ms=max(c.received_at_ms for c in group),
+            complete=True,
+        )
+        checked = check_integrity(merged, now_ms=merged.received_at_ms)
+        if checked.integrity_ok:
+            out.append(checked)
+    return out
+
+
+class MinuteBuilder:
+    """Acumula microbarras do WebSocket numa vela M1. Não inventa minutos faltantes."""
+
+    def __init__(self, symbol: str):
+        self.symbol = symbol
+        self.current: dict | None = None
+        self.gaps: list[int] = []
+
+    def update(self, micro: dict, received_at_ms: int) -> list[Candle]:
+        bucket = (int(micro["time_ms"]) // 60_000) * 60_000
+        closed: list[Candle] = []
+        if self.current is not None and bucket > self.current["open_time_ms"]:
+            closed.append(self._finish(received_at_ms))
+            step = self.current["open_time_ms"] + 60_000
+            while step < bucket:
+                self.gaps.append(step)
+                step += 60_000
+            self.current = None
+        if bucket < (self.current["open_time_ms"] if self.current else bucket):
+            return closed
+        if self.current is None or self.current["open_time_ms"] != bucket:
+            self.current = {
+                "open_time_ms": bucket,
+                "open": float(micro["open"]),
+                "high": float(micro["high"]),
+                "low": float(micro["low"]),
+                "close": float(micro["close"]),
+                "volume": float(micro["volume"]),
+            }
+        else:
+            cur = self.current
+            cur["high"] = max(cur["high"], float(micro["high"]))
+            cur["low"] = min(cur["low"], float(micro["low"]))
+            cur["close"] = float(micro["close"])
+            cur["volume"] += float(micro["volume"])
+        return closed
+
+    def _finish(self, received_at_ms: int) -> Candle:
+        cur = self.current
+        assert cur is not None
+        candle = Candle(
+            symbol=self.symbol,
+            interval="1m",
+            open_time_ms=cur["open_time_ms"],
+            open=cur["open"],
+            high=cur["high"],
+            low=cur["low"],
+            close=cur["close"],
+            volume=cur["volume"],
+            source="LIVE_WS",
+            received_at_ms=received_at_ms,
+            complete=True,
+        )
+        return check_integrity(candle, now_ms=received_at_ms)
+
+    def snapshot_forming(self) -> dict | None:
+        if not self.current:
+            return None
+        return {"symbol": self.symbol, "interval": "1m", "forming": True, **self.current}

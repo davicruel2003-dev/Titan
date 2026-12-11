@@ -1,0 +1,254 @@
+import asyncio
+import base64
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from app.certify import approve_asset, asset_certificate
+from app.champion import compare_promotion, should_open_cycle, should_suspend_asset
+from app.committee import chair_arrays, classical_votes
+from app.features import causal_matrix, vertical_labels
+from app.hmm import fit_hmm, forward_filter
+from app.main import build_app
+from app.paper import PaperEngine
+from app.planner import build_plan, correlated_block, hypothetical_ev, stake_for
+from app.safety import (
+    INSUFFICIENT,
+    KellyLocked,
+    MartingaleBlocked,
+    SYNTHETIC_DATA,
+    assert_no_stake_increase_after_loss,
+    kelly_fraction,
+)
+from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
+from app.store import Store
+from app.walkforward import purged_mask
+from app.xglobal import guard_rest, parse_ws_message, subscribe_payload
+
+
+def _series(n=120, drift=0.0, seed=1):
+    rng = np.random.default_rng(seed)
+    close = 100 * np.exp(np.cumsum(rng.normal(drift, 0.01, n)))
+    open_ = np.concatenate([[close[0]], close[:-1]])
+    high = np.maximum(open_, close) * 1.001
+    low = np.minimum(open_, close) * 0.999
+    volume = np.full(n, 10.0)
+    times = np.arange(n) * 60_000 + 1_700_000_000_000
+    return times, open_, high, low, close, volume
+
+
+def test_safety_and_no_paid_llm_adapters():
+    root = Path(__file__).resolve().parents[1] / "app"
+    text = "\n".join(path.read_text() for path in root.glob("*.py"))
+    for banned in ("api.openai.com", "api.anthropic.com", "api.x.ai"):
+        assert banned not in text
+    with pytest.raises(KellyLocked):
+        kelly_fraction(0.6, 0.8)
+    with pytest.raises(MartingaleBlocked):
+        assert_no_stake_increase_after_loss(1.0, 2.0, True)
+
+
+def test_integrity_and_aggregate_and_timezone():
+    bad = check_integrity(Candle("BTCUSDT.OTC", "1m", 60_000, 1, 0.5, 2, 1, 1, "REST_HISTORICAL", 120_000))
+    assert not bad.integrity_ok
+    good = []
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    for i in range(5):
+        price = 10 + i
+        candle = check_integrity(
+            Candle("BTCUSDT.OTC", "1m", start + i * 60_000, price, price + 0.2, price - 0.1, price + 0.1, 3, "REST_HISTORICAL", start + 6 * 60_000)
+        )
+        assert candle.integrity_ok
+        good.append(candle)
+    assert len(aggregate(good[:4], "5m")) == 0
+    assert len(aggregate(good, "5m")) == 1
+    before = int(datetime(2026, 1, 1, 2, 59, tzinfo=timezone.utc).timestamp() * 1000)
+    after = int(datetime(2026, 1, 1, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    assert session_day(before) == "2025-12-31"
+    assert session_day(after) == "2026-01-01"
+
+
+def test_store_rejects_synthetic_and_keeps_decision_features(tmp_path):
+    store = Store(tmp_path / "t.db")
+    candle = check_integrity(Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1, 1, "REST_HISTORICAL", 120_000))
+    assert store.insert_candle(candle)
+    with pytest.raises(Exception):
+        store.insert_candle(Candle("BTCUSDT.OTC", "1m", 120_000, 1, 1, 1, 1, 1,0, "SYNTHETIC_FIXTURE", 120_000, True, True))
+    decision_id = store.add_decision(
+        {"decided_at_ms": 1, "symbol": "BTCUSDT.OTC", "interval": "1m", "horizon": 1, "signal": "AGUARDAR", "features": {"a": 1}, "votes": []}
+    )
+    store.resolve_decision(decision_id, "alta", 1.2, 2)
+    row = store.recent_decisions(1)[0]
+    assert json.loads(row["features_json"])["a"] == 1
+    assert SYNTHETIC_DATA == "PROHIBITED"
+
+
+def test_causality_purge_and_hmm():
+    times, open_, high, low, close, volume = _series()
+    full = causal_matrix(times, open_, high, low, close, volume)
+    part = causal_matrix(times[:70], open_[:70], high[:70], low[:70], close[:70], volume[:70])
+    assert np.allclose(full[:70], part, equal_nan=True)
+    changed = close.copy()
+    changed[-1] = close[-1] * 3
+    perturbed = causal_matrix(times, open_, high, low, changed, volume)
+    assert np.allclose(full[:-1], perturbed[:-1], equal_nan=True)
+    y = vertical_labels(close, 3)
+    assert np.isnan(y[-3:]).all()
+    mask = purged_mask(times, int(times[0]), int(times[40]), 3, 60_000, int(times[40]))
+    assert not mask[37:].any()
+    params = fit_hmm(np.diff(np.log(close[:60])))
+    base = np.diff(np.log(close))
+    a = forward_filter(base, params)
+    bumped = base.copy()
+    bumped[-1] = 2
+    b = forward_filter(bumped, params)
+    assert np.allclose(a[:-1], b[:-1], equal_nan=True)
+    classical_votes(open_, high, low, close)
+
+
+def test_chair_quorum_and_short_loss_does_not_suspend():
+    dirs = np.array([[1, 1], [-1, 1], [0, 1], [1, -1], [-1, 1], [0, 0]], dtype=float)
+    probs = np.where(dirs > 0, 0.7, np.where(dirs < 0, 0.3, 0.5))
+    weights = np.ones(6)
+    out = chair_arrays(dirs, probs, weights, tau=0.05, quorum=0.67, min_voters=3)
+    assert out["signal"][0] == "AGUARDAR"
+    assert should_suspend_asset(0, 4)["suspend"] is False
+    assert should_open_cycle(now_ms=10, last_cycle_ms=0, new_resolved=1)[0] is False
+    weak = compare_promotion({"n": 40, "hits": 24}, {"n": 40, "hits": 25})
+    assert weak["promote"] is False
+    strong = compare_promotion({"n": 80, "hits": 40}, {"n": 80, "hits": 60})
+    assert strong["promote"] is True
+
+
+def test_wilson_and_deflated_sharpe_example():
+    interval = wilson_interval(80, 100)
+    assert interval[0] < 0.8 < interval[1]
+    sr = 2.5 / np.sqrt(250)
+    dsr = probabilistic_sharpe(sr, 0.1132, 1250, -3, 10)
+    assert dsr == pytest.approx(0.9004, abs=0.002)
+    report = deflated_sharpe([1, 1, -1, 1], [0.1, 0.2, 0.0])
+    assert report["kind"].startswith("DSR_UNITARIO")
+    assert 0 <= report["dsr"] <= 1
+
+
+def test_paper_blocks_unapproved_and_correlation(tmp_path):
+    store = Store(tmp_path / "p.db")
+    engine = PaperEngine(store)
+    blocked = engine.try_open(
+        decision_id=None, symbol="BTCUSDT.OTC", direction="COMPRA", approved=False,
+        now_ms=1, horizon=1, entry_close=10, open_symbols=[], correlations={}, day_key="2026-12-11",
+    )
+    assert blocked["opened"] is False
+    stake, _ = stake_for(20, 1, False)
+    assert stake == pytest.approx(1)
+    smaller, _ = stake_for(19, 1, True)
+    assert smaller <= 1
+    held, _note = stake_for(40, 0.5, True)
+    assert held == pytest.approx(0.5)
+    assert correlated_block("ETHUSDT.OTC", ["BTCUSDT.OTC"], {"BTCUSDT.OTC|ETHUSDT.OTC": 0.9}, 0.75)
+    plan = build_plan(20, 1, False, [], [{"symbol": "BTCUSDT.OTC", "reason": "sem edge"}], {}, 0, 20, None, None)
+    assert plan["max_positions"] == 0
+    ev = hypothetical_ev(0.6, 0.8, 1)
+    assert ev["label"] == "HIPOTÉTICO — NÃO AUTENTICADO"
+    assert ev["used_for_certification"] is False
+    cert = asset_certificate("BTCUSDT.OTC", 90, 100)
+    assert cert["status"].startswith("NOT_CERTIFIED")
+    assert approve_asset({"n": 10, "hits": 9, "wilson_lb": 0.6, "coverage": 0.1}, 10)["approved"] is False
+    assert "1000" in engine.state([], [], {}, None)["mission_1000"]["reason"] or engine.state([], [], {}, None)["mission_1000"]["unlocked"] is False
+
+
+def test_rest_guard_and_ws_parse():
+    with pytest.raises(Exception):
+        guard_rest("https://broker-api.mybrokerdev.com/trades")
+    with pytest.raises(Exception):
+        subscribe_payload("DOGEUSDT.OTC")
+    parsed = parse_ws_message(json.dumps({
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC", "slot": "mybroker-8", "type": "otc", "time": 60_000,
+            "openPrice": 1, "highPrice": 2, "lowPrice": 1, "closePrice": 1.5, "volume": 4, "provider": "mybroker",
+        },
+    }))
+    assert parsed["kind"] == "price"
+    ignored = parse_ws_message(json.dumps({"event": "symbol.price.update", "payload": {"pair": "DOGEUSDT.OTC", "slot": "mybroker-8", "type": "otc"}}))
+    assert ignored["kind"] == "ignored"
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    assert builder.update({"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}, 70_000) == []
+    closed = builder.update({"time_ms": 190_000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 1}, 200_000)
+    assert closed and closed[0].source == "LIVE_WS"
+    assert 120_000 in builder.gaps
+
+
+def test_api_and_android_shell(tmp_path, monkeypatch):
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    store = Store(tmp_path / "api.db")
+    app = build_app(store)
+    token = base64.b64encode(f"titan:{os.environ['APP_PASSWORD']}".encode()).decode()
+    with TestClient(app, headers={"Authorization": f"Basic {token}"}) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "TITAN VISION AI" in page.text
+        assert "#000000" in client.get("/static/app.css").text or "#000" in client.get("/static/app.css").text
+        css = client.get("/static/app.css").text
+        assert "min-height: 48px" in css
+        assert client.get("/api/safety").json()["REAL_ORDERS"] == 0
+        assert client.get("/api/safety").json()["LIVE_EXECUTION"] == "DISABLED"
+        selected = client.post("/api/select", json={"symbol": "DOGEUSDT.OTC"}).json()
+        assert selected["message"] == "ATIVO NÃO RECONHECIDO — GRÁFICO NÃO ALTERADO."
+        assert selected["selected"] == "BTCUSDT.OTC"
+        monitor = client.get("/api/state").json()["monitoring"]["monitoring"]
+        assert monitor == "MONITORAMENTO INTERROMPIDO"
+        cert = client.get("/api/certification").json()
+        assert "NÃO AUTENTICADO" in cert["payout"]
+        assert "NOT_CERTIFIED" in cert["global"]
+
+
+def test_reconnect_watchdog_parse_roundtrip():
+    async def scenario():
+        from websockets.asyncio.server import serve
+        import websockets
+        from app.xglobal import XGlobalSocket
+
+        seen = []
+
+        async def handler(ws):
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg.get("action") == "subscribe":
+                    await ws.send(json.dumps({"type": "subscribed", "slot": "mybroker-8", "ticker": msg["pair"]}))
+                    await ws.send(json.dumps({
+                        "event": "symbol.price.update",
+                        "payload": {
+                            "pair": msg["pair"], "slot": "mybroker-8", "type": "otc", "time": 60_000,
+                            "openPrice": 1, "highPrice": 1.1, "lowPrice": 0.9, "closePrice": 1, "volume": 1,
+                        },
+                    }))
+                    await asyncio.sleep(0.2)
+                    return
+
+        server = await serve(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        socket = XGlobalSocket(
+            lambda micro, ts: seen.append(micro),
+            lambda status: None,
+            url=f"ws://127.0.0.1:{port}",
+            enforce_host=False,
+        )
+        socket.symbols = ["ADAUSDT.OTC"]
+        task = asyncio.create_task(socket.run())
+        await asyncio.sleep(0.8)
+        socket.stop()
+        task.cancel()
+        server.close()
+        await server.wait_closed()
+        assert seen and seen[0]["symbol"] == "ADAUSDT.OTC"
+        assert websockets.__version__
+
+    asyncio.run(scenario())

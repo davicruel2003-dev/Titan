@@ -1,0 +1,98 @@
+{
+  "file": "m1.npz",
+  "sha256": "9da5b1f8339bc06ff47fa1343ca6b4b4fbe962233a6771c474698e8dd1261dfd",
+  "bytes": 6967154,
+  "symbols": {
+    "ADAUSDT.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "BTCUSDT.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "ETHUSDT.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "SOLUSDT.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "XRPUSDT.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "EURUSD.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "GBPUSD.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "EURGBP.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "USDJPY.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    },
+    "GOOGLUSDT.OTC": {
+      "present": true,
+      "count": 43432,
+      "unique": 43432,
+      "duplicate_timestamps": 0,
+      "gaps_not_60s": 4,
+      "first_ms": 1794405600000,
+      "last_ms": 1797012120000
+    }
+  },
+  "note": "Contagem do arquivo M1 já baixado. Este relatório não regrava o npz nem o estudo.json."
+}

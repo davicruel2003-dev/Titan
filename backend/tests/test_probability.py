@@ -1,0 +1,134 @@
+import base64
+import os
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.experimental import ExperimentalLedger
+from app.features import causal_matrix, vertical_labels
+from app.main import build_app
+from app.paper import PaperEngine
+from app.probability import (
+    calibrated_at,
+    expected_value,
+    monte_carlo,
+    suggest,
+    with_suggestion,
+)
+from app.safety import (
+    EXTERNAL_FALLBACKS_DISABLED,
+    KELLY,
+    LIVE_EXECUTION,
+    MARTINGALE,
+    PAPER_ONLY,
+    REAL_ORDERS,
+    SHADOW_ONLY,
+    SYNTHETIC_DATA,
+    XGLOBAL_ONLY,
+)
+from app.store import Store
+
+
+def _xy(n=360, seed=3):
+    rng = np.random.default_rng(seed)
+    close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
+    open_ = np.concatenate([[close[0]], close[:-1]])
+    high = np.maximum(open_, close) * 1.002
+    low = np.minimum(open_, close) * 0.998
+    volume = np.full(n, 5.0)
+    times = np.arange(n, dtype=np.int64) * 60_000 + 1_700_000_000_000
+    matrix = causal_matrix(times, open_, high, low, close, volume)
+    from app.probability import FEATURE_INDEX
+
+    return matrix[:, list(FEATURE_INDEX)], vertical_labels(close, 1)
+
+
+def test_calibration_ignores_the_future():
+    X, y = _xy()
+    before = calibrated_at(X, y, 240, "platt")
+    changed_x = X.copy()
+    changed_x[250:] = 0
+    changed_y = y.copy()
+    changed_y[250:] = 1
+    after = calibrated_at(changed_x, changed_y, 240, "platt")
+    assert before == after
+    assert 0.0 <= before <= 1.0
+
+
+def test_suggestion_is_not_the_certified_signal():
+    strong = suggest(0.70, 0.55, 0.80)
+    assert strong["suggestion"] == "COMPRA"
+    assert strong["certified"] is False
+    shown = with_suggestion({"p_up": 0.70, "threshold": 0.55, "holdout_suggestions": {"n": 40, "hits": 22, "hit_rate": 0.55, "wilson95": [0.4, 0.7]}, "band": {"n": 0}}, 0.80)
+    assert shown["suggestion"] == "COMPRA"
+    assert shown["certified_signal"] == "AGUARDAR"
+    assert shown["certified"] is False
+    weak = suggest(0.53, 0.55, 0.80)
+    assert weak["suggestion"] == "AGUARDAR"
+    blocked = suggest(0.552, 0.52, 0.80)
+    assert blocked["suggestion"] == "AGUARDAR"
+    assert "break-even" in blocked["reason"]
+    assert expected_value(0.5, 0.8) == pytest.approx(-0.1)
+
+
+def test_experimental_ledger_is_separate(tmp_path):
+    store = Store(tmp_path / "sep.db")
+    paper = PaperEngine(store)
+    ledger = ExperimentalLedger(store)
+    before = store.account()["balance"]
+    opened = ledger.try_open(
+        symbol="BTCUSDT.OTC",
+        direction="COMPRA",
+        now_ms=1_000,
+        horizon=1,
+        entry_close=10,
+        interval="1m",
+        payout_profit_fraction=0.8,
+    )
+    assert opened["opened"] is True
+    assert store.account()["balance"] == before
+    assert store.experimental_account()["balance"] == 20
+    ledger.settle(store.open_experimental()[0], 9, 2_000)
+    assert store.account()["balance"] == before
+    assert store.experimental_account()["balance"] < 20
+    assert store.experimental_account()["stake"] == 0.40
+    paper_state = paper.state([], [], {}, None)
+    assert paper_state["account"]["balance"] == before
+
+
+def test_monte_carlo_is_deterministic():
+    a = monte_carlo(0.55, 0.8, n_paths=40, max_steps=25, seed=7)
+    b = monte_carlo(0.55, 0.8, n_paths=40, max_steps=25, seed=7)
+    c = monte_carlo(0.55, 0.8, n_paths=40, max_steps=25, seed=8)
+    assert a == b
+    assert a["p_reach_1000"] != c["p_reach_1000"] or a["p_ruin"] != c["p_ruin"] or a["seed"] != c["seed"]
+    assert 0.0 <= a["p_reach_120"] <= 1.0
+    assert a["stake"] == 0.4
+    assert "HIPOTÉTICO" in a["payout_label"]
+
+
+def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
+    assert PAPER_ONLY == "ACTIVE"
+    assert XGLOBAL_ONLY == "ACTIVE"
+    assert SHADOW_ONLY is True
+    assert REAL_ORDERS == 0
+    assert LIVE_EXECUTION == "DISABLED"
+    assert EXTERNAL_FALLBACKS_DISABLED is True
+    assert SYNTHETIC_DATA == "PROHIBITED"
+    assert MARTINGALE == "1.0x_HARD_BLOCKED"
+    assert KELLY == "LOCKED_PENDING_80PCT_CERTIFICATION"
+    app = build_app(Store(tmp_path / "api.db"))
+    token = base64.b64encode(f"titan:{os.environ['APP_PASSWORD']}".encode()).decode()
+    with TestClient(app, headers={"Authorization": f"Basic {token}"}) as client:
+        assert client.post("/api/models/rollback", json={"version": "v0001"}).status_code == 403
+        paths = client.get("/openapi.json").json()["paths"]
+        for path in paths:
+            assert "shell" not in path
+            assert "exec" not in path
+        page = client.get("/").text
+        assert "localhost" not in page
+        script = client.get("/static/app.js").text
+        assert "localhost" not in script
+        assert "window.location" in script
+        assert 'protocol === "https:"' in script
