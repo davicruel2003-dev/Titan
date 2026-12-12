@@ -22,6 +22,9 @@ const state = {
   chartFitted: false,
 };
 const BANCA_KEY = "titan.banca.xglobal";
+const GOAL_PAYOUT_KEY = "titan.goal.payout";
+const GOAL_FRACTION_KEY = "titan.goal.fraction";
+let goalSeq = 0;
 const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000 };
 const XGLOBAL_WS = "wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8";
 const EASE_MS = 200;
@@ -835,6 +838,53 @@ async function setAuto(enabled) {
   await refresh();
 }
 
+function goalInputs() {
+  const payout = Number(localStorage.getItem(GOAL_PAYOUT_KEY) || 85);
+  const fraction = Number(localStorage.getItem(GOAL_FRACTION_KEY) || 2);
+  return {
+    payout: Number.isFinite(payout) && payout >= 1 ? payout : 85,
+    fraction: Math.min(5, Math.max(1, Number.isFinite(fraction) ? fraction : 2)),
+  };
+}
+
+function goalSide(side) {
+  if (!side || !(side.g > 0) || side.trades == null) return "Meta inviável com o acerto atual";
+  return `g ${Number(side.g).toFixed(4)} · cerca de ${Math.ceil(side.trades)} operações`;
+}
+
+function goalHtml(data) {
+  const rate = data.win_rate == null ? "—" : `${(data.win_rate * 100).toFixed(1)}%`;
+  const lower = data.wilson95 ? `${(data.wilson95[0] * 100).toFixed(1)}%` : "—";
+  const upper = data.wilson95 ? `${(data.wilson95[1] * 100).toFixed(1)}%` : "—";
+  const be = `${(data.breakeven * 100).toFixed(1)}%`;
+  const measured = data.n ? goalSide(data.point) : "sem acerto medido";
+  const bound = data.n ? goalSide(data.lower) : "sem limite inferior";
+  return `
+    <p>${data.n} operações forward · ${data.wins} acertos · ${data.losses} erros · acerto ${rate}</p>
+    <p>IC 95% Wilson ${lower}–${upper} · break-even ${be}</p>
+    <p>Stake da projeção nesta banca: <b>${money(data.stake)}</b> · ${Number(data.fraction_percent).toFixed(1)}% de ${money(data.bank)}</p>
+    <p>Com o acerto medido: ${measured}</p>
+    <p>Com o limite inferior: ${bound}</p>
+    ${data.message ? `<p><b>${data.message}</b></p>` : ""}
+    <p class="muted">${data.certify_note || ""}</p>
+    <p class="muted">${data.note || ""}</p>
+  `;
+}
+
+function paintGoal() {
+  const host = $("goal-body");
+  if (!host || state.view !== "inicio") return;
+  const seq = ++goalSeq;
+  const inputs = goalInputs();
+  api(`/api/goal?payout_percent=${encodeURIComponent(inputs.payout)}&fraction_percent=${encodeURIComponent(inputs.fraction)}`).then((data) => {
+    if (seq !== goalSeq || state.view !== "inicio" || !$("goal-body")) return;
+    $("goal-body").innerHTML = goalHtml(data);
+  }).catch(() => {
+    if (seq !== goalSeq || !$("goal-body")) return;
+    $("goal-body").innerHTML = "<p class='muted'>Não foi possível ler o diário de decisões.</p>";
+  });
+}
+
 function renderInicio() {
   const paper = state.payload?.paper?.account || { balance: 20 };
   const auto = autoBook();
@@ -858,6 +908,19 @@ function renderInicio() {
         <button type="button" class="btn solid" id="go-sim">Simular</button>
       </div>
     </section>
+    <section class="card" id="goal-panel">
+      <h3>Meta $1000</h3>
+      <p class="muted">Projeção da banca paper de US$ 20 até US$ 1.000. Só exibição. Payout ${goalInputs().payout}% informado manualmente, não autenticado.</p>
+      <label class="field">Payout hipotético %
+        <span class="muted">informado manualmente · NÃO AUTENTICADO</span>
+        <input id="goal-payout" inputmode="decimal" value="${goalInputs().payout}" />
+      </label>
+      <label class="field">Fração da banca %
+        <span class="muted">de 1 a 5 · a stake do paper continua US$ 1</span>
+        <input id="goal-fraction" inputmode="decimal" value="${goalInputs().fraction}" />
+      </label>
+      <div id="goal-body"><p class="muted">Lendo o diário de decisões…</p></div>
+    </section>
     <h3 class="muted">Ferramentas</h3>
     ${[
       ["operar", "Operar", "Gráfico, sinal e paper"],
@@ -869,6 +932,18 @@ function renderInicio() {
   `;
   $("go-reset").onclick = () => $("confirm").classList.remove("hidden");
   $("go-sim").onclick = () => openSim();
+  const payoutInput = $("goal-payout");
+  const fractionInput = $("goal-fraction");
+  const onGoal = () => {
+    const payout = Number(String(payoutInput.value).replace(",", "."));
+    const fraction = Number(String(fractionInput.value).replace(",", "."));
+    if (Number.isFinite(payout) && payout >= 1) localStorage.setItem(GOAL_PAYOUT_KEY, String(payout));
+    if (Number.isFinite(fraction)) localStorage.setItem(GOAL_FRACTION_KEY, String(Math.min(5, Math.max(1, fraction))));
+    paintGoal();
+  };
+  if (payoutInput) payoutInput.oninput = onGoal;
+  if (fractionInput) fractionInput.oninput = onGoal;
+  paintGoal();
   $("view-inicio").querySelectorAll("[data-go]").forEach((button) => {
     button.onclick = () => {
       if (button.dataset.sim === "1") openSim();
