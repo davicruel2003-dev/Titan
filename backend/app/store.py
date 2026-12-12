@@ -187,6 +187,40 @@ class Store:
               result TEXT,
               trade_id INTEGER
             );
+            CREATE TABLE IF NOT EXISTS evolution_versions (
+              version TEXT PRIMARY KEY,
+              parent_version TEXT,
+              created_at_ms INTEGER NOT NULL,
+              status TEXT NOT NULL,
+              change_summary TEXT NOT NULL,
+              reason TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS evolution_rules (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              rule_key TEXT NOT NULL,
+              name TEXT NOT NULL,
+              cause TEXT NOT NULL,
+              rule_text TEXT NOT NULL,
+              status TEXT NOT NULL,
+              proposed_at_ms INTEGER NOT NULL,
+              decided_at_ms INTEGER,
+              symbol TEXT,
+              expiry TEXT,
+              trade_id INTEGER,
+              what_happened TEXT,
+              shadow_n INTEGER,
+              blocked_losses INTEGER,
+              blocked_wins INTEGER,
+              ev_lower_bound REAL,
+              reason TEXT
+            );
+            CREATE TABLE IF NOT EXISTS evolution_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              at_ms INTEGER NOT NULL,
+              kind TEXT NOT NULL,
+              version TEXT,
+              detail TEXT NOT NULL
+            );
             """
         )
         self._conn.commit()
@@ -549,6 +583,81 @@ class Store:
             )
             self._conn.commit()
             return int(cur.lastrowid)
+
+    def add_evolution_version(self, row: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO evolution_versions
+                   (version, parent_version, created_at_ms, status, change_summary, reason)
+                   VALUES (?,?,?,?,?,?)""",
+                (
+                    row["version"], row.get("parent_version"), int(row["created_at_ms"]),
+                    row["status"], row["change_summary"], row["reason"],
+                ),
+            )
+            self._conn.commit()
+
+    def evolution_versions(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM evolution_versions ORDER BY created_at_ms, version").fetchall()
+        return [dict(row) for row in rows]
+
+    def set_evolution_status(self, version: str, status: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE evolution_versions SET status=? WHERE version=?", (status, version))
+            self._conn.commit()
+
+    def add_evolution_rule(self, row: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO evolution_rules (
+                    rule_key, name, cause, rule_text, status, proposed_at_ms, decided_at_ms,
+                    symbol, expiry, trade_id, what_happened, shadow_n, blocked_losses, blocked_wins,
+                    ev_lower_bound, reason
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    row["rule_key"], row["name"], row["cause"], row["rule_text"], row["status"],
+                    int(row["proposed_at_ms"]), row.get("decided_at_ms"), row.get("symbol"),
+                    row.get("expiry"), row.get("trade_id"), row.get("what_happened"),
+                    row.get("shadow_n"), row.get("blocked_losses"), row.get("blocked_wins"),
+                    row.get("ev_lower_bound"), row.get("reason"),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def evolution_rules(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM evolution_rules ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
+    def update_evolution_rule(self, rule_id: int, fields: dict) -> None:
+        allowed = ("status", "decided_at_ms", "shadow_n", "blocked_losses", "blocked_wins", "ev_lower_bound", "reason")
+        sets = []
+        values = []
+        for key in allowed:
+            if key in fields:
+                sets.append(f"{key}=?")
+                values.append(fields[key])
+        if not sets:
+            return
+        values.append(int(rule_id))
+        with self._lock:
+            self._conn.execute(f"UPDATE evolution_rules SET {', '.join(sets)} WHERE id=?", values)
+            self._conn.commit()
+
+    def add_evolution_event(self, row: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO evolution_events (at_ms, kind, version, detail) VALUES (?,?,?,?)",
+                (int(row["at_ms"]), row["kind"], row.get("version"), row["detail"]),
+            )
+            self._conn.commit()
+
+    def evolution_events(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM evolution_events ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
 
     def auto_decisions(self) -> list[dict]:
         with self._lock:

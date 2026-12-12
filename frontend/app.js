@@ -248,6 +248,242 @@ function priceFormat(price) {
   return { type: "price", precision, minMove: 10 ** -precision };
 }
 
+const TOOL_KEY = "titan.chart.tools";
+const TOOL_DEFAULTS = { ema: true, trend: true, sr: true, bb: true, rsi: false, macd: false, pattern: false };
+let overlay = {};
+
+function chartTools() {
+  try {
+    return { ...TOOL_DEFAULTS, ...JSON.parse(localStorage.getItem(TOOL_KEY) || "{}") };
+  } catch (err) {
+    return { ...TOOL_DEFAULTS };
+  }
+}
+
+function saveTools(tools) {
+  localStorage.setItem(TOOL_KEY, JSON.stringify(tools));
+}
+
+function emaValues(values, length) {
+  const alpha = 2 / (length + 1);
+  const out = [];
+  let acc = values[0];
+  values.forEach((value, index) => {
+    acc = index === 0 ? value : alpha * value + (1 - alpha) * acc;
+    out.push(acc);
+  });
+  return out;
+}
+
+function bollingerValues(values, length, mult) {
+  const mid = [];
+  const upper = [];
+  const lower = [];
+  for (let i = 0; i < values.length; i += 1) {
+    if (i + 1 < length) {
+      mid.push(null);
+      upper.push(null);
+      lower.push(null);
+      continue;
+    }
+    const slice = values.slice(i + 1 - length, i + 1);
+    const mean = slice.reduce((sum, value) => sum + value, 0) / length;
+    const variance = slice.reduce((sum, value) => sum + (value - mean) ** 2, 0) / length;
+    const sd = Math.sqrt(variance);
+    mid.push(mean);
+    upper.push(mean + mult * sd);
+    lower.push(mean - mult * sd);
+  }
+  return { mid, upper, lower };
+}
+
+function rsiValues(values, length) {
+  const out = values.map(() => null);
+  if (values.length <= length) return out;
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= length; i += 1) {
+    const diff = values[i] - values[i - 1];
+    gain += Math.max(diff, 0);
+    loss += Math.max(-diff, 0);
+  }
+  gain /= length;
+  loss /= length;
+  out[length] = 100 - 100 / (1 + gain / (loss || 1e-12));
+  for (let i = length + 1; i < values.length; i += 1) {
+    const diff = values[i] - values[i - 1];
+    gain = (gain * (length - 1) + Math.max(diff, 0)) / length;
+    loss = (loss * (length - 1) + Math.max(-diff, 0)) / length;
+    out[i] = 100 - 100 / (1 + gain / (loss || 1e-12));
+  }
+  return out;
+}
+
+function macdValues(values) {
+  const fast = emaValues(values, 12);
+  const slow = emaValues(values, 26);
+  const line = fast.map((value, index) => value - slow[index]);
+  const signal = emaValues(line, 9);
+  const hist = line.map((value, index) => value - signal[index]);
+  return { line, signal, hist };
+}
+
+function linePoints(bars, values) {
+  const out = [];
+  bars.forEach((bar, index) => {
+    const value = values[index];
+    if (!Number.isFinite(value)) return;
+    out.push({ time: axisTime(bar.open_time_ms), value });
+  });
+  return out;
+}
+
+function swingPoints(bars) {
+  const highs = [];
+  const lows = [];
+  for (let i = 2; i < bars.length - 2; i += 1) {
+    const high = bars[i].high;
+    const low = bars[i].low;
+    const higher = high >= bars[i - 1].high && high >= bars[i - 2].high && high >= bars[i + 1].high && high >= bars[i + 2].high;
+    const lower = low <= bars[i - 1].low && low <= bars[i - 2].low && low <= bars[i + 1].low && low <= bars[i + 2].low;
+    if (higher) highs.push({ time: axisTime(bars[i].open_time_ms), value: high, index: i });
+    if (lower) lows.push({ time: axisTime(bars[i].open_time_ms), value: low, index: i });
+  }
+  return { highs, lows };
+}
+
+function extendLine(older, newer, lastTime) {
+  if (!older || !newer || newer.time <= older.time || lastTime < newer.time) return [];
+  const slope = (newer.value - older.value) / (newer.time - older.time);
+  return [
+    { time: older.time, value: older.value },
+    { time: lastTime, value: newer.value + slope * (lastTime - newer.time) },
+  ];
+}
+
+function patternMarkers(bars) {
+  if (!chartTools().pattern) return [];
+  const markers = [];
+  let streak = 1;
+  bars.forEach((bar, index) => {
+    const range = Math.max(bar.high - bar.low, 1e-12);
+    const body = Math.abs(bar.close - bar.open);
+    const upper = bar.high - Math.max(bar.open, bar.close);
+    const lower = Math.min(bar.open, bar.close) - bar.low;
+    let text = "";
+    if (body / range < 0.15) text = "DOJI";
+    else if (lower > body * 2 && upper < body) text = "MARTELO";
+    else if (index > 0) {
+      const prev = bars[index - 1];
+      const up = bar.close >= bar.open && prev.close < prev.open && bar.close >= prev.open && bar.open <= prev.close;
+      const down = bar.close < bar.open && prev.close >= prev.open && bar.open >= prev.close && bar.close <= prev.open;
+      if (up || down) text = "ENGOLFO";
+    }
+    if (index > 0) streak = (bar.close >= bar.open) === (bars[index - 1].close >= bars[index - 1].open) ? streak + 1 : 1;
+    if (streak >= 4 && index === bars.length - 1) text = text || `${streak} ${bar.close >= bar.open ? "altas" : "baixas"}`;
+    if (!text || index < bars.length - 12) return;
+    markers.push({
+      time: axisTime(bar.open_time_ms),
+      position: bar.close >= bar.open ? "belowBar" : "aboveBar",
+      color: "#c9c9c9",
+      shape: "circle",
+      text,
+    });
+  });
+  return markers;
+}
+
+function setLine(series, points) {
+  if (!series) return;
+  try { series.setData(points); } catch (err) { series.setData([]); }
+}
+
+function syncOverlays(bars) {
+  if (!overlay.ema9 || !bars) return;
+  const tools = chartTools();
+  const closes = bars.map((bar) => bar.close);
+  const ema9 = emaValues(closes, 9);
+  const ema21 = emaValues(closes, 21);
+  const bands = bollingerValues(closes, 20, 2);
+  setLine(overlay.ema9, tools.ema ? linePoints(bars, ema9) : []);
+  setLine(overlay.ema21, tools.ema ? linePoints(bars, ema21) : []);
+  setLine(overlay.bbMid, tools.bb ? linePoints(bars, bands.mid) : []);
+  setLine(overlay.bbUp, tools.bb ? linePoints(bars, bands.upper) : []);
+  setLine(overlay.bbLow, tools.bb ? linePoints(bars, bands.lower) : []);
+  const swings = swingPoints(bars);
+  const lastTime = bars.length ? axisTime(bars[bars.length - 1].open_time_ms) : 0;
+  const highLine = tools.trend && swings.highs.length >= 2 ? extendLine(swings.highs[swings.highs.length - 2], swings.highs[swings.highs.length - 1], lastTime) : [];
+  const lowLine = tools.trend && swings.lows.length >= 2 ? extendLine(swings.lows[swings.lows.length - 2], swings.lows[swings.lows.length - 1], lastTime) : [];
+  setLine(overlay.trendHigh, highLine);
+  setLine(overlay.trendLow, lowLine);
+  (overlay.levels || []).forEach((line) => { try { liveSeries.removePriceLine(line); } catch (err) { /* linha já removida */ } });
+  overlay.levels = [];
+  if (tools.sr && liveSeries) {
+    const level = (price, title) => overlay.levels.push(liveSeries.createPriceLine({ price, color: "#c9c9c9", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title }));
+    if (swings.highs.length) level(swings.highs[swings.highs.length - 1].value, "R");
+    if (swings.lows.length) level(swings.lows[swings.lows.length - 1].value, "S");
+  }
+  const rsi = rsiValues(closes, 14);
+  const macd = macdValues(closes);
+  setLine(overlay.rsi, tools.rsi ? linePoints(bars, rsi) : []);
+  setLine(overlay.macdLine, tools.macd ? linePoints(bars, macd.line) : []);
+  setLine(overlay.macdSignal, tools.macd ? linePoints(bars, macd.signal) : []);
+  if (overlay.macdHist) {
+    const hist = tools.macd ? linePoints(bars, macd.hist).map((point, index, all) => ({ ...point, color: point.value >= 0 ? "#00FF7F" : "#ff4d6a" })) : [];
+    setLine(overlay.macdHist, hist);
+  }
+  const rsiWrap = $("rsi-wrap");
+  const macdWrap = $("macd-wrap");
+  if (rsiWrap) rsiWrap.classList.toggle("hidden", !tools.rsi);
+  if (macdWrap) macdWrap.classList.toggle("hidden", !tools.macd);
+}
+
+function mountOverlays() {
+  if (!liveChart || !window.LightweightCharts) return;
+  const line = (color, width) => liveChart.addLineSeries({ color, lineWidth: width, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  overlay = {
+    ema9: line("#00FF7F", 2),
+    ema21: line("#d6ff4a", 2),
+    bbMid: line("#5c5c5c", 1),
+    bbUp: line("#8d8d8d", 1),
+    bbLow: line("#8d8d8d", 1),
+    trendHigh: line("#ffb020", 1),
+    trendLow: line("#7eb6ff", 1),
+    levels: [],
+  };
+  const sub = (id) => {
+    const el = $(id);
+    if (!el) return null;
+    return window.LightweightCharts.createChart(el, {
+      autoSize: true,
+      layout: { background: { type: "solid", color: "#000000" }, textColor: "#8d8d8d" },
+      grid: { vertLines: { color: "#1a1a1a" }, horzLines: { color: "#1a1a1a" } },
+      rightPriceScale: { borderColor: "#2a2a2a" },
+      timeScale: { visible: false, rightOffset: 1 },
+      handleScroll: false,
+      handleScale: false,
+    });
+  };
+  const rsiChart = sub("rsi-chart");
+  const macdChart = sub("macd-chart");
+  if (rsiChart) overlay.rsi = rsiChart.addLineSeries({ color: "#00FF7F", lineWidth: 2, priceLineVisible: false });
+  if (macdChart) {
+    overlay.macdHist = macdChart.addHistogramSeries({ priceLineVisible: false });
+    overlay.macdLine = macdChart.addLineSeries({ color: "#00FF7F", lineWidth: 2, priceLineVisible: false });
+    overlay.macdSignal = macdChart.addLineSeries({ color: "#ffb020", lineWidth: 1, priceLineVisible: false });
+  }
+}
+
+function analysisCaption() {
+  const row = (state.payload?.scanner?.ranked || []).find((item) => item.symbol === state.symbol);
+  const version = state.payload?.scanner?.model_version || state.evolution?.model_version || "overlay-scanner-v1";
+  const pUp = row && row.p_up != null ? `${(row.p_up * 100).toFixed(1)}%` : "—";
+  const pDown = row && row.p_up != null ? `${((1 - row.p_up) * 100).toFixed(1)}%` : "—";
+  const expiry = row?.best_expiry || "—";
+  const ev = row?.estimated_ev == null ? "—" : Number(row.estimated_ev).toFixed(3);
+  return `Análise da rede — não é sinal certificado · ${version} · P(alta) ${pUp} · P(baixa) ${pDown} · melhor expiração ${expiry} · EV ${ev}`;
+}
+
 function syncMarkers() {
   if (!liveSeries) return;
   const size = tfSize();
@@ -268,7 +504,8 @@ function syncMarkers() {
       });
     }
   });
-  liveSeries.setMarkers([...byTime.values()].sort((a, b) => a.time - b.time));
+  const markers = [...byTime.values(), ...patternMarkers(displayBars())];
+  liveSeries.setMarkers(markers.sort((a, b) => a.time - b.time || a.text.localeCompare(b.text)));
 }
 
 function syncLiveSeries(fit) {
@@ -290,6 +527,7 @@ function syncLiveSeries(fit) {
   } else if (points.length) {
     try { liveSeries.update(points[points.length - 1]); } catch (err) { state.seriesStamp = ""; }
   }
+  syncOverlays(bars);
   syncMarkers();
   const empty = $("chart-empty");
   if (empty) empty.classList.toggle("hidden", points.length > 0);
@@ -325,6 +563,7 @@ function mountLiveChart() {
     priceLineWidth: 1,
     lastValueVisible: true,
   });
+  mountOverlays();
   syncLiveSeries(true);
   } catch (err) {
     container.textContent = "Gráfico indisponível neste aparelho.";
@@ -372,6 +611,7 @@ function onTick(msg) {
       try {
         liveSeries.update({ time: axisTime(last.open_time_ms), open: last.open, high: last.high, low: last.low, close: last.close });
         if (liveChart.timeScale().scrollToRealTime) liveChart.timeScale().scrollToRealTime();
+        syncOverlays(bars);
       } catch (err) {
         state.seriesStamp = "";
         syncLiveSeries(false);
@@ -521,7 +761,19 @@ function operarTemplate() {
       </div>
       <div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div>
     </div>
+    <p class="muted" id="chart-model">Análise da rede — não é sinal certificado</p>
     <div class="tfs" id="tfs">${["1m", "5m", "15m"].map((tf) => `<button type="button" data-tf="${tf}" class="${tf === state.interval ? "on" : ""}">${tf.toUpperCase()}</button>`).join("")}</div>
+    <div class="tool-row" id="chart-tools">${[
+      ["ema", "EMA"],
+      ["trend", "Tendência"],
+      ["sr", "S/R"],
+      ["bb", "Bollinger"],
+      ["rsi", "RSI"],
+      ["macd", "MACD"],
+      ["pattern", "Padrões"],
+    ].map(([id, label]) => `<button type="button" data-tool="${id}" class="${chartTools()[id] ? "on" : ""}">${label}</button>`).join("")}</div>
+    <div id="rsi-wrap" class="subchart ${chartTools().rsi ? "" : "hidden"}"><div id="rsi-chart"></div></div>
+    <div id="macd-wrap" class="subchart ${chartTools().macd ? "" : "hidden"}"><div id="macd-chart"></div></div>
     <section class="card" id="signal-card">
       <div class="muted">SINAL · <b id="signal-symbol">${state.symbol}</b></div>
       <div class="signal-word wait" id="signal-word">AGUARDAR</div>
@@ -613,6 +865,8 @@ function patchOperar() {
   set("trade-reason", guess.suggestion === "AGUARDAR" ? (guess.reason || "") : "");
   paintScanner();
   paintLiveBadge();
+  const model = $("chart-model");
+  if (model) model.textContent = analysisCaption();
 }
 
 function paintScanner() {
@@ -634,6 +888,16 @@ function paintScanner() {
 function bindOperar() {
   const host = $("view-operar");
   host.addEventListener("click", async (event) => {
+    const tool = event.target.closest("[data-tool]")?.dataset.tool;
+    if (tool) {
+      const tools = chartTools();
+      tools[tool] = !tools[tool];
+      saveTools(tools);
+      event.target.closest("[data-tool]").classList.toggle("on", tools[tool]);
+      syncOverlays(displayBars());
+      syncMarkers();
+      return;
+    }
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
     if (symbol) { await chooseSymbol(symbol); return; }
     const tf = event.target.closest("[data-tf]")?.dataset.tf;
@@ -785,18 +1049,50 @@ function renderAvancado() {
 function renderPerfil() {
   const safety = state.payload?.safety || {};
   const flags = ["PAPER_ONLY","XGLOBAL_ONLY","SHADOW_ONLY","REAL_ORDERS","LIVE_EXECUTION","EXTERNAL_FALLBACKS_DISABLED","EXTENSION_TAMPERMONKEY","MARTINGALE","KELLY"];
+  const evo = state.evolution;
+  const forward = evo?.forward || {};
+  const wilson = forward.wilson95 ? `${(forward.wilson95[0] * 100).toFixed(1)}–${(forward.wilson95[1] * 100).toFixed(1)}%` : "—";
+  const rate = forward.win_rate == null ? "—" : `${(forward.win_rate * 100).toFixed(1)}%`;
+  const ev = forward.ev == null ? "—" : Number(forward.ev).toFixed(3);
+  const when = (ms) => ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(ms)) : "versão base";
+  const versions = (evo?.versions || []).map((row) => `<div class="flag"><span>${row.version}<br><span class="muted">${when(row.created_at_ms)} · ${row.reason || ""}</span></span><b>${row.status}</b></div><p class="muted">${row.change_summary || ""}</p>`).join("");
+  const rules = (evo?.rules || []).map((rule) => `<article class="card"><b>${rule.name}</b><p class="muted">${when(rule.proposed_at_ms)} · ${rule.symbol || ""} · ${rule.expiry || ""}</p><p>${rule.what_happened || ""}</p><p>Regra: ${rule.rule_text}</p><p><b>${rule.status}</b> · ${rule.reason || ""}</p></article>`).join("");
   $("view-perfil").innerHTML = `
     <div class="brand"><span class="mark">T</span> TITAN VISION AI</div>
+    <h2>Auto Evolução</h2>
     <section class="card">
-      <div class="row"><b>Modo</b><span class="badge">PAPER</span></div>
-      <p class="muted">Sem login, sem e-mail e sem conta de corretora.</p>
-      ${flags.map((flag) => `<div class="flag"><span>${flag}</span><b>${String(safety[flag] ?? "—")}</b></div>`).join("")}
-      <div class="flag"><span>Conexão com a XGlobal</span><b>dados públicos (sem conta)</b></div>
-      <div class="flag"><span>Payout</span><b>${safety.payout_autenticado || "NÃO AUTENTICADO"}</b></div>
-      <div class="flag"><span>Versão</span><b id="commit">47de427</b></div>
-      <div class="flag"><span>Idioma</span><b>PT-BR</b></div>
+      <div class="row"><b id="evo-version">${evo?.model_version || "overlay-scanner-v1"}</b><span class="badge">PAPER</span></div>
+      <p class="muted">O mesmo modelo da análise no gráfico e da varredura.</p>
+      <p>Última evolução: ${when(evo?.last_evolved_ms)}</p>
+      <p>${evo?.change_summary || "Carregando a versão compartilhada."}</p>
+      <p class="muted">${evo?.reason || ""}</p>
+      <p>${forward.trades || 0} operações desde esta versão · ${forward.acertos || 0} acertos · ${forward.erros || 0} erros · acerto ${rate} · IC 95% Wilson ${wilson}</p>
+      <p>EV ${ev} · ${forward.payout_label || "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO"}</p>
+      <p class="muted">${evo?.disk_notice || "No plano grátis da Render o disco é efêmero: versões e aprendizado voltam ao modelo base quando o serviço reinicia. Um disco persistente exige plano pago."}</p>
+      <p class="muted">${evo?.signal_note || "O cartão de sinal público não é forçado por estas regras."}</p>
+    </section>
+    <h3>Linha do tempo</h3>
+    <section class="card">${versions || "<p class='muted'>Ainda só a versão base.</p>"}</section>
+    <h3>Aprendizado</h3>
+    ${rules || "<section class='card'><p class='muted'>Nenhuma perda etiquetada ainda. Uma regra só sai de EM TESTE com evidência forward.</p></section>"}
+    <section class="acc" id="seguranca">
+      <button type="button">Segurança</button>
+      <div class="body">
+        <p class="muted">Sem login, sem e-mail e sem conta de corretora.</p>
+        ${flags.map((flag) => `<div class="flag"><span>${flag}</span><b>${String(safety[flag] ?? "—")}</b></div>`).join("")}
+        <div class="flag"><span>Payout</span><b>${safety.payout_autenticado || "NÃO AUTENTICADO"}</b></div>
+      </div>
     </section>
   `;
+  const box = $("seguranca");
+  if (box) box.querySelector("button").onclick = () => box.classList.toggle("open");
+  if (!state.evolutionRequested) {
+    state.evolutionRequested = true;
+    api("/api/evolution").then((data) => {
+      state.evolution = data;
+      if (state.view === "perfil") renderPerfil();
+    }).catch(() => { state.evolutionRequested = false; });
+  }
 }
 
 function renderEstudo() {
@@ -830,6 +1126,7 @@ function render() {
 
 function go(name) {
   state.view = name;
+  if (name === "perfil") state.evolutionRequested = false;
   if (name !== "operar") state.configOpen = false;
   history.replaceState(null, "", "#" + name);
   render();

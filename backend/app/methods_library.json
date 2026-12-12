@@ -1,0 +1,65 @@
+[
+  {
+    "id": "contra_15m",
+    "name": "Contra a tendência do 15m",
+    "description": "Preço e EMA21 do 15m apontam o lado oposto da entrada.",
+    "compute": "nao_entrar_contra_ema21_15m",
+    "rule": "não entrar contra EMA21 do 15m"
+  },
+  {
+    "id": "lateral",
+    "name": "Lateralização / baixa volatilidade",
+    "description": "A faixa recente das velas de 1m é estreita demais para uma entrada direcional.",
+    "compute": "nao_entrar_em_baixa_volatilidade",
+    "rule": "não entrar com faixa de 20 velas abaixo de 0,15% do preço"
+  },
+  {
+    "id": "rsi_extremo",
+    "name": "Reversão após RSI extremo",
+    "description": "RSI(14) já estava acima de 70 numa compra ou abaixo de 30 numa venda.",
+    "compute": "nao_entrar_em_rsi_extremo",
+    "rule": "não comprar com RSI(14) > 70 nem vender com RSI(14) < 30"
+  },
+  {
+    "id": "falso_rompimento",
+    "name": "Rompimento falso de suporte/resistência",
+    "description": "O preço furou o extremo recente e voltou para dentro da faixa.",
+    "compute": "nao_entrar_em_rompimento_falso",
+    "rule": "não entrar no candle que devolve o preço para dentro do extremo das 20 velas"
+  },
+  {
+    "id": "vol_spike",
+    "name": "Pico de volatilidade",
+    "description": "A amplitude da última vela é bem maior que a mediana recente.",
+    "compute": "nao_entrar_em_pico_de_volatilidade",
+    "rule": "não entrar quando a amplitude passa de 2,5 vezes a mediana das últimas 20 velas"
+  },
+  {
+    "id": "feed_atrasado",
+    "name": "Feed atrasado na entrada",
+    "description": "O último tick do ativo tinha mais de 5 segundos na hora da decisão.",
+    "compute": "nao_entrar_com_feed_atrasado",
+    "rule": "não entrar com feed atrasado"
+  },
+  {
+    "id": "sequencia",
+    "name": "Sequência longa de velas",
+    "description": "Seis ou mais velas seguidas no mesmo sentido da entrada.",
+    "compute": "nao_entrar_apos_sequencia_longa",
+    "rule": "não entrar depois de 6 velas consecutivas no mesmo sentido"
+  },
+  {
+    "id": "liquidez",
+    "name": "Horário de baixa liquidez",
+    "description": "Entrada entre 0h e 6h no horário de São Paulo.",
+    "compute": "nao_entrar_de_madrugada",
+    "rule": "não entrar entre 0h e 6h em São Paulo"
+  },
+  {
+    "id": "regime",
+    "name": "Mudança de regime",
+    "description": "O lado do 1m e o lado do 15m não concordam, ou nenhuma causa mais específica apareceu.",
+    "compute": "nao_entrar_com_regimes_divergentes",
+    "rule": "não entrar quando o 1m e o 15m divergem"
+  }
+]

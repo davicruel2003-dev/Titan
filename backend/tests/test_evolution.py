@@ -1,0 +1,100 @@
+"""Diagnóstico de perdas e o portão que não ativa regra sem evidência."""
+
+import base64
+
+from fastapi.testclient import TestClient
+
+from app.evolution import Evolution, diagnose_loss, promotion_gate
+from app.safety import EXTERNAL_FALLBACKS_DISABLED, safety_snapshot
+from app.store import Store
+
+PASSWORD = "titan-test-secret"
+
+
+def _auth():
+    token = base64.b64encode(f"titan:{PASSWORD}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
+
+
+def test_loss_against_the_15m_trend_is_tagged():
+    rising = [float(value) for value in range(100, 160)]
+    found = diagnose_loss(
+        direction="VENDA",
+        fresh=True,
+        closes_15m=rising,
+        closes_1m=rising,
+        entry_ms=1_700_000_000_000,
+    )
+    assert found["name"] == "Contra a tendência do 15m"
+    assert found["rule_text"] == "não entrar contra EMA21 do 15m"
+    stale = diagnose_loss(direction="COMPRA", fresh=False, closes_15m=rising, closes_1m=rising, entry_ms=1_700_000_000_000)
+    assert stale["name"] == "Feed atrasado na entrada"
+
+
+def test_promotion_gate_needs_a_positive_lower_bound():
+    short, _bound, reason = promotion_gate([1.0] * 99)
+    assert short is False
+    assert "100" in reason
+    negative, lower, rejected = promotion_gate([-0.8] * 100)
+    assert negative is False
+    assert lower is not None and lower <= 0
+    assert "não é positivo" in rejected
+    approved, bound, accepted = promotion_gate([1.0] * 100)
+    assert approved is True
+    assert bound is not None and bound > 0
+    assert "positivo" in accepted
+
+
+def test_unproven_rule_is_not_activated(tmp_path):
+    store = Store(tmp_path / "evo.db")
+    evo = Evolution(store)
+    version = evo.active_version()["version"]
+    rule_id = store.add_evolution_rule(
+        {
+            "rule_key": "contra_15m",
+            "name": "Contra a tendência do 15m",
+            "cause": "Contra a tendência do 15m",
+            "rule_text": "não entrar contra EMA21 do 15m",
+            "status": "EM TESTE",
+            "proposed_at_ms": 1_000,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m",
+            "trade_id": 1,
+            "what_happened": "Contra a tendência do 15m",
+            "reason": "ainda sem evidência",
+        }
+    )
+    assert evo.review_with_deltas(rule_id, [1.0] * 99, 99, 0, 2_000) == "EM TESTE"
+    assert evo.active_version()["version"] == version
+    assert evo.blocks("COMPRA", list(range(100, 140)), list(range(100, 140)), True, 2_000) is None
+    assert evo.review_with_deltas(rule_id, [-0.8] * 100, 0, 100, 3_000) == "REJEITADO"
+    assert evo.active_version()["version"] == version
+    assert all(rule["status"] != "APROVADO" for rule in store.evolution_rules())
+
+
+def test_evolution_endpoints_require_auth_and_keep_fallbacks_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", PASSWORD)
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    flags = safety_snapshot()
+    from app.main import build_app
+
+    app = build_app(Store(tmp_path / "api.db"))
+    with TestClient(app) as client:
+        assert client.get("/api/evolution").status_code == 401
+        assert client.get("/api/evolution/export.json").status_code == 401
+        body = client.get("/api/evolution", headers=_auth()).json()
+        exported = client.get("/api/evolution/export.json", headers=_auth()).json()
+        assert body["model_version"] == "overlay-scanner-v1"
+        assert body["model_version"] == exported["model_version"]
+        assert "efêmero" in body["disk_notice"]
+        assert "não é forçado" in body["signal_note"]
+        assert isinstance(exported["decisions"], list)
+        assert body["forward"]["payout_label"].endswith("NÃO AUTENTICADO")
+        assert client.get("/api/safety", headers=_auth()).json() == flags
+        assert EXTERNAL_FALLBACKS_DISABLED is True
+        script = client.get("/static/app.js", headers=_auth()).text
+        assert "Bollinger" in script and "MACD" in script and "RSI" in script
+        assert "Análise da rede — não é sinal certificado" in script
+        assert "titan.chart.tools" in script
+        assert "Auto Evolução" in client.get("/", headers=_auth()).text
+        assert "localSuggestion" in script

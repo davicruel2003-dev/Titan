@@ -157,7 +157,14 @@ class Scanner:
             "ranked": ranked,
             "note": "Paper de US$ 1. Sinal público permanece o da validação. Payout suposto de 80% não está autenticado.",
             "scanned_at_ms": int(now_ms),
+            "model_version": hub.evolution.active_version()["version"] if getattr(hub, "evolution", None) else None,
         }
+        evo = getattr(hub, "evolution", None)
+        if evo is not None:
+            try:
+                evo.tick(hub, int(now_ms))
+            except Exception:
+                pass
         self._last_ms = int(now_ms)
         return self.last
 
@@ -205,6 +212,12 @@ class Scanner:
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
         paused = pause_until(trades, symbol, int(now_ms))
         direction, reason, expiry, ev = self._decide(probs, threshold, closes, price, fresh, paused, enabled)
+        evo = getattr(hub, "evolution", None)
+        if evo is not None and direction:
+            blocked = evo.blocks(direction, closes.get("15m") or [], closes.get("1m") or [], fresh, int(now_ms))
+            if blocked:
+                direction = None
+                reason = blocked
         state = "ESPERANDO"
         if has_open:
             state = "OPERANDO"

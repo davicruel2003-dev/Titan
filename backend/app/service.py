@@ -17,6 +17,7 @@ from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
 from .probability import latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
+from .evolution import Evolution
 from .scanner import Scanner
 from .xglobal import XGlobalSocket, fetch_candles
 
@@ -67,6 +68,7 @@ class Hub:
         self.gate = AdvisorGate()
         self.started_at_ms = None
         self._tick_listeners = []
+        self.evolution = Evolution(store)
         self.scanner = Scanner()
         self._stop_scan = False
 

@@ -244,6 +244,16 @@ def build_app(store: Store | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="sem taxa de acerto medida para esta simulação")
         return monte_carlo(float(hit_rate), float(payout), seed=int(seed))
 
+    @app.get("/api/evolution")
+    def evolution_state():
+        return app.state.hub.evolution.snapshot()
+
+    @app.get("/api/evolution/export.json")
+    def evolution_export():
+        evo = app.state.hub.evolution.snapshot()
+        evo["decisions"] = app.state.hub.store.auto_decisions()
+        return evo
+
     @app.get("/api/heartbeat")
     def heartbeat():
         view = app.state.hub.scanner.view()
