@@ -159,7 +159,7 @@ async def _reject(send, scope_type: str, status: int, body: bytes, headers: list
 
 
 class PasswordGate:
-    """Require HTTP Basic auth on every HTTP and WebSocket route except GET /healthz."""
+    """Require HTTP Basic auth on every HTTP and WebSocket route except GET /healthz and GET /api/version."""
 
     def __init__(self, app):
         self.app = app
@@ -168,7 +168,7 @@ class PasswordGate:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        if scope["type"] == "http" and scope.get("method") == "GET" and scope.get("path") == "/healthz":
+        if scope["type"] == "http" and scope.get("method") == "GET" and scope.get("path") in ("/healthz", "/api/version"):
             await self.app(scope, receive, send)
             return
         decision = _decision(scope)

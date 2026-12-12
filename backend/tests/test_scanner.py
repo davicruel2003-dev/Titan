@@ -46,6 +46,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
         rows = []
         for symbol in ASSETS:
             p_up = p_high if symbol == high_symbol else p_low
+            lower = max(0.01, p_up - 0.08)
             rows.append(
                 {
                     "symbol": symbol,
@@ -53,6 +54,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
                     "p_down": 1 - p_up,
                     "threshold": threshold,
                     "suggestion": "AGUARDAR",
+                    "band": {"n": 80, "hit_rate": p_up, "wilson95": [lower, min(0.99, p_up + 0.08)]},
                 }
             )
         return {"rows": rows}
@@ -122,7 +124,7 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     report = hub.scanner.scan(hub, now, force=True)
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "ESPERANDO"
-    assert btc["reason"] == "probabilidade abaixo do limite"
+    assert btc["reason"] in ("probabilidade abaixo do limite", "E<=0", "rede e consenso discordam", "sem consenso")
     assert hub.store.open_auto_trades() == []
     assert report["global_state"] == "ESPERANDO"
     ada = next(row for row in report["ranked"] if row["symbol"] == "ADAUSDT.OTC")

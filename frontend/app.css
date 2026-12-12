@@ -26,7 +26,7 @@ button { min-height: 48px; }
   min-width: 320px;
   margin: 0 auto;
   min-height: 100dvh;
-  padding: calc(8px + env(safe-area-inset-top)) 14px calc(108px + env(safe-area-inset-bottom));
+  padding: calc(8px + env(safe-area-inset-top)) 10px calc(76px + env(safe-area-inset-bottom));
 }
 .hidden { display: none !important; }
 .brand { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; letter-spacing: 0.04em; }
@@ -66,10 +66,11 @@ select, input {
 canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 16px; touch-action: none; }
 .chart-wrap {
   position: relative;
-  height: min(70dvh, 680px);
-  min-height: 440px;
-  margin: 8px -14px 0;
-  width: calc(100% + 28px);
+  height: 320px;
+  min-height: 320px;
+  max-height: 320px;
+  margin: 6px 0 0;
+  width: 100%;
   background: #000000;
   border-radius: 0;
   overflow: hidden;
@@ -142,12 +143,19 @@ canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 1
 .flag { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .vote { background: var(--card-2); border-radius: 12px; padding: 10px; margin-top: 8px; }
 .dock {
-  position: fixed; left: 50%; transform: translateX(-50%);
-  bottom: calc(10px + env(safe-area-inset-bottom));
-  width: min(480px, calc(100% - 16px));
-  background: #000000; border: 1px solid #1a1a1a; border-radius: 28px;
-  display: grid; grid-template-columns: 1.2fr 1.2fr 0.9fr;
-  padding: 8px; z-index: 5;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  transform: none;
+  background: #000000;
+  border-top: 1px solid #1a1a1a;
+  border-radius: 0;
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr 0.9fr;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  z-index: 30;
 }
 .dock button {
   background: transparent; border: 0; color: var(--muted);
@@ -176,23 +184,30 @@ canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 1
 .up { color: #00C27A; }
 .down { color: #E5484D; }
 .desk-grid { display: flex; flex-direction: column; }
-.wheel-layout { display: grid; grid-template-columns: 1fr; gap: 8px; }
-.wheel-stage { position: relative; width: min(100%, 420px); margin: 0 auto; }
+.stat-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; text-align: center; margin: 8px 0; }
+.stat-row .num { font-size: 16px; }
+.wheel-stage { width: 100%; margin: 0 auto; }
 .wheel-stage svg { width: 100%; height: auto; display: block; }
-.wheel-spin { transform-origin: 180px 180px; animation: spin 48s linear infinite; }
+.wheel-spin { transform-box: view-box; transform-origin: center; animation: spin 48s linear infinite; }
 .asset-pulse { animation: pulse 1.6s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.55; } }
-.wheel-side { display: flex; flex-direction: column; gap: 8px; }
-.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.orange-box { border: 1px solid #F28C28; border-radius: 12px; padding: 8px; }
-.pill-xl { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; border-radius: 999px; padding: 0 16px; font-weight: 800; letter-spacing: 0.08em; }
+@keyframes pulse { 50% { opacity: 0.45; } }
+.verdict-block { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.orange-box { border: 1px solid #F28C28; border-radius: 12px; padding: 8px; background: #000000; }
+.pill-xl { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; border-radius: 999px; padding: 0 18px; font-weight: 800; letter-spacing: 0.08em; }
 .pill-xl.compra { background: #1E6BFF; color: #fff; }
 .pill-xl.venda { background: #E5484D; color: #fff; }
-.pill-xl.aguardar { background: #1a1a1a; color: #8a8a8a; }
-.bar-track { height: 6px; background: #1a1a1a; border-radius: 99px; overflow: hidden; }
+.pill-xl.aguardar { background: #1a1a1a; color: #ffffff; }
+.bar-track { height: 6px; background: #1a1a1a; border-radius: 99px; overflow: hidden; margin-top: 6px; }
 .bar-track i { display: block; height: 100%; width: 0; background: #F28C28; }
-.desk .chart-wrap { height: 280px; min-height: 240px; margin: 8px 0 0; width: 100%; }
-.log-row { display: grid; grid-template-columns: 64px 72px 1fr auto; gap: 6px; padding: 8px 0; border-top: 1px solid #1a1a1a; align-items: start; }
+.mode-toggle { width: auto; min-height: 28px; padding: 0 10px; border-radius: 999px; font-size: 11px; margin-top: 6px; }
+#desk .chart-wrap, #desk .chart-wrap.chart-wrap { height: 320px; min-height: 320px; max-height: 320px; margin: 4px 0 0; width: 100%; }
+.chart-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 28px; }
+.chart-head b { font-size: 13px; }
+.log-card { min-height: 220px; }
+#desk-log { min-height: 168px; }
+.log-empty { min-height: 150px; display: grid; place-items: center; text-align: center; }
+.toast { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; background: #000000; color: #00FF7F; border: 1px solid #00C27A; border-radius: 999px; padding: 8px 14px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; letter-spacing: 0.08em; }
+.log-row { display: grid; grid-template-columns: 64px 72px 1fr auto; gap: 6px; padding: 8px 4px; border-top: 1px solid #1a1a1a; align-items: start; }
 .log-row.on { background: #0a0a0a; }
 .badge-mini { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10px; letter-spacing: 0.06em; border-radius: 6px; padding: 2px 4px; text-align: center; }
 .badge-mini.compra { color: #1E6BFF; border: 1px solid #1E6BFF; }
@@ -203,6 +218,6 @@ canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 1
   .phone { max-width: 1100px; }
   .desk-grid { display: grid; grid-template-columns: 1.3fr 0.7fr; gap: 10px; align-items: start; }
   .wheel-card { grid-column: 1 / -1; }
-  .wheel-layout { grid-template-columns: 160px 1fr 220px; align-items: center; }
-  .desk .chart-wrap { height: 420px; }
+  .wheel-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; align-items: center; }
+  #desk .chart-wrap { height: 420px; min-height: 420px; max-height: 420px; }
 }

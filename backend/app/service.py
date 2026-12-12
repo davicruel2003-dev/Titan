@@ -354,6 +354,31 @@ class Hub:
         for candle in candles:
             self.store.insert_candle(candle)
 
+    def ensure_recent_candles(self, symbol: str, minimum: int = 120) -> int:
+        """Puxa velas 1m reais da XGlobal quando o gráfico ainda não tem histórico."""
+        count, _tip = self.store.candle_tip(symbol, "1m")
+        if count >= minimum:
+            return count
+        import httpx
+
+        from .xglobal import fetch_candles
+
+        now = int(time.time() * 1000)
+        start = now - 8 * 3_600_000
+
+        async def _fetch():
+            async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+                return await fetch_candles(client, symbol, "1m", start, now)
+
+        try:
+            candles = asyncio.run(_fetch())
+        except Exception as exc:
+            self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+            return count
+        self._store_candles(candles)
+        count, _tip = self.store.candle_tip(symbol, "1m")
+        return count
+
     def note_heartbeat(self) -> None:
         self.last_heartbeat_ms = int(time.time() * 1000)
 
@@ -525,6 +550,7 @@ class Hub:
             "auto": self.auto.state(),
             "scanner": self.scanner.view(),
             "log": self.store.recent_auto_decisions(40),
+            "traces": self.store.recent_traces(20),
             "session": self.store.current_session(),
             "interval": self.interval,
             "limit": None

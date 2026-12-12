@@ -5,10 +5,11 @@ from __future__ import annotations
 from .auto_paper import ASSUMED_PAYOUT_RATE
 from .candles import session_day
 from .chart_tools import describe
+from .protocol import INTERVAL_MS
 
 DAY_STOP = 0.03
-COOLDOWN_MS = 30 * 60 * 1000
 MAX_OPEN = 3
+MARGIN_STEP = 0.01
 
 AGENTS = (
     ("tendencia", "Tendência", ("trendline", "ema", "sma", "macd", "adx", "channel")),
@@ -56,18 +57,77 @@ def risk_block(symbol: str, now_ms: int, balance: float, settled: list[dict], op
     start = float(balance) - pnl_today
     if start > 0 and (start - float(balance)) / start >= DAY_STOP:
         return "stop diário 3%"
-    last_loss = 0
-    for trade in settled:
-        if trade.get("symbol") == symbol and trade.get("result") == "LOSS":
-            last_loss = max(last_loss, int(trade.get("closed_at_ms") or 0))
-    if last_loss and 0 <= int(now_ms) - last_loss < COOLDOWN_MS:
-        return "cooldown após loss"
     open_symbols = [trade.get("symbol") for trade in open_trades if trade.get("result") in (None, "")]
     if symbol in open_symbols:
         return "já existe paper aberto neste ativo"
     if len(open_trades) >= MAX_OPEN:
         return "limite de operações abertas"
     return None
+
+
+def _symbol_rows(settled: list[dict], symbol: str) -> list[dict]:
+    rows = [
+        trade for trade in settled
+        if trade.get("symbol") == symbol and trade.get("result") in ("WIN", "LOSS") and trade.get("closed_at_ms")
+    ]
+    rows.sort(key=lambda trade: int(trade["closed_at_ms"]))
+    return rows
+
+
+def loss_streak(settled: list[dict], symbol: str) -> int:
+    streak = 0
+    for trade in reversed(_symbol_rows(settled, symbol)):
+        if trade["result"] != "LOSS":
+            break
+        streak += 1
+    return streak
+
+
+def adaptive_pause(
+    *,
+    symbol: str,
+    now_ms: int,
+    settled: list[dict],
+    wilson_lb: float | None,
+    context_key: str | None,
+    blocked_keys: set[str] | None = None,
+    loss_context_key: str | None = None,
+    payout: float = ASSUMED_PAYOUT_RATE,
+) -> dict:
+    """Pausa depois de um loss e solta quando a borda, o contexto e uma vela fechada permitem."""
+    rows = _symbol_rows(settled, symbol)
+    if not rows or rows[-1]["result"] != "LOSS":
+        return {"paused": False, "resumed": False, "label": None, "remaining_ms": 0, "reason": None}
+    loss = rows[-1]
+    closed = int(loss["closed_at_ms"])
+    bar = INTERVAL_MS.get(loss.get("interval") or "1m", 60_000) * max(1, int(loss.get("horizon") or 1))
+    remaining = max(0, closed + bar - int(now_ms))
+    floor_ok = remaining == 0
+    streak = loss_streak(settled, symbol)
+    margin = MARGIN_STEP * max(streak, 1)
+    edge = expectancy(wilson_lb, payout)
+    edge_ok = edge is not None and edge > margin
+    same = bool(loss_context_key and context_key and loss_context_key == context_key)
+    quarantined = bool(same and loss_context_key in (blocked_keys or set()))
+    context_ok = not quarantined
+    if floor_ok and edge_ok and context_ok:
+        return {
+            "paused": False,
+            "resumed": True,
+            "label": None,
+            "remaining_ms": 0,
+            "margin": margin,
+            "reason": f"RETORNO: chance alta (p_lb={float(wilson_lb):.2f}, E={float(edge):.2f})",
+        }
+    label = f"{max(1, int(remaining / 1000))}s" if remaining else "pausado"
+    return {
+        "paused": True,
+        "resumed": False,
+        "label": label,
+        "remaining_ms": remaining,
+        "margin": margin,
+        "reason": f"PAUSA: loss em {symbol}",
+    }
 
 
 def _family_vote(tool_ids: tuple[str, ...], tools: dict, features: dict, regime: str) -> str | None:

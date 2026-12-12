@@ -246,6 +246,14 @@ class Store:
               entry_close REAL NOT NULL,
               exit_close REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS decision_traces (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decided_at_ms INTEGER NOT NULL,
+              symbol TEXT NOT NULL,
+              verdict TEXT NOT NULL,
+              reason TEXT NOT NULL,
+              trace_json TEXT NOT NULL
+            );
             """
         )
         self._conn.commit()
@@ -796,6 +804,38 @@ class Store:
                 "SELECT * FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
             ).fetchone()
         return None if row is None else dict(row)
+
+    def add_trace(self, row: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO decision_traces (decided_at_ms, symbol, verdict, reason, trace_json)
+                   VALUES (?,?,?,?,?)""",
+                (
+                    int(row["decided_at_ms"]),
+                    row["symbol"],
+                    row.get("verdict") or "AGUARDAR",
+                    row.get("reason") or "",
+                    json.dumps(row.get("trace") or {}, ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def recent_traces(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM decision_traces ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        found = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["trace"] = json.loads(item.get("trace_json") or "{}")
+            except json.JSONDecodeError:
+                item["trace"] = {}
+            found.append(item)
+        return found
 
     def recent_auto_decisions(self, limit: int = 40) -> list[dict]:
         self.ensure_auto()

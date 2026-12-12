@@ -1337,7 +1337,9 @@ const WHEEL_ASSETS = [
   ["GOOGLUSDT.OTC", "GO", "GOOG"],
 ];
 const WHEEL_AGENTS = ["Tendência", "S/R", "Anatomia", "Padrões", "Momentum", "Volatilidade", "Regime", "Expectativa", "Risco", "Rede"];
+const WHEEL_GLYPHS = ["↗", "≡", "▭", "✶", "M", "~", "R", "E", "!", "N"];
 const WHEEL_COLORS = ["#1E6BFF", "#00C27A", "#F28C28", "#E5484D", "#8a8a8a", "#1E6BFF", "#00FF7F", "#F28C28", "#E5484D", "#8a8a8a"];
+const WHEEL_C = 250;
 
 function deskMoney(value) {
   const n = Number(value);
@@ -1355,61 +1357,61 @@ function deskClock() {
 }
 
 function wheelSvg() {
-  const ring = (r, dash) => `<circle cx="180" cy="180" r="${r}" fill="none" stroke="#243044" stroke-width="1" ${dash ? 'stroke-dasharray="3 4"' : ""}/>`;
+  const c = WHEEL_C;
+  const at = (i, n, r) => {
+    const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
+    return [c + Math.cos(a) * r, c + Math.sin(a) * r, a];
+  };
+  const ticks = Array.from({ length: 60 }, (_, i) => {
+    const a = (i / 60) * Math.PI * 2;
+    const inner = 232;
+    const outer = i % 5 === 0 ? 246 : 240;
+    return `<line x1="${(c + Math.cos(a) * inner).toFixed(1)}" y1="${(c + Math.sin(a) * inner).toFixed(1)}" x2="${(c + Math.cos(a) * outer).toFixed(1)}" y2="${(c + Math.sin(a) * outer).toFixed(1)}" stroke="#3a3a3a" stroke-width="${i % 5 === 0 ? 2 : 1}"/>`;
+  }).join("");
   const agents = WHEEL_AGENTS.map((name, i) => {
-    const a = -Math.PI / 2 + (i / 10) * Math.PI * 2;
-    const x = 180 + Math.cos(a) * 78;
-    const y = 180 + Math.sin(a) * 78;
-    return `<line x1="180" y1="180" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#243044" stroke-width="1"/><rect id="agent-${i}" data-agent="${name}" x="${(x - 16).toFixed(1)}" y="${(y - 16).toFixed(1)}" width="32" height="32" rx="8" fill="#000000" stroke="${WHEEL_COLORS[i]}" stroke-width="1.5"/><text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="8">${name.slice(0, 2).toUpperCase()}</text>`;
+    const [x, y] = at(i, 10, 92);
+    return `<line x1="${c}" y1="${c}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#243044" stroke-width="1"/><rect id="agent-${i}" data-agent="${name}" x="${(x - 15).toFixed(1)}" y="${(y - 15).toFixed(1)}" width="30" height="30" rx="8" fill="${WHEEL_COLORS[i]}" stroke="${WHEEL_COLORS[i]}" stroke-width="2"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#000000" font-size="12" font-weight="700">${WHEEL_GLYPHS[i]}</text>`;
   }).join("");
-  const assets = WHEEL_ASSETS.map(([symbol, code], i) => {
-    const a = -Math.PI / 2 + (i / 10) * Math.PI * 2;
-    const x = 180 + Math.cos(a) * 132;
-    const y = 180 + Math.sin(a) * 132;
-    return `<g class="asset-node" data-symbol="${symbol}"><circle id="asset-${code}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="16" fill="#000000" stroke="${WHEEL_COLORS[i]}" stroke-width="2"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">${code}</text></g>`;
+  const assets = WHEEL_ASSETS.map(([symbol, code, name], i) => {
+    const [x, y, a] = at(i, 10, 168);
+    const lx = c + Math.cos(a) * 206;
+    const ly = c + Math.sin(a) * 206;
+    return `<g class="asset-node" data-symbol="${symbol}"><circle id="asset-${code}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="22" fill="${WHEEL_COLORS[i]}"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#000000" font-size="12" font-weight="800">${code}</text><text x="${lx.toFixed(1)}" y="${(ly - 2).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="9">${name}</text><text id="pnl-${code}" x="${lx.toFixed(1)}" y="${(ly + 10).toFixed(1)}" text-anchor="middle" fill="#8a8a8a" font-size="8">—</text></g>`;
   }).join("");
-  const ticks = Array.from({ length: 48 }, (_, i) => {
-    const a = (i / 48) * Math.PI * 2;
-    const inner = 158;
-    const outer = i % 4 === 0 ? 172 : 166;
-    return `<line x1="${(180 + Math.cos(a) * inner).toFixed(1)}" y1="${(180 + Math.sin(a) * inner).toFixed(1)}" x2="${(180 + Math.cos(a) * outer).toFixed(1)}" y2="${(180 + Math.sin(a) * outer).toFixed(1)}" stroke="#2a2a2a" stroke-width="1"/>`;
-  }).join("");
-  return `<svg viewBox="0 0 360 360" role="img" aria-label="TITAN WHEEL">
-    ${ticks}
-    <g class="wheel-spin">${ring(54, false)}${ring(104, true)}${agents}</g>
-    <circle cx="180" cy="180" r="34" fill="#000000" stroke="#1E6BFF" stroke-width="2"/>
-    <text x="180" y="176" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800">TITAN</text>
-    <text x="180" y="190" text-anchor="middle" fill="#1E6BFF" font-size="8">VISION</text>
+  return `<svg viewBox="0 0 500 500" role="img" aria-label="TITAN WHEEL">
+    <g class="wheel-spin">${ticks}<circle cx="${c}" cy="${c}" r="214" fill="none" stroke="#1a1a1a" stroke-width="16"/><circle cx="${c}" cy="${c}" r="118" fill="none" stroke="#243044" stroke-width="1" stroke-dasharray="3 4"/>${agents}</g>
+    <g id="wheel-results"></g>
+    <circle cx="${c}" cy="${c}" r="52" fill="#000000" stroke="#1E6BFF" stroke-width="4"/>
+    <text x="${c}" y="${c - 4}" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="800">TITAN</text>
+    <text x="${c}" y="${c + 14}" text-anchor="middle" fill="#1E6BFF" font-size="10">VISION</text>
     ${assets}
-    <line id="wheel-line" x1="180" y1="180" x2="180" y2="48" stroke="#F28C28" stroke-width="1.5" stroke-dasharray="4 3"/>
-    <path id="wheel-arc" d="" fill="none" stroke="#00C27A" stroke-width="8" stroke-linecap="butt"/>
+    <line id="wheel-line" x1="${c}" y1="${c}" x2="${c}" y2="82" stroke="#F28C28" stroke-width="2" stroke-dasharray="5 4"/>
   </svg>`;
 }
 
 function deskHtml() {
-  const names = WHEEL_ASSETS.map(([symbol, code, name]) => `<button type="button" data-symbol="${symbol}"><b>${code}</b> <span class="k">${name}</span> <span id="pnl-${code}">—</span></button>`).join("");
   return `<div id="desk-root">
     <header class="desk-head">
       <div>
         <div class="brand-lock"><span class="logo">T</span><div><b>TITAN</b> <em>Vision AI</em><div class="k"><span class="live-dot"></span><span id="desk-clock">${deskClock()}</span> · <span id="desk-session">—</span> · XGlobal OTC · PAPER</div></div></div>
+        <button type="button" class="btn ghost mode-toggle" id="auto-toggle">Operar ${autoBook().status}</button>
+        <button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button>
       </div>
       <div class="saldo"><div class="k">SALDO</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
     </header>
     <section class="desk-card wheel-card">
       <div class="row"><span class="k"><span class="live-dot"></span>TITAN WHEEL · 10 AGENTES · 10 ATIVOS OTC</span><span class="k up">escaneando</span></div>
-      <div class="wheel-layout">
-        <div class="wheel-side">
-          <div class="stat-grid">
-            <div><div class="k">PARES ESCANEADOS</div><div class="num" id="st-pairs">—</div></div>
-            <div><div class="k">SINAIS / SEG</div><div class="num" id="st-rate">—</div></div>
-            <div><div class="k">APROVADOS</div><div class="num up" id="st-ok">—</div></div>
-            <div><div class="k">BLOQUEADOS</div><div class="num down" id="st-block">—</div></div>
-          </div>
-          <div><div class="k">CONSENSO</div><div class="num" id="st-consensus" style="color:#F28C28">—</div></div>
-          <div class="orange-box"><div class="k">TRANSMITINDO</div><b id="st-tx">—</b><div class="k" id="st-tx-rate">—</div></div>
-        </div>
+      <div class="stat-row">
+        <div><div class="k">PARES</div><div class="num" id="st-pairs">—</div></div>
+        <div><div class="k">SINAIS/S</div><div class="num" id="st-rate">—</div></div>
+        <div><div class="k">APROVADOS</div><div class="num up" id="st-ok">—</div></div>
+        <div><div class="k">BLOQUEADOS</div><div class="num down" id="st-block">—</div></div>
+        <div><div class="k">CONSENSO</div><div class="num" id="st-consensus" style="color:#F28C28">—</div></div>
+      </div>
+      <div class="wheel-body">
         <div class="wheel-stage">${wheelSvg()}</div>
-        <div class="wheel-side">
+        <div class="verdict-block">
+          <div class="orange-box"><div class="k">TRANSMITINDO</div><b id="st-tx">—</b><div class="k" id="st-tx-rate">—</div></div>
           <div class="k">TITAN VEREDITO</div>
           <div id="st-pill" class="pill-xl aguardar">AGUARDAR</div>
           <div class="k" id="st-asset">—</div>
@@ -1420,23 +1422,18 @@ function deskHtml() {
             <div class="k">entrada <span id="st-entry">—</span> · stake <span id="st-stake">—</span> · agora <span id="st-now">—</span></div>
             <div class="bar-track"><i id="st-exp"></i></div>
           </div>
-          <div class="k">taxa de acerto <span id="st-hit">—</span></div>
-          <div class="k">melhor trade <span id="st-best">—</span></div>
-          <div class="k">crescimento <span id="st-grow">—</span></div>
-          <button type="button" class="btn ghost" id="auto-toggle">Operar ${autoBook().status}</button>
-          <button type="button" class="btn solid" id="go-sim">Simular</button>
+          <div class="k">taxa de acerto <span id="st-hit">—</span> · melhor <span id="st-best">—</span> · cresc. <span id="st-grow">—</span></div>
         </div>
       </div>
-      <div class="assets" id="wheel-names">${names}</div>
     </section>
     <div class="desk-grid">
       <section class="desk-card">
-        <div class="row"><div><b id="chart-name">${state.symbol}</b> <span class="k" id="chart-meta">1m · OTC · last —</span></div><span class="k up" id="chart-hold">AGUARDANDO</span></div>
+        <div class="chart-head"><div><b id="chart-name">${state.symbol}</b> <span class="k" id="chart-meta">1m · OTC · last —</span></div><span class="k up" id="chart-hold">AGUARDANDO</span></div>
         <div class="chart-wrap"><div id="live-chart"></div><div class="chart-hud"><span class="pill late" id="chart-live">ATRASADO · sem tick</span></div><div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div>
       </section>
       <section class="desk-card log-card">
         <div class="row"><span class="k">$ tail -f titan.log</span><span class="k" id="log-count">0</span></div>
-        <div id="desk-log"></div>
+        <div id="desk-log"><div class="log-empty k">Sem linhas no diário.</div></div>
       </section>
     </div>
   </div>`;
@@ -1499,7 +1496,13 @@ function patchDesk() {
   set("st-best", best == null ? "—" : deskMoney(best));
   set("st-grow", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}×` : "—");
   const toggle = $("auto-toggle");
-  if (toggle) toggle.textContent = `Operar ${auto.status}`;
+  if (toggle) {
+    toggle.textContent = `Operar ${auto.status}`;
+    toggle.classList.toggle("hidden", state.view !== "operar");
+  }
+  const sim = $("go-sim");
+  if (sim) sim.classList.toggle("hidden", state.view !== "simular");
+  paintWheelArc((auto.trades || []).map((trade) => trade.result).filter((result) => result === "WIN" || result === "LOSS").slice(0, 24));
   const last = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
   const prev = (state.m1 || []).filter((candle) => candle.close != null).slice(-2);
   const chg = last != null && prev.length > 1 && prev[0].close ? `${(((last - prev[0].close) / prev[0].close) * 100).toFixed(2)}%` : "—";
@@ -1510,22 +1513,30 @@ function patchDesk() {
     const found = ranked.find((item) => item.symbol === symbol);
     const node = $(`pnl-${code}`);
     if (!node) return;
-    if (!found || found.session_pnl == null) {
+    const dot = $(`asset-${code}`);
+    if (found?.pause?.paused) {
+      node.textContent = found.pause.label || "pausado";
+      node.setAttribute("fill", "#8a8a8a");
+      if (dot) dot.setAttribute("opacity", "0.35");
+    } else if (!found || found.session_pnl == null) {
       node.textContent = "—";
-      node.className = "k";
+      node.setAttribute("fill", "#8a8a8a");
+      if (dot) dot.setAttribute("opacity", "1");
     } else {
       node.textContent = deskMoney(found.session_pnl);
-      node.className = found.session_pnl >= 0 ? "k up" : "k down";
+      node.setAttribute("fill", found.session_pnl >= 0 ? "#00C27A" : "#E5484D");
+      if (dot) dot.setAttribute("opacity", "1");
     }
-    const dot = $(`asset-${code}`);
-    if (dot) dot.classList.toggle("asset-pulse", symbol === state.symbol);
+    if (dot) dot.classList.toggle("asset-pulse", symbol === state.symbol && !found?.pause?.paused);
   });
   const idx = WHEEL_ASSETS.findIndex(([symbol]) => symbol === state.symbol);
   const line = $("wheel-line");
   if (line && idx >= 0) {
     const a = -Math.PI / 2 + (idx / 10) * Math.PI * 2;
-    line.setAttribute("x2", (180 + Math.cos(a) * 132).toFixed(1));
-    line.setAttribute("y2", (180 + Math.sin(a) * 132).toFixed(1));
+    line.setAttribute("x1", String(WHEEL_C));
+    line.setAttribute("y1", String(WHEEL_C));
+    line.setAttribute("x2", (WHEEL_C + Math.cos(a) * 168).toFixed(1));
+    line.setAttribute("y2", (WHEEL_C + Math.sin(a) * 168).toFixed(1));
   }
   votes.forEach((item, i) => {
     const box = $(`agent-${i}`);
@@ -1544,13 +1555,47 @@ function patchDesk() {
       else if (item.result === "LOSS") { kind = "loss"; label = "LOSS"; }
       else if (item.direction === "COMPRA") { kind = "compra"; label = "COMPRA"; }
       else if (item.direction === "VENDA") { kind = "venda"; label = "VENDA"; }
-      else if (/bloqueado|quarentena|E<=0|cooldown|stop diário|limite/.test(reason)) { kind = "bloq"; label = "BLOQ"; }
+      else if (/^PAUSA:/.test(reason)) { kind = "bloq"; label = "PAUSA"; }
+      else if (/^RETORNO:/.test(reason)) { kind = "win"; label = "RETORNO"; }
+      else if (/bloqueado|quarentena|E<=0|stop diário|limite/.test(reason)) { kind = "bloq"; label = "BLOQ"; }
       const when = item.decided_at_ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(item.decided_at_ms)) : "—";
       const right = item.result === "WIN" || item.result === "LOSS" ? (item.result === "WIN" ? "win" : "loss") : (item.action === "ENTER" ? "stake" : "skip");
-      return `<div class="log-row ${index === 0 ? "on" : ""}"><span class="k">${when}</span><span class="badge-mini ${kind}">${label}</span><span><b>${item.symbol || "—"}</b><div class="k">${reason}</div></span><b class="${right === "win" ? "up" : right === "loss" ? "down" : "k"}">${right}</b></div>`;
-    }).join("") : "<p class='k'>Sem linhas no diário.</p>";
+      return `<div class="log-row ${index === 0 ? "on" : ""}" data-symbol="${item.symbol || ""}"><span class="k">${when}</span><span class="badge-mini ${kind}">${label}</span><span><b>${item.symbol || "—"}</b><div class="k">${reason}</div></span><b class="${right === "win" ? "up" : right === "loss" ? "down" : "k"}">${right}</b></div>`;
+    }).join("") : "<div class='log-empty k'>Sem linhas no diário.<br>Sinais recusados aparecem aqui.</div>";
     set("log-count", String(log.length));
   }
+}
+
+function paintWheelArc(results) {
+  const host = $("wheel-results");
+  if (!host) return;
+  if (!results.length) {
+    host.innerHTML = "";
+    return;
+  }
+  const c = WHEEL_C;
+  const r = 214;
+  const step = (Math.PI * 2) / results.length;
+  host.innerHTML = results.map((result, i) => {
+    const a0 = -Math.PI / 2 + i * step + 0.02;
+    const a1 = a0 + step - 0.04;
+    const x0 = c + Math.cos(a0) * r;
+    const y0 = c + Math.sin(a0) * r;
+    const x1 = c + Math.cos(a1) * r;
+    const y1 = c + Math.sin(a1) * r;
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    const color = result === "WIN" ? "#00C27A" : "#E5484D";
+    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" fill="none" stroke="${color}" stroke-width="16"/>`;
+  }).join("");
+}
+
+function openTrace(trace, title) {
+  if (!trace) return;
+  $("sheet-title").textContent = title || "Rastro";
+  const votes = (trace.votes || []).map((item) => `<div class="flag"><span>${item.name}<br><span class="k">${item.reason || ""}</span></span><b>${item.vote}</b></div>`).join("");
+  const stages = (trace.stages || []).map((item) => `<div class="flag"><span>${item.id}. ${item.name}</span><b>${item.pass ? "passa" : "veta"}</b></div><p class="k">${item.detail || ""}</p>`).join("");
+  $("sheet-body").innerHTML = `<p><b>${trace.final || "AGUARDAR"}</b> · ${trace.reason || "—"}</p><p class="k">rede p=${trace.nn_p == null ? "—" : Number(trace.nn_p).toFixed(2)} · consenso ${trace.consensus == null ? "—" : Number(trace.consensus).toFixed(2)}</p>${stages}${votes}`;
+  $("sheet").classList.remove("hidden");
 }
 
 function bindDesk() {
@@ -1562,6 +1607,18 @@ function bindDesk() {
   if (!root || root.dataset.bound) return;
   root.dataset.bound = "1";
   root.addEventListener("click", async (event) => {
+    if (event.target.closest("#st-pill")) {
+      const row = (state.payload?.scanner?.ranked || []).find((item) => item.symbol === state.symbol);
+      openTrace(row?.trace, state.symbol);
+      return;
+    }
+    const logRow = event.target.closest(".log-row");
+    if (logRow) {
+      const traces = state.payload?.traces || [];
+      const found = traces.find((item) => item.symbol === logRow.dataset.symbol);
+      openTrace(found?.trace, logRow.dataset.symbol);
+      return;
+    }
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
     if (symbol) { await chooseSymbol(symbol); return; }
     if (event.target.id === "auto-toggle") { await setAuto(!autoBook().enabled); return; }
@@ -1879,4 +1936,45 @@ setInterval(() => {
   if (state.view !== "operar") return;
   fetch("/api/heartbeat").catch(() => {});
 }, 20000);
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+const LOADED_VERSION = document.querySelector('meta[name="titan-version"]')?.content || "";
+function showUpdatedToast() {
+  if (sessionStorage.getItem("titan.updated") !== "1") return;
+  sessionStorage.removeItem("titan.updated");
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.textContent = "Atualizado";
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 2200);
+}
+function reloadForUpdate() {
+  if (sessionStorage.getItem("titan.reloading") === "1") return;
+  sessionStorage.setItem("titan.reloading", "1");
+  sessionStorage.setItem("titan.updated", "1");
+  location.reload();
+}
+async function checkAppVersion() {
+  if (!LOADED_VERSION) return;
+  try {
+    const response = await fetch("/api/version", { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.commit && data.commit !== LOADED_VERSION) reloadForUpdate();
+  } catch (err) { /* offline: fica na versão em cache */ }
+}
+const justReloaded = sessionStorage.getItem("titan.reloading") === "1";
+sessionStorage.removeItem("titan.reloading");
+showUpdatedToast();
+checkAppVersion();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkAppVersion();
+});
+setInterval(checkAppVersion, 60000);
+if ("serviceWorker" in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (refreshing || justReloaded) return;
+    refreshing = true;
+    reloadForUpdate();
+  });
+  navigator.serviceWorker.register("/sw.js?v=" + encodeURIComponent(LOADED_VERSION || "dev")).catch(() => {});
+}
