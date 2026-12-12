@@ -61,6 +61,32 @@ select, input {
   padding: 0 12px;
 }
 canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 16px; touch-action: none; }
+.chart-wrap {
+  position: relative;
+  height: min(70dvh, 680px);
+  min-height: 440px;
+  margin: 8px -14px 0;
+  width: calc(100% + 28px);
+  background: #000000;
+  border-radius: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+#live-chart { width: 100%; height: 100%; }
+.chart-hud { position: absolute; top: 8px; left: 8px; z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+.pill { border-radius: 999px; padding: 4px 8px; font-size: 12px; letter-spacing: 0.04em; background: rgba(0, 0, 0, 0.78); border: 1px solid #2a2a2a; }
+.pill.live { color: #00FF7F; border-color: #00FF7F; }
+.pill.late { color: #ff4d6a; border-color: #ff4d6a; }
+.pill.buy { color: #00FF7F; border-color: #00FF7F; }
+.pill.sell { color: #ff4d6a; border-color: #ff4d6a; }
+.pill.wait { color: #c9c9c9; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #8d8d8d; z-index: 2; pointer-events: none; }
+.assets { display: flex; gap: 6px; overflow-x: auto; margin-top: 8px; }
+.assets button { flex: 0 0 auto; min-height: 48px; padding: 0 12px; border-radius: 999px; background: #111111; border: 1px solid #2a2a2a; color: #c9c9c9; }
+.assets button.on { border-color: #00FF7F; color: #00FF7F; }
+.balances { text-align: right; }
+.balances b { display: block; }
+.path { width: 100%; height: 72px; background: #000000; border-radius: 12px; margin-top: 8px; }
 .tfs { display: flex; gap: 6px; margin-top: 8px; }
 .tfs button, .modes button { flex: 1; background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; }
 .tfs button.on, .modes button.on { border-color: var(--green); color: var(--green); }

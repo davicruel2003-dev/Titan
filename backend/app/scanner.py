@@ -1,0 +1,313 @@
+"""Varredura paper dos 10 ativos. Não altera o sinal público e não retreina nada."""
+
+from __future__ import annotations
+
+import time
+
+from .auto_paper import (
+    ASSUMED_PAYOUT_LABEL,
+    ASSUMED_PAYOUT_RATE,
+    FIXED_STAKE,
+    UNCERTIFIED_LABEL,
+)
+from .probability import expected_value
+from .safety import ASSETS, REAL_ORDERS
+
+PAUSE_LOSSES = 3
+PAUSE_MS = 15 * 60 * 1000
+STALE_MS = 5_000
+EXPIRIES = ("1m", "5m", "15m", "30m")
+FEED_REASON = "feed atrasado"
+PAUSE_REASON = "pausa após 3 perdas seguidas"
+TREND_REASON = "tendência indefinida"
+PROB_REASON = "probabilidade abaixo do limite"
+PRICE_REASON = "sem preço real"
+
+
+def _ema_last(values: list[float], length: int) -> float | None:
+    if len(values) < length:
+        return None
+    alpha = 2.0 / (length + 1.0)
+    acc = float(values[0])
+    for value in values[1:]:
+        acc = alpha * float(value) + (1.0 - alpha) * acc
+    return acc
+
+
+def trend_sign(closes: list[float]) -> int:
+    ema9 = _ema_last(closes, 9)
+    ema21 = _ema_last(closes, 21)
+    if ema9 is None or ema21 is None or not closes:
+        return 0
+    last = float(closes[-1])
+    if ema9 > ema21 and last > ema21:
+        return 1
+    if ema9 < ema21 and last < ema21:
+        return -1
+    return 0
+
+
+def trend_alignment(closes_by_interval: dict[str, list[float]]) -> str:
+    signs = []
+    for interval in ("1m", "5m", "15m"):
+        sign = trend_sign(closes_by_interval.get(interval) or [])
+        if sign:
+            signs.append(sign)
+    if len(signs) < 2:
+        return "FLAT"
+    if all(sign > 0 for sign in signs):
+        return "UP"
+    if all(sign < 0 for sign in signs):
+        return "DOWN"
+    return "FLAT"
+
+
+def pause_until(trades: list[dict], symbol: str, now_ms: int) -> int | None:
+    settled = [
+        trade for trade in trades
+        if trade.get("symbol") == symbol and trade.get("result") in ("WIN", "LOSS", "EMPATE") and trade.get("closed_at_ms")
+    ]
+    settled.sort(key=lambda trade: (int(trade["closed_at_ms"]), int(trade.get("id") or 0)))
+    streak = 0
+    latest_loss = None
+    for trade in reversed(settled):
+        if trade["result"] != "LOSS":
+            break
+        streak += 1
+        if latest_loss is None:
+            latest_loss = int(trade["closed_at_ms"])
+    if streak >= PAUSE_LOSSES and latest_loss is not None:
+        until = latest_loss + PAUSE_MS
+        if now_ms < until:
+            return until
+    return None
+
+
+def _best_expiry(probs: dict[str, float | None], side: str) -> tuple[str | None, float | None]:
+    best_interval = None
+    best_ev = None
+    for interval in EXPIRIES:
+        p_up = probs.get(interval)
+        if p_up is None:
+            continue
+        p_side = float(p_up) if side == "COMPRA" else 1.0 - float(p_up)
+        ev = expected_value(p_side, ASSUMED_PAYOUT_RATE)
+        if best_ev is None or ev > best_ev:
+            best_interval = interval
+            best_ev = ev
+    return best_interval, best_ev
+
+
+class Scanner:
+    def __init__(self) -> None:
+        self.last: dict | None = None
+        self._last_ms = 0
+        self._signature: dict[str, tuple] = {}
+        self._settled_logged: set[int] = set()
+
+    def view(self) -> dict:
+        if self.last is not None:
+            return self.last
+        return {
+            "global_state": "ESPERANDO",
+            "enabled": False,
+            "stake": FIXED_STAKE,
+            "pause_after_losses": PAUSE_LOSSES,
+            "pause_ms": PAUSE_MS,
+            "payout_label": ASSUMED_PAYOUT_LABEL,
+            "payout_autenticado": "NÃO AUTENTICADO",
+            "real_orders": REAL_ORDERS,
+            "paper_only": True,
+            "ranked": [],
+            "note": "Varredura paper. O sinal público não é forçado. EV do estudo no payout suposto de 80% não autentica lucro.",
+        }
+
+    def scan(self, hub, now_ms: int, force: bool = False) -> dict:
+        if not force and self._last_ms and 0 <= int(now_ms) - self._last_ms < 1000:
+            return self.view()
+        enabled = bool(hub.auto.store.auto_enabled())
+        trades = hub.auto.store.settled_auto_trades()
+        open_symbols = {trade["symbol"] for trade in hub.auto.store.open_auto_trades()}
+        self._log_new_settlements(hub, trades)
+        panels = {interval: hub.probability_panel(interval) for interval in EXPIRIES}
+        ranked = []
+        for symbol in ASSETS:
+            ranked.append(self._one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols))
+        ranked.sort(key=lambda row: (-(row["estimated_ev"] if row["estimated_ev"] is not None else -999), row["symbol"]))
+        for index, row in enumerate(ranked, start=1):
+            row["rank"] = index
+        opened = any(row["state"] == "OPERANDO" for row in ranked)
+        paused = ranked and all(row["state"] == "PAUSADO" for row in ranked)
+        if not enabled or not opened:
+            global_state = "PAUSADO" if paused else "ESPERANDO"
+        else:
+            global_state = "OPERANDO"
+        if enabled and not opened and not paused:
+            global_state = "ESPERANDO"
+        self.last = {
+            "global_state": global_state,
+            "enabled": enabled,
+            "stake": FIXED_STAKE,
+            "pause_after_losses": PAUSE_LOSSES,
+            "pause_ms": PAUSE_MS,
+            "payout_label": ASSUMED_PAYOUT_LABEL,
+            "payout_autenticado": "NÃO AUTENTICADO",
+            "real_orders": REAL_ORDERS,
+            "paper_only": True,
+            "ranked": ranked,
+            "note": "Paper de US$ 1. Sinal público permanece o da validação. Payout suposto de 80% não está autenticado.",
+            "scanned_at_ms": int(now_ms),
+        }
+        self._last_ms = int(now_ms)
+        return self.last
+
+    def _log_new_settlements(self, hub, trades: list[dict]) -> None:
+        known = {int(row["trade_id"]) for row in hub.auto.store.auto_decisions() if row.get("action") == "SETTLE" and row.get("trade_id")}
+        self._settled_logged.update(known)
+        for trade in trades:
+            trade_id = int(trade["id"])
+            if trade_id in self._settled_logged:
+                continue
+            self._settled_logged.add(trade_id)
+            hub.auto.store.add_auto_decision(
+                {
+                    "decided_at_ms": int(trade.get("closed_at_ms") or time.time() * 1000),
+                    "symbol": trade["symbol"],
+                    "chosen_expiry": trade.get("interval"),
+                    "action": "SETTLE",
+                    "direction": trade.get("direction"),
+                    "reason": trade.get("label") or UNCERTIFIED_LABEL,
+                    "entry_close": trade.get("entry_close"),
+                    "result": trade.get("result"),
+                    "trade_id": trade_id,
+                }
+            )
+
+    def _one(self, hub, symbol: str, now_ms: int, enabled: bool, panels: dict, trades: list[dict], has_open: bool) -> dict:
+        probs: dict[str, float | None] = {}
+        threshold = 0.55
+        for interval, panel in panels.items():
+            found = next((row for row in panel.get("rows") or [] if row.get("symbol") == symbol), {})
+            raw = found.get("p_up")
+            probs[interval] = None if raw is None else float(raw)
+            if interval == "1m" and found.get("threshold") is not None:
+                threshold = float(found["threshold"])
+        closes = {}
+        price = None
+        for interval in ("1m", "5m", "15m"):
+            frames = hub._frames(symbol, interval)
+            closes[interval] = [float(candle.close) for candle in frames]
+            if interval == "1m" and frames:
+                price = float(frames[-1].close)
+        forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
+        if forming and forming.get("close"):
+            price = float(forming["close"])
+        fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+        paused = pause_until(trades, symbol, int(now_ms))
+        direction, reason, expiry, ev = self._decide(probs, threshold, closes, price, fresh, paused, enabled)
+        state = "ESPERANDO"
+        if has_open:
+            state = "OPERANDO"
+            reason = reason or "paper de US$ 1 aberto"
+        elif paused is not None:
+            state = "PAUSADO"
+            reason = PAUSE_REASON
+            direction = None
+        action = "SKIP"
+        trade_id = None
+        if enabled and direction and state != "OPERANDO" and state != "PAUSADO" and price is not None and fresh:
+            opened = hub.auto._maybe_open(
+                symbol=symbol,
+                certified_signal="AGUARDAR",
+                certified=False,
+                suggestion=direction,
+                fresh=True,
+                source="LIVE_WS",
+                entry_close=price,
+                now_ms=int(now_ms),
+                interval=expiry or "1m",
+                horizon=1,
+                complete=True,
+                has_live_probability=True,
+            )
+            if opened.get("opened"):
+                state = "OPERANDO"
+                action = "ENTER"
+                trade_id = opened.get("trade_id")
+                reason = f"{UNCERTIFIED_LABEL} · {direction} · {expiry}"
+            else:
+                reason = opened.get("reason") or reason
+                direction = None if not opened.get("opened") else direction
+        self._remember(
+            hub,
+            symbol,
+            int(now_ms),
+            probs,
+            expiry if action == "ENTER" else None,
+            action,
+            direction if action == "ENTER" else None,
+            reason,
+            price if action == "ENTER" else None,
+            trade_id,
+        )
+        return {
+            "symbol": symbol,
+            "state": state,
+            "reason": reason,
+            "p_up": probs.get("1m"),
+            "p_up_by_expiry": probs,
+            "best_expiry": expiry,
+            "estimated_ev": ev,
+            "direction": direction if state == "OPERANDO" else None,
+            "threshold": threshold,
+            "stake": FIXED_STAKE,
+        }
+
+    def _decide(self, probs, threshold, closes, price, fresh, paused, enabled):
+        side_for_ev = "COMPRA" if (probs.get("1m") or 0) >= 0.5 else "VENDA"
+        expiry, ev = _best_expiry(probs, side_for_ev)
+        if not enabled:
+            return None, "Operar desligado", expiry, ev
+        if paused is not None:
+            return None, PAUSE_REASON, expiry, ev
+        if not fresh:
+            return None, FEED_REASON, expiry, ev
+        if price is None:
+            return None, PRICE_REASON, expiry, ev
+        alignment = trend_alignment(closes)
+        p_up = probs.get("1m")
+        if p_up is None:
+            return None, PROB_REASON, expiry, ev
+        p_down = 1.0 - float(p_up)
+        if alignment == "UP" and float(p_up) >= threshold:
+            expiry, ev = _best_expiry(probs, "COMPRA")
+            return "COMPRA", "", expiry, ev
+        if alignment == "DOWN" and p_down >= threshold:
+            expiry, ev = _best_expiry(probs, "VENDA")
+            return "VENDA", "", expiry, ev
+        if alignment == "FLAT":
+            return None, TREND_REASON, expiry, ev
+        return None, PROB_REASON, expiry, ev
+
+    def _remember(self, hub, symbol, now_ms, probs, expiry, action, direction, reason, entry, trade_id) -> None:
+        signature = (action, direction, reason, expiry)
+        if self._signature.get(symbol) == signature and action != "ENTER":
+            return
+        self._signature[symbol] = signature
+        hub.auto.store.add_auto_decision(
+            {
+                "decided_at_ms": now_ms,
+                "symbol": symbol,
+                "p_up_1m": probs.get("1m"),
+                "p_up_5m": probs.get("5m"),
+                "p_up_15m": probs.get("15m"),
+                "p_up_30m": probs.get("30m"),
+                "chosen_expiry": expiry,
+                "action": action,
+                "direction": direction,
+                "reason": reason,
+                "entry_close": entry,
+                "result": None,
+                "trade_id": trade_id,
+            }
+        )

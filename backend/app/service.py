@@ -17,6 +17,7 @@ from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
 from .probability import latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
+from .scanner import Scanner
 from .xglobal import XGlobalSocket, fetch_candles
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,18 +66,66 @@ class Hub:
         self.task = None
         self.gate = AdvisorGate()
         self.started_at_ms = None
+        self._tick_listeners = []
+        self.scanner = Scanner()
+        self._stop_scan = False
 
     def on_status(self, status: str) -> None:
         self.status = status
         self.store.audit("ws_status", {"status": status})
 
+    def add_tick_listener(self, fn) -> None:
+        self._tick_listeners.append(fn)
+
+    def remove_tick_listener(self, fn) -> None:
+        try:
+            self._tick_listeners.remove(fn)
+        except ValueError:
+            pass
+
+    def _emit_tick(self, micro: dict, received_at_ms: int) -> None:
+        symbol = micro["symbol"]
+        event = {
+            "type": "tick",
+            "symbol": symbol,
+            "time_ms": int(micro["time_ms"]),
+            "open": float(micro["open"]),
+            "high": float(micro["high"]),
+            "low": float(micro["low"]),
+            "close": float(micro["close"]),
+            "volume": float(micro.get("volume") or 0),
+            "received_at_ms": int(received_at_ms),
+            "forming": self.builders[symbol].snapshot_forming(),
+        }
+        for fn in list(self._tick_listeners):
+            try:
+                fn(event)
+            except Exception:
+                continue
+
+    def _run_closed(self, candles: list[Candle]) -> None:
+        for candle in candles:
+            self._on_closed_m1(candle)
+
+    async def _run_closed_later(self, candles: list[Candle]) -> None:
+        await asyncio.sleep(0)
+        self._run_closed(candles)
+
     def on_price(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
         self.last_rx[symbol] = received_at_ms
         closed = self.builders[symbol].update(micro, received_at_ms)
-        for candle in closed:
-            if self.store.insert_candle(candle):
-                self._on_closed_m1(candle)
+        self._emit_tick(micro, received_at_ms)
+        stored = [candle for candle in closed if self.store.insert_candle(candle)]
+        self._maybe_scan()
+        if not stored:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._run_closed(stored)
+            return
+        loop.create_task(self._run_closed_later(stored))
 
     def _frames(self, symbol: str, interval: str) -> list[Candle]:
         rows = self.store.candles(symbol, "1m")
@@ -282,6 +331,17 @@ class Hub:
                 for candle in candles:
                     self.store.insert_candle(candle)
 
+    def _maybe_scan(self) -> None:
+        try:
+            self.scanner.scan(self, int(time.time() * 1000))
+        except Exception:
+            return
+
+    async def scan_forever(self) -> None:
+        while not self._stop_scan:
+            self._maybe_scan()
+            await asyncio.sleep(1)
+
     async def start(self) -> None:
         self.started_at_ms = int(time.time() * 1000)
         await self.backfill()
@@ -290,6 +350,7 @@ class Hub:
         self.task = asyncio.create_task(self.socket.run())
 
     async def stop(self) -> None:
+        self._stop_scan = True
         if self.socket:
             self.socket.stop()
         if self.task:
@@ -346,6 +407,7 @@ class Hub:
             "probabilities": self.probability_panel(self.interval),
             "experimental": self.experimental.state(),
             "auto": self.auto.state(),
+            "scanner": self.scanner.view(),
             "interval": self.interval,
             "limit": None
             if self.limit is None

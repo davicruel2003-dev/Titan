@@ -168,7 +168,24 @@ class Store:
               horizon INTEGER NOT NULL,
               entry_close REAL NOT NULL,
               interval TEXT NOT NULL,
-              signal_source TEXT NOT NULL
+              signal_source TEXT NOT NULL,
+              exit_close REAL
+            );
+            CREATE TABLE IF NOT EXISTS auto_decisions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decided_at_ms INTEGER NOT NULL,
+              symbol TEXT NOT NULL,
+              p_up_1m REAL,
+              p_up_5m REAL,
+              p_up_15m REAL,
+              p_up_30m REAL,
+              chosen_expiry TEXT,
+              action TEXT NOT NULL,
+              direction TEXT,
+              reason TEXT NOT NULL,
+              entry_close REAL,
+              result TEXT,
+              trade_id INTEGER
             );
             """
         )
@@ -422,6 +439,9 @@ class Store:
                 self._conn.execute(
                     "INSERT INTO auto_account (id, balance, peak, stake, wins, losses, ties, status) VALUES (1, 20, 20, 1, 0, 0, 0, 'ATIVA')"
                 )
+            columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(auto_trades)")}
+            if "exit_close" not in columns:
+                self._conn.execute("ALTER TABLE auto_trades ADD COLUMN exit_close REAL")
             self._conn.commit()
 
     def auto_enabled(self) -> bool:
@@ -488,13 +508,62 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def settle_auto_trade(self, trade_id: int, result: str, pnl: float | None, balance_after: float, closed_at_ms: int) -> None:
+    def settle_auto_trade(
+        self,
+        trade_id: int,
+        result: str,
+        pnl: float | None,
+        balance_after: float,
+        closed_at_ms: int,
+        exit_close: float | None = None,
+    ) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE auto_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=? WHERE id=?",
-                (result, pnl, balance_after, closed_at_ms, trade_id),
+                "UPDATE auto_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=? WHERE id=?",
+                (result, pnl, balance_after, closed_at_ms, exit_close, trade_id),
             )
             self._conn.commit()
+
+    def add_auto_decision(self, row: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO auto_decisions (
+                    decided_at_ms, symbol, p_up_1m, p_up_5m, p_up_15m, p_up_30m,
+                    chosen_expiry, action, direction, reason, entry_close, result, trade_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    int(row["decided_at_ms"]),
+                    row["symbol"],
+                    row.get("p_up_1m"),
+                    row.get("p_up_5m"),
+                    row.get("p_up_15m"),
+                    row.get("p_up_30m"),
+                    row.get("chosen_expiry"),
+                    row["action"],
+                    row.get("direction"),
+                    row.get("reason") or "",
+                    row.get("entry_close"),
+                    row.get("result"),
+                    row.get("trade_id"),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def auto_decisions(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM auto_decisions ORDER BY id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def settled_auto_trades(self) -> list[dict]:
+        self.ensure_auto()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM auto_trades WHERE result IS NOT NULL ORDER BY closed_at_ms, id"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def audit(self, kind: str, payload: dict) -> None:
         with self._lock:

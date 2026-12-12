@@ -17,7 +17,7 @@ FIXED_STAKE = 1.0
 START_BALANCE = 20.0
 GOAL_120 = 120.0
 ASSUMED_PAYOUT_RATE = 0.80
-ASSUMED_PAYOUT_LABEL = "PAYOUT SUPOSITO 80% — NÃO AUTENTICADO"
+ASSUMED_PAYOUT_LABEL = "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO"
 UNCERTIFIED_LABEL = "TESTE — NÃO CERTIFICADO"
 CERTIFIED_LABEL = "SINAL CERTIFICADO"
 DIRECTIONAL = frozenset({"COMPRA", "VENDA"})
@@ -176,7 +176,7 @@ class AutoPaper:
                 "stake": FIXED_STAKE,
                 "label": label,
                 "certified": is_certified,
-                "payout_source": "SUPOSITO_NAO_AUTENTICADO",
+                "payout_source": "SUPOSTO_NAO_AUTENTICADO",
                 "payout_rate": ASSUMED_PAYOUT_RATE,
                 "payout_label": ASSUMED_PAYOUT_LABEL,
                 "opened_at_ms": now_ms,
@@ -256,7 +256,7 @@ class AutoPaper:
         elif account["status"] == "PAUSA_CAPITAL" and float(account["balance"]) + 1e-9 >= FIXED_STAKE:
             account["status"] = "ATIVA"
         self.store.save_auto_account(account)
-        self.store.settle_auto_trade(int(trade["id"]), result, pnl, float(account["balance"]), now_ms)
+        self.store.settle_auto_trade(int(trade["id"]), result, pnl, float(account["balance"]), now_ms, float(exit_close))
         self.store.audit(
             "auto_settle",
             {

@@ -11,7 +11,20 @@ const state = {
   candles: [],
   ranking: null,
   radar: [],
+  m1: [],
+  m1Loaded: false,
+  forming: null,
+  refreshGen: 0,
+  streamUp: false,
+  lastTickAt: {},
+  relayMs: null,
+  seriesStamp: "",
+  chartFitted: false,
 };
+const BANCA_KEY = "titan.banca.xglobal";
+const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000 };
+let liveChart = null;
+let liveSeries = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -136,6 +149,261 @@ function drawChart(canvas) {
   ctx.fillText(last.toFixed(last < 10 ? 4 : 2), width - 72, y(last) + 4);
 }
 
+function bancaNumber() {
+  const raw = localStorage.getItem(BANCA_KEY);
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function bancaText() {
+  const n = bancaNumber();
+  return n == null ? "—" : money(n);
+}
+
+function shortAsset(symbol) {
+  return symbol.replace(".OTC", "").replace("USDT", "");
+}
+
+function axisTime(openMs) {
+  const parts = {};
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Sao_Paulo",
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(new Date(openMs)).forEach((part) => { parts[part.type] = part.value; });
+  const asUTC = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
+  return Math.floor(asUTC / 1000);
+}
+
+function tfSize() {
+  return CHART_TF[state.interval] || 60000;
+}
+
+function dedupedM1() {
+  const map = new Map();
+  (state.m1 || []).forEach((candle) => map.set(candle.open_time_ms, candle));
+  if (state.forming && state.forming.symbol === state.symbol) map.set(state.forming.open_time_ms, state.forming);
+  return [...map.values()].sort((a, b) => a.open_time_ms - b.open_time_ms);
+}
+
+function displayBars() {
+  const size = tfSize();
+  const all = dedupedM1();
+  if (!all.length) return [];
+  const current = Math.floor(all[all.length - 1].open_time_ms / size) * size;
+  const groups = new Map();
+  all.forEach((candle) => {
+    const bucket = Math.floor(candle.open_time_ms / size) * size;
+    if (!groups.has(bucket)) groups.set(bucket, []);
+    groups.get(bucket).push(candle);
+  });
+  const need = size / 60000;
+  const out = [];
+  [...groups.keys()].sort((a, b) => a - b).forEach((bucket) => {
+    const parts = groups.get(bucket).slice().sort((a, b) => a.open_time_ms - b.open_time_ms);
+    const uniq = [];
+    const seen = new Set();
+    parts.forEach((candle) => {
+      if (seen.has(candle.open_time_ms)) uniq[uniq.length - 1] = candle;
+      else { seen.add(candle.open_time_ms); uniq.push(candle); }
+    });
+    let complete = uniq.length === need;
+    if (complete) {
+      for (let i = 0; i < need; i += 1) if (!seen.has(bucket + i * 60000)) complete = false;
+    }
+    if (bucket !== current && !complete) return;
+    out.push({
+      open_time_ms: bucket,
+      open: uniq[0].open,
+      high: Math.max(...uniq.map((candle) => candle.high)),
+      low: Math.min(...uniq.map((candle) => candle.low)),
+      close: uniq[uniq.length - 1].close,
+    });
+  });
+  return out;
+}
+
+function seriesPoints(bars) {
+  return bars.map((candle) => ({
+    time: axisTime(candle.open_time_ms),
+    open: candle.open,
+    high: candle.high,
+    low: candle.low,
+    close: candle.close,
+  }));
+}
+
+function priceFormat(price) {
+  const abs = Math.abs(Number(price) || 0);
+  let precision = 2;
+  if (abs > 0 && abs < 2) precision = 5;
+  else if (abs < 20) precision = 4;
+  else if (abs < 200) precision = 3;
+  return { type: "price", precision, minMove: 10 ** -precision };
+}
+
+function syncMarkers() {
+  if (!liveSeries) return;
+  const size = tfSize();
+  const auto = state.payload?.auto || {};
+  const trades = [].concat(auto.open_trades || [], auto.trades || []).filter((trade) => trade.symbol === state.symbol && trade.opened_at_ms);
+  const byTime = new Map();
+  trades.forEach((trade) => {
+    const openMs = Math.floor(trade.opened_at_ms / size) * size;
+    const time = axisTime(openMs);
+    const buy = trade.direction === "COMPRA";
+    if (!byTime.has(time)) {
+      byTime.set(time, {
+        time,
+        position: buy ? "belowBar" : "aboveBar",
+        color: buy ? "#00FF7F" : "#ff4d6a",
+        shape: buy ? "arrowUp" : "arrowDown",
+        text: `PAPER ${trade.direction}`,
+      });
+    }
+  });
+  liveSeries.setMarkers([...byTime.values()].sort((a, b) => a.time - b.time));
+}
+
+function syncLiveSeries(fit) {
+  if (!liveSeries) return;
+  const bars = displayBars();
+  state.candles = bars;
+  const last = (state.m1 || [])[(state.m1 || []).length - 1];
+  const stamp = [state.symbol, state.interval, (state.m1 || []).length, last ? last.open_time_ms : 0].join("|");
+  const points = seriesPoints(bars);
+  if (stamp !== state.seriesStamp) {
+    state.seriesStamp = stamp;
+    if (points.length) liveSeries.applyOptions({ priceFormat: priceFormat(points[points.length - 1].close) });
+    liveSeries.setData(points);
+    if (fit || !state.chartFitted) {
+      liveChart.timeScale().fitContent();
+      liveChart.timeScale().scrollToRealTime();
+      state.chartFitted = true;
+    }
+  } else if (points.length) {
+    try { liveSeries.update(points[points.length - 1]); } catch (err) { state.seriesStamp = ""; }
+  }
+  syncMarkers();
+  const empty = $("chart-empty");
+  if (empty) empty.classList.toggle("hidden", points.length > 0);
+}
+
+function mountLiveChart() {
+  const container = $("live-chart");
+  if (!container || !window.LightweightCharts) {
+    if (container) container.textContent = "Gráfico indisponível neste aparelho.";
+    return;
+  }
+  try {
+  liveChart = window.LightweightCharts.createChart(container, {
+    autoSize: true,
+    layout: { background: { type: "solid", color: "#000000" }, textColor: "#c9c9c9" },
+    grid: { vertLines: { color: "#1a1a1a" }, horzLines: { color: "#1a1a1a" } },
+    rightPriceScale: { borderColor: "#2a2a2a" },
+    timeScale: { borderColor: "#2a2a2a", timeVisible: true, secondsVisible: false, rightOffset: 1, shiftVisibleRangeOnNewBar: true, barSpacing: 8, minBarSpacing: 3 },
+    crosshair: { mode: window.LightweightCharts.CrosshairMode.Normal },
+    handleScroll: true,
+    handleScale: true,
+  });
+  liveSeries = liveChart.addCandlestickSeries({
+    upColor: "#00FF7F",
+    downColor: "#ff4d6a",
+    borderUpColor: "#00FF7F",
+    borderDownColor: "#ff4d6a",
+    wickUpColor: "#00FF7F",
+    wickDownColor: "#ff4d6a",
+    priceLineVisible: true,
+    priceLineColor: "#00FF7F",
+    priceLineStyle: 2,
+    priceLineWidth: 1,
+    lastValueVisible: true,
+  });
+  syncLiveSeries(true);
+  } catch (err) {
+    container.textContent = "Gráfico indisponível neste aparelho.";
+  }
+}
+
+function upsertM1(candle) {
+  const rows = state.m1 || [];
+  const idx = rows.findIndex((item) => item.open_time_ms === candle.open_time_ms);
+  if (idx >= 0) rows[idx] = candle;
+  else rows.push(candle);
+  rows.sort((a, b) => a.open_time_ms - b.open_time_ms);
+  state.m1 = rows;
+}
+
+function onTick(msg) {
+  if (!msg || msg.type !== "tick" || !msg.symbol) return;
+  state.lastTickAt[msg.symbol] = Date.now();
+  if (Number.isFinite(msg.received_at_ms)) {
+    const relay = Date.now() - msg.received_at_ms;
+    if (relay >= 0 && relay < 5000) state.relayMs = relay;
+  }
+  if (msg.symbol !== state.symbol || !msg.forming || !msg.forming.open_time_ms) {
+    paintLiveBadge();
+    return;
+  }
+  const forming = {
+    symbol: msg.symbol,
+    open_time_ms: msg.forming.open_time_ms,
+    open: Number(msg.forming.open),
+    high: Number(msg.forming.high),
+    low: Number(msg.forming.low),
+    close: Number(msg.forming.close),
+  };
+  const prev = state.forming;
+  if (prev && prev.symbol === msg.symbol && forming.open_time_ms > prev.open_time_ms) {
+    upsertM1(prev);
+    state.seriesStamp = "";
+  }
+  state.forming = forming;
+  if (liveSeries && state.view === "operar") {
+    const bars = displayBars();
+    const last = bars[bars.length - 1];
+    if (last) {
+      try {
+        liveSeries.update({ time: axisTime(last.open_time_ms), open: last.open, high: last.high, low: last.low, close: last.close });
+        if (liveChart.timeScale().scrollToRealTime) liveChart.timeScale().scrollToRealTime();
+      } catch (err) {
+        state.seriesStamp = "";
+        syncLiveSeries(false);
+      }
+    }
+    const empty = $("chart-empty");
+    if (empty) empty.classList.add("hidden");
+  }
+  paintLiveBadge();
+}
+
+function paintLiveBadge() {
+  const node = $("chart-live");
+  if (!node) return;
+  const at = state.lastTickAt[state.symbol];
+  const price = state.forming && state.forming.symbol === state.symbol ? ` · ${state.forming.close}` : "";
+  if (!at) {
+    node.textContent = `ATRASADO · sem tick${price}`;
+    node.className = "pill late";
+    return;
+  }
+  const age = Date.now() - at;
+  const label = age < 1000 ? `${(age / 1000).toFixed(1)}s` : `${Math.round(age / 1000)}s`;
+  if (age > 5000) {
+    node.textContent = `ATRASADO · ${label}${price}`;
+    node.className = "pill late";
+  } else {
+    node.textContent = `AO VIVO · ${label}${price}`;
+    node.className = "pill live";
+  }
+}
+
 function weekBars(trades) {
   const days = [];
   for (let i = 6; i >= 0; i--) {
@@ -170,7 +438,7 @@ function autoBook() {
     stake: 1,
     goal_120: 120,
     goal_1000_locked: true,
-    assumed_payout_label: "PAYOUT SUPOSITO 80% — NÃO AUTENTICADO",
+    assumed_payout_label: "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
     payout_autenticado: "NÃO AUTENTICADO",
   };
 }
@@ -195,12 +463,6 @@ function renderInicio() {
   const goal = 120;
   const progress = Math.max(0, Math.min(1, (Number(paper.balance) - 20) / (goal - 20)));
   const dash = 251.3;
-  const rows = state.payload?.probabilities?.rows || [];
-  const sample = rows.find((row) => row.symbol === "BTCUSDT.OTC") || rows[0] || {};
-  const band = sample.band || {};
-  const wilson = band.wilson95 || [];
-  const rate = band.freq_up;
-  const bars = weekBars(state.payload?.experimental?.trades);
   $("view-inicio").innerHTML = `
     <div class="brand"><span class="mark">T</span> TITAN VISION AI</div>
     <section class="card">
@@ -210,23 +472,13 @@ function renderInicio() {
           <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#1a1a1a" stroke-width="14" stroke-linecap="round"/>
           <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#00ff7f" stroke-width="14" stroke-linecap="round" stroke-dasharray="${(progress * dash).toFixed(1)} ${dash}"/>
         </svg>
-        <div class="arc-label"><span class="muted">Saldo paper</span><strong>${money(paper.balance)}</strong><span class="muted">rumo a ${money(goal)}</span></div>
+        <div class="arc-label"><span class="muted">Saldo paper</span><strong>${money(paper.balance)}</strong><span class="muted">Banca XGlobal ${bancaText()} · informado manualmente</span></div>
       </div>
       <p class="muted">Operar automático ${auto.status} · saldo paper automático ${money(auto.account.balance)} · meta US$ 120 · US$ 1.000 bloqueada</p>
       <div class="split">
         <button type="button" class="btn ghost" id="go-reset">Resetar paper</button>
         <button type="button" class="btn solid" id="go-sim">Simular</button>
       </div>
-    </section>
-    <section class="card">
-      <div class="row"><h2>Inteligência da IA</h2><span class="muted">estudo</span></div>
-      <p class="signal-word wait">${rate == null ? "—" : (rate * 100).toFixed(1) + "%"}</p>
-      <p class="muted">Acerto fora da amostra na faixa da probabilidade. IC 95% ${wilson.length ? (wilson[0] * 100).toFixed(1) + "–" + (wilson[1] * 100).toFixed(1) + "%" : "—"} · n=${band.n || 0}</p>
-      <p class="muted">Brier ${sample.brier_oos == null ? "—" : Number(sample.brier_oos).toFixed(3)} · uma moeda fica em 0,250</p>
-      <p><b>LIMITE DE ACERTIVIDADE COMPLETO</b></p>
-      <p class="seal">NOT_CERTIFIED — EVIDÊNCIA INSUFICIENTE</p>
-      <div class="bars">${bars.map((day) => `<div><i class="${day.n ? "on" : ""}" style="height:${day.n ? Math.max(18, (day.wins / day.n) * 72) : 18}px"></i><span>${day.letter}</span></div>`).join("")}</div>
-      <p class="muted">${bars.some((day) => day.n) ? "Acerto do paper experimental por dia." : "Sem operações experimentais fechadas nestes 7 dias."}</p>
     </section>
     <h3 class="muted">Ferramentas</h3>
     ${[
@@ -248,50 +500,64 @@ function renderInicio() {
   });
 }
 
-function renderOperar() {
-  const row = rowFor(state.symbol);
-  const guess = localSuggestion(row);
-  const paper = state.payload?.paper?.account || { balance: 20 };
+function operarTemplate() {
   const auto = autoBook();
-  const disabled = guess.suggestion === "AGUARDAR";
-  const open = state.configOpen ? "open" : "";
-  const opened = auto.open_trades || [];
-  const recent = (auto.trades || []).slice(0, 8);
-  $("view-operar").innerHTML = `
-    <div class="topbar"><div class="brand"><span class="mark">T</span> TITAN</div><b>${money(auto.account.balance)}</b></div>
+  const saved = bancaNumber();
+  return `
+    <div class="topbar">
+      <div class="brand"><span class="mark">T</span> TITAN</div>
+      <div class="balances">
+        <b id="paper-read">${money(auto.account.balance)}</b>
+        <span class="muted">paper · Banca XGlobal <b id="banca-read">${bancaText()}</b> informado manualmente</span>
+      </div>
+    </div>
     <button type="button" class="btn ${auto.enabled ? "auto-on" : "auto-off"}" id="auto-toggle">Operar ${auto.status}</button>
+    <div class="assets" id="assets">${ASSETS.map((symbol) => `<button type="button" data-symbol="${symbol}" class="${symbol === state.symbol ? "on" : ""}">${shortAsset(symbol)}</button>`).join("")}</div>
+    <div class="chart-wrap" id="chart-wrap">
+      <div id="live-chart"></div>
+      <div class="chart-hud">
+        <span class="pill late" id="chart-live">ATRASADO · sem tick</span>
+        <span class="pill wait" id="chart-signal">AGUARDAR</span>
+      </div>
+      <div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div>
+    </div>
+    <div class="tfs" id="tfs">${["1m", "5m", "15m"].map((tf) => `<button type="button" data-tf="${tf}" class="${tf === state.interval ? "on" : ""}">${tf.toUpperCase()}</button>`).join("")}</div>
+    <section class="card" id="signal-card">
+      <div class="muted">SINAL · <b id="signal-symbol">${state.symbol}</b></div>
+      <div class="signal-word wait" id="signal-word">AGUARDAR</div>
+      <p id="signal-probs"></p>
+      <p class="seal" id="signal-seal"></p>
+      <p class="muted" id="signal-ev"></p>
+      <p class="muted" id="signal-reason"></p>
+    </section>
+    <section class="card" id="scanner-card">
+      <h3>Scanner</h3>
+      <div id="scanner-body"></div>
+    </section>
     <section class="card">
-      <div class="row"><span class="badge">PAPER</span><b>${auto.status}</b></div>
-      <p><span class="muted">Saldo paper</span> <strong>${money(auto.account.balance)}</strong></p>
+      <label class="field">Banca XGlobal
+        <span class="muted">informado manualmente, só neste aparelho</span>
+        <input id="banca" inputmode="decimal" placeholder="saldo na XGlobal" value="${saved == null ? "" : saved}" />
+      </label>
+    </section>
+    <section class="card">
+      <div class="row"><span class="badge">PAPER</span><b id="auto-status">${auto.status}</b></div>
+      <p><span class="muted">Saldo paper</span> <strong id="paper-read-2">${money(auto.account.balance)}</strong></p>
       <p class="muted">Começa em US$ 20. Meta US$ 120. Meta de US$ 1.000 bloqueada.</p>
-      <p class="muted">Stake fixa ${money(auto.stake || 1)}. ${auto.assumed_payout_label}. Payout autenticado: ${auto.payout_autenticado}.</p>
+      <p class="muted" id="auto-payout">Stake fixa ${money(auto.stake || 1)}. ${auto.assumed_payout_label}. Payout autenticado: ${auto.payout_autenticado}.</p>
       <p class="muted">Sugestão sem certificado entra como TESTE — NÃO CERTIFICADO. AGUARDAR não opera.</p>
       <h3>Abertas</h3>
-      ${opened.length ? opened.map(tradeLine).join("") : "<p class='muted'>Nenhuma operação paper aberta.</p>"}
+      <div id="open-list"></div>
       <h3>Histórico</h3>
-      ${recent.length ? recent.map(tradeLine).join("") : "<p class='muted'>Sem histórico do paper automático.</p>"}
+      <div id="hist-list"></div>
     </section>
-    <div class="row" style="margin-top:8px">
-      <div><b>${state.symbol}</b><div class="muted">ativo autorizado</div></div>
-      <button type="button" class="btn ghost" id="swap" style="width:auto">Trocar ativo</button>
-    </div>
-    <canvas class="chart" id="chart"></canvas>
-    <div class="tfs" id="tfs"></div>
-    <section class="card">
-      <div class="muted">SINAL</div>
-      <div class="signal-word ${guess.suggestion === "COMPRA" ? "buy" : guess.suggestion === "VENDA" ? "sell" : "wait"}">${guess.suggestion}</div>
-      <p>P(alta) ${row.p_up == null ? "—" : (row.p_up * 100).toFixed(1) + "%"} · P(baixa) ${row.p_down == null ? "—" : (row.p_down * 100).toFixed(1) + "%"}</p>
-      <p class="seal">${row.seal || "NÃO CERTIFICADO — probabilidade estimada"}</p>
-      <p class="muted">${evText(row)}</p>
-      <p class="muted">${guess.reason || ""}</p>
-    </section>
-    <section class="acc ${open}" id="config">
+    <section class="acc ${state.configOpen ? "open" : ""}" id="config">
       <button type="button" id="config-toggle">Configurações <span class="muted">entrada ${money(0.4)} · meta 120 · expira ${state.horizon}</span></button>
       <div class="body">
         <div class="field"><span>ENTRADA</span><b>US$ 0,40 fixos</b><div class="muted">Stake do paper experimental. Não muda com o modo.</div></div>
         <div class="field"><span>META</span><b>US$ 120</b><div class="muted">US$ 1.000 bloqueada.</div></div>
         <div class="field"><span>STOP LOSS (paper)</span><b>pausa por drawdown e perda diária</b><div class="muted">Limites do simulador. Não aumenta a mão.</div></div>
-        <div class="field"><span>EXPIRAÇÃO</span><select id="horizon">${[1,2,3,4,5].map((n) => `<option ${n === state.horizon ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+        <div class="field"><span>EXPIRAÇÃO</span><select id="horizon">${[1, 2, 3, 4, 5].map((n) => `<option ${n === state.horizon ? "selected" : ""}>${n}</option>`).join("")}</select></div>
         <div class="field"><span>PAYOUT HIPOTÉTICO</span><input id="payout" inputmode="decimal" placeholder="lucro % ex. 80" /></div>
         <button type="button" class="btn ghost" id="save-payout">Guardar payout hipotético</button>
         <div class="field"><span>MODO</span><div class="modes" id="modes">${Object.keys(MODES).map((name) => `<button type="button" data-mode="${name}" class="${name === state.mode ? "on" : ""}">${name}</button>`).join("")}</div><div class="muted">Só muda o limiar da probabilidade.</div></div>
@@ -300,39 +566,140 @@ function renderOperar() {
     <section class="card">
       <div class="row"><b>Operações</b><button type="button" class="btn ghost" id="see-history" style="width:auto">Ver histórico completo</button></div>
     </section>
-    <button type="button" class="btn solid fab" id="do-trade" ${disabled ? "disabled" : ""}>Operar (paper)</button>
-    <p class="muted" id="trade-reason">${disabled ? guess.reason : ""}</p>
+    <button type="button" class="btn solid fab" id="do-trade">Operar (paper)</button>
+    <p class="muted" id="trade-reason"></p>
     <p class="foot">Simulação em PAPER. Nenhuma ordem real. Não é recomendação de investimento.</p>
   `;
-  drawChart($("chart"));
-  $("tfs").innerHTML = ["1m","5m","15m","30m","1h"].map((tf) => `<button type="button" data-tf="${tf}" class="${tf === state.interval ? "on" : ""}">${tf.toUpperCase()}</button>`).join("");
-  $("tfs").onclick = async (event) => {
-    if (!event.target.dataset.tf) return;
-    state.interval = event.target.dataset.tf;
-    await loadCandles();
-    render();
-  };
-  $("swap").onclick = () => openAssets();
-  $("config-toggle").onclick = () => { state.configOpen = !state.configOpen; render(); };
-  $("horizon").onchange = (event) => { state.horizon = Number(event.target.value); render(); };
-  $("modes").onclick = (event) => {
-    if (!event.target.dataset.mode) return;
-    state.mode = event.target.dataset.mode;
-    render();
-  };
-  $("save-payout").onclick = async () => {
-    const raw = $("payout").value.trim();
-    if (!raw) return;
-    await api("/api/paper/hypothetical-payout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ percent: Number(raw) }) });
-    await refresh();
-  };
-  $("see-history").onclick = () => go("historico");
-  $("auto-toggle").onclick = () => setAuto(!auto.enabled);
-  $("do-trade").onclick = () => place(guess.suggestion, false);
-  if (state.configOpen && !state.configScrolled) {
-    state.configScrolled = true;
-    window.scrollTo(0, 150);
+}
+
+function patchOperar() {
+  const row = rowFor(state.symbol);
+  const guess = localSuggestion(row);
+  const auto = autoBook();
+  const word = guess.suggestion === "COMPRA" ? "buy" : guess.suggestion === "VENDA" ? "sell" : "wait";
+  const set = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+  set("paper-read", money(auto.account.balance));
+  set("paper-read-2", money(auto.account.balance));
+  set("banca-read", bancaText());
+  set("auto-status", auto.status);
+  set("signal-symbol", state.symbol);
+  set("signal-word", guess.suggestion);
+  set("signal-probs", `P(alta) ${row.p_up == null ? "—" : (row.p_up * 100).toFixed(1) + "%"} · P(baixa) ${row.p_down == null ? "—" : (row.p_down * 100).toFixed(1) + "%"}`);
+  set("signal-seal", row.seal || "NÃO CERTIFICADO — probabilidade estimada");
+  set("signal-ev", evText(row));
+  set("signal-reason", guess.reason || "");
+  set("chart-signal", guess.suggestion);
+  set("auto-payout", `Stake fixa ${money(auto.stake || 1)}. ${auto.assumed_payout_label}. Payout autenticado: ${auto.payout_autenticado}.`);
+  const signal = $("signal-word");
+  if (signal) signal.className = `signal-word ${word}`;
+  const badge = $("chart-signal");
+  if (badge) badge.className = `pill ${word}`;
+  const toggle = $("auto-toggle");
+  if (toggle) {
+    toggle.textContent = `Operar ${auto.status}`;
+    toggle.className = `btn ${auto.enabled ? "auto-on" : "auto-off"}`;
   }
+  const opened = auto.open_trades || [];
+  const recent = (auto.trades || []).slice(0, 8);
+  const openList = $("open-list");
+  if (openList) openList.innerHTML = opened.length ? opened.map(tradeLine).join("") : "<p class='muted'>Nenhuma operação paper aberta.</p>";
+  const histList = $("hist-list");
+  if (histList) histList.innerHTML = recent.length ? recent.map(tradeLine).join("") : "<p class='muted'>Sem histórico do paper automático.</p>";
+  document.querySelectorAll("#assets button").forEach((button) => button.classList.toggle("on", button.dataset.symbol === state.symbol));
+  document.querySelectorAll("#tfs button").forEach((button) => button.classList.toggle("on", button.dataset.tf === state.interval));
+  document.querySelectorAll("#modes button").forEach((button) => button.classList.toggle("on", button.dataset.mode === state.mode));
+  const trade = $("do-trade");
+  if (trade) trade.disabled = guess.suggestion === "AGUARDAR";
+  set("trade-reason", guess.suggestion === "AGUARDAR" ? (guess.reason || "") : "");
+  paintScanner();
+  paintLiveBadge();
+}
+
+function paintScanner() {
+  const node = $("scanner-body");
+  if (!node) return;
+  const book = state.payload?.scanner;
+  if (!book || !(book.ranked || []).length) {
+    node.innerHTML = "<p>ESPERANDO</p><p class='muted'>A varredura paper ainda não tem uma leitura. O sinal público não muda por causa dela.</p>";
+    return;
+  }
+  const rows = book.ranked.map((row) => {
+    const chance = row.p_up == null ? "—" : `${(row.p_up * 100).toFixed(1)}%`;
+    const ev = row.estimated_ev == null ? "—" : Number(row.estimated_ev).toFixed(3);
+    return `<div class="flag"><span>${row.rank}. ${row.symbol}<br><span class="muted">${row.reason || "—"} · expiração ${row.best_expiry || "—"} · EV ${ev}</span></span><b>${row.state}<br>${chance}</b></div>`;
+  }).join("");
+  node.innerHTML = `<p><b>${book.global_state}</b> · stake ${money(book.stake || 1)}</p><p class="muted">${book.payout_label || ""} ${book.note || ""}</p>${rows}`;
+}
+
+function bindOperar() {
+  const host = $("view-operar");
+  host.addEventListener("click", async (event) => {
+    const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
+    if (symbol) { await chooseSymbol(symbol); return; }
+    const tf = event.target.closest("[data-tf]")?.dataset.tf;
+    if (tf) {
+      state.interval = tf;
+      state.chartFitted = false;
+      state.seriesStamp = "";
+      await loadCandles();
+      syncLiveSeries(true);
+      await refresh();
+      return;
+    }
+    const mode = event.target.closest("[data-mode]")?.dataset.mode;
+    if (mode) { state.mode = mode; patchOperar(); return; }
+    if (event.target.id === "auto-toggle") { await setAuto(!autoBook().enabled); return; }
+    if (event.target.id === "do-trade") {
+      const guess = localSuggestion(rowFor(state.symbol));
+      if (guess.suggestion !== "AGUARDAR") await place(guess.suggestion, false);
+      return;
+    }
+    if (event.target.id === "config-toggle") {
+      state.configOpen = !state.configOpen;
+      $("config").classList.toggle("open", state.configOpen);
+      return;
+    }
+    if (event.target.id === "save-payout") {
+      const raw = $("payout").value.trim();
+      if (!raw) return;
+      await api("/api/paper/hypothetical-payout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ percent: Number(raw) }) });
+      await refresh();
+      return;
+    }
+    if (event.target.id === "see-history") go("historico");
+  });
+  $("horizon").onchange = (event) => { state.horizon = Number(event.target.value); };
+  $("banca").addEventListener("input", () => {
+    const raw = $("banca").value.trim().replace(",", ".");
+    if (!raw) localStorage.removeItem(BANCA_KEY);
+    else if (Number.isFinite(Number(raw))) localStorage.setItem(BANCA_KEY, String(Number(raw)));
+    const node = $("banca-read");
+    if (node) node.textContent = bancaText();
+  });
+}
+
+async function chooseSymbol(symbol) {
+  if (!symbol || symbol === state.symbol) return;
+  const result = await api("/api/select", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol }) });
+  if (!result.ok) return;
+  state.symbol = result.selected;
+  state.forming = null;
+  state.chartFitted = false;
+  state.seriesStamp = "";
+  await loadCandles();
+  syncLiveSeries(true);
+  await refresh();
+}
+
+function renderOperar() {
+  const host = $("view-operar");
+  if (!host.querySelector("#live-chart")) {
+    host.innerHTML = operarTemplate();
+    bindOperar();
+    mountLiveChart();
+  }
+  patchOperar();
+  syncLiveSeries(false);
 }
 
 function renderHistorico() {
@@ -470,9 +837,13 @@ function go(name) {
 }
 
 async function refresh() {
+  const gen = ++state.refreshGen;
+  const prev = state.symbol;
   state.payload = await api("/api/state");
+  if (gen !== state.refreshGen) return;
   if (state.payload.selected) state.symbol = state.payload.selected;
-  await loadCandles();
+  if (!state.m1Loaded || state.symbol !== prev) await loadCandles();
+  if (gen !== state.refreshGen) return;
   render();
   if (state.view === "radar" && !state.scanned) {
     state.scanned = true;
@@ -481,9 +852,32 @@ async function refresh() {
 }
 
 async function loadCandles() {
-  const data = await api(`/api/candles?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}`);
-  state.candles = data.candles || [];
-  if (state.view === "operar" || state.view === "avancado") drawChart($("chart") || $("chart2"));
+  const data = await api(`/api/candles?symbol=${encodeURIComponent(state.symbol)}&interval=1m`);
+  state.m1 = (data.candles || []).map((candle) => ({
+    open_time_ms: candle.open_time_ms,
+    open: candle.open,
+    high: candle.high,
+    low: candle.low,
+    close: candle.close,
+    volume: candle.volume || 0,
+  }));
+  const forming = data.forming;
+  state.forming = forming && forming.open_time_ms ? {
+    symbol: state.symbol,
+    open_time_ms: forming.open_time_ms,
+    open: forming.open,
+    high: forming.high,
+    low: forming.low,
+    close: forming.close,
+  } : (state.forming && state.forming.symbol === state.symbol ? state.forming : null);
+  state.m1Loaded = true;
+  state.seriesStamp = "";
+  if (state.interval !== "1m" && CHART_TF[state.interval]) {
+    await api(`/api/candles?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}`);
+  }
+  state.candles = displayBars();
+  if (state.view === "avancado") drawChart($("chart2"));
+  if ($("live-chart")) syncLiveSeries(false);
 }
 
 function openAssets() {
@@ -516,19 +910,103 @@ async function place(direction, manual) {
   go("historico");
 }
 
-async function openSim() {
-  const row = rowFor(state.symbol);
-  const hold = row.holdout_suggestions || {};
-  const rate = hold.hit_rate;
-  const payout = state.payload?.paper?.account?.hypothetical_payout;
-  $("sheet-title").textContent = "Simulação";
-  if (!payout || rate == null) {
-    $("sheet-body").innerHTML = "<p>Informe o payout hipotético em Operar. A simulação usa a taxa medida e esse payout. Não é promessa.</p>";
-  } else {
-    const data = await api(`/api/montecarlo?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}&seed=7`);
-    $("sheet-body").innerHTML = `<p>${data.premise}</p><p>P(120) ${(data.p_reach_120 * 100).toFixed(1)}% · P(1000) ${(data.p_reach_1000 * 100).toFixed(1)}% · ruína ${(data.p_ruin * 100).toFixed(1)}%</p><p class="muted">${data.stake_rule} Stake ${money(data.stake)}. ${data.payout_label}</p>`;
+function spStamp(ms) {
+  if (!ms) return "—";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(ms));
+}
+
+function px(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const n = Number(value);
+  return n >= 100 ? n.toFixed(2) : n.toFixed(5);
+}
+
+function drawPath(canvas, path) {
+  if (!canvas) return;
+  const values = (path || []).map((point) => Number(point.balance ?? point)).filter((n) => Number.isFinite(n));
+  const dpr = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth || 320;
+  const height = canvas.clientHeight || 72;
+  canvas.width = Math.floor(width * dpr);
+  canvas.height = Math.floor(height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, width, height);
+  if (values.length < 2) return;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  ctx.strokeStyle = "#00FF7F";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  values.forEach((value, i) => {
+    const x = (i / (values.length - 1)) * (width - 8) + 4;
+    const y = 8 + (1 - (value - min) / span) * (height - 16);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+}
+
+function bookHtml(title, book, key) {
+  if (!book || !book.n) {
+    return `<section class="card"><h3>${title}</h3><p>${book?.empty || "Ainda não há operações reais neste livro."}</p><p class="muted">Saldo inicial ${money(20)}. Nenhuma operação real para traçar o caminho.</p></section>`;
   }
+  const wilson = book.wilson95 ? `${(book.wilson95[0] * 100).toFixed(1)}–${(book.wilson95[1] * 100).toFixed(1)}%` : "—";
+  const rate = book.win_rate == null ? "—" : `${(book.win_rate * 100).toFixed(1)}%`;
+  const assets = (book.assets || []).map((asset) => {
+    const assetRate = asset.win_rate == null ? "—" : `${(asset.win_rate * 100).toFixed(1)}%`;
+    const assetWilson = asset.wilson95 ? `${(asset.wilson95[0] * 100).toFixed(1)}–${(asset.wilson95[1] * 100).toFixed(1)}%` : "—";
+    return `<div class="flag"><span>${asset.symbol}<br><span class="muted">${asset.n} ops · ${assetRate} · IC ${assetWilson} · ${money(20)} → ${money(asset.end_balance)}</span></span><b>${asset.acertos} acertos · ${asset.erros} erros</b></div>`;
+  }).join("");
+  return `<section class="card"><h3>${title}</h3><p>${book.n} operações · ${book.acertos} acertos · ${book.erros} erros · ${book.empates} empates</p><p>Acerto ${rate} · IC 95% Wilson ${wilson}</p><p>Caminho de ${money(20)} com stake fixa de ${money(1)} → <b>${money(book.end_balance)}</b></p><canvas class="path" data-book="${key}"></canvas>${assets}</section>`;
+}
+
+async function paintSim(percent) {
+  const query = percent == null ? "" : `?percent=${encodeURIComponent(percent)}`;
+  const data = await api(`/api/simulation${query}`);
+  const be = `${(data.break_even * 100).toFixed(1)}%`;
+  const trades = (data.latest || []).map((trade) => `<div class="flag"><span>${spStamp(trade.time_ms)} ${trade.symbol} ${trade.direction}<br><span class="muted">${px(trade.entry)} → ${px(trade.close)} · ${trade.label || ""}</span></span><b>${trade.outcome}</b></div>`).join("");
+  $("sheet-body").innerHTML = `
+    <p>${data.note}</p>
+    <p><b>${data.payout_label}</b></p>
+    <p>Break-even deste payout: ${be}. Acerto abaixo disso não paga a stake.</p>
+    <label class="field">Payout suposto, opcional
+      <input id="sim-payout" inputmode="decimal" value="${Number(data.payout_percent).toFixed(0)}" />
+    </label>
+    <button type="button" class="btn ghost" id="sim-apply">Recalcular</button>
+    ${bookHtml("Paper automático", data.auto, "auto")}
+    ${bookHtml("Walk-forward", data.walkforward, "walkforward")}
+    <section class="card"><h3>Últimas operações</h3>${trades || "<p>Ainda não há operações reais para listar.</p>"}</section>
+  `;
+  $("sheet-body").querySelectorAll("canvas.path").forEach((canvas) => {
+    const book = canvas.dataset.book === "auto" ? data.auto : data.walkforward;
+    if (book && book.n) drawPath(canvas, book.path);
+  });
+  $("sim-apply").onclick = () => {
+    const raw = $("sim-payout").value.trim().replace(",", ".");
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return;
+    paintSim(value).catch((err) => { $("sheet-body").insertAdjacentHTML("afterbegin", `<p>${err.message}</p>`); });
+  };
+}
+
+async function openSim() {
+  $("sheet-title").textContent = "Simulação";
+  $("sheet-body").innerHTML = "<p class='muted'>Lendo operações reais…</p>";
   $("sheet").classList.remove("hidden");
+  try {
+    await paintSim();
+  } catch (err) {
+    $("sheet-body").innerHTML = `<p>${err.message || "Não foi possível ler as operações reais."}</p>`;
+  }
 }
 
 async function scan() {
@@ -560,21 +1038,43 @@ function bootRoute() {
 bootRoute();
 refresh().catch(() => render());
 let polling = false;
+let refreshTimer = null;
+function scheduleStateRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refresh().catch(() => {});
+  }, 1000);
+}
 function startPoll() {
   if (polling) return;
   polling = true;
-  setInterval(() => refresh().catch(() => {}), 4000);
+  setInterval(() => { if (!state.streamUp) refresh().catch(() => {}); }, 1000);
 }
+let streamAttempt = 0;
 function connectStream() {
+  const attempt = ++streamAttempt;
   let socket;
-  let opened = false;
   try { socket = new WebSocket(streamUrl()); } catch (err) { startPoll(); return; }
-  socket.onopen = () => { opened = true; };
-  socket.onmessage = () => refresh().catch(() => {});
+  socket.onopen = () => { if (attempt === streamAttempt) state.streamUp = true; };
+  socket.onmessage = (event) => {
+    if (attempt !== streamAttempt) return;
+    let msg;
+    try { msg = JSON.parse(event.data); } catch (err) { return; }
+    if (msg.type === "tick") { onTick(msg); return; }
+    scheduleStateRefresh();
+  };
   socket.onclose = () => {
-    if (opened) setTimeout(connectStream, 4000);
-    else startPoll();
+    if (attempt !== streamAttempt) return;
+    state.streamUp = false;
+    startPoll();
+    setTimeout(connectStream, 1000);
   };
 }
 connectStream();
+setInterval(paintLiveBadge, 250);
+setInterval(() => {
+  if (state.view !== "operar") return;
+  fetch("/api/heartbeat").catch(() => {});
+}, 20000);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

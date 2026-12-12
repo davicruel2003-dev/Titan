@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .candles import session_day
 from .http_auth import PasswordGate
 from .probability import monte_carlo
+from .analysis import build_analysis
 from .safety import ASSETS, UNKNOWN_ASSET_MESSAGE, safety_snapshot
 from .service import Hub
+from .simulation import build_simulation
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,10 +58,15 @@ def build_app(store: Store | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
+        scan_task = asyncio.create_task(app.state.hub.scan_forever())
         if os.environ.get("TITAN_CONNECT", "1") == "1":
             await app.state.hub.start()
-        yield
-        await app.state.hub.stop()
+        try:
+            yield
+        finally:
+            app.state.hub._stop_scan = True
+            scan_task.cancel()
+            await app.state.hub.stop()
 
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
     app.add_middleware(PasswordGate)
@@ -236,15 +244,105 @@ def build_app(store: Store | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="sem taxa de acerto medida para esta simulação")
         return monte_carlo(float(hit_rate), float(payout), seed=int(seed))
 
+    @app.get("/api/heartbeat")
+    def heartbeat():
+        view = app.state.hub.scanner.view()
+        return {"ok": True, "global_state": view.get("global_state"), "paper_only": True, "real_orders": 0}
+
+    @app.get("/api/scanner")
+    def scanner_state():
+        return app.state.hub.scanner.view()
+
+    @app.get("/api/auto/decisions.csv")
+    def decisions_csv():
+        rows = app.state.hub.store.auto_decisions()
+        columns = (
+            "decided_at_ms", "symbol", "p_up_1m", "p_up_5m", "p_up_15m", "p_up_30m",
+            "chosen_expiry", "action", "direction", "reason", "entry_close", "result", "trade_id",
+        )
+
+        def cell(value) -> str:
+            text = "" if value is None else str(value)
+            if any(mark in text for mark in ",\"\n"):
+                return '"' + text.replace('"', '""') + '"'
+            return text
+
+        lines = [",".join(columns)]
+        for row in rows:
+            lines.append(",".join(cell(row.get(column)) for column in columns))
+        return Response("\n".join(lines) + "\n", media_type="text/csv")
+
+    @app.get("/api/analysis")
+    def analysis(symbol: str = "BTCUSDT.OTC"):
+        if symbol not in ASSETS:
+            raise HTTPException(status_code=400, detail=UNKNOWN_ASSET_MESSAGE)
+        return build_analysis(app.state.hub, symbol)
+
+    @app.get("/api/simulation")
+    def simulation(percent: float = 80):
+        if not 0 < percent <= 500:
+            raise HTTPException(status_code=400, detail="payout suposto inválido")
+        try:
+            return build_simulation(app.state.hub.store, percent / 100.0, app.state.hub.probabilities)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.websocket("/ws")
     async def ws(socket: WebSocket):
         await socket.accept()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=400)
+        loop = asyncio.get_running_loop()
+
+        def listener(event: dict) -> None:
+            def put() -> None:
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    return
+
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                put()
+            else:
+                loop.call_soon_threadsafe(put)
+
+        hub = app.state.hub
+        hub.add_tick_listener(listener)
         try:
+            await socket.send_json(
+                {
+                    "type": "hello",
+                    "selected": app.state.symbol,
+                    "server_ms": int(time.time() * 1000),
+                    **hub.monitoring(),
+                }
+            )
             while True:
-                await socket.send_json({"selected": app.state.symbol, **app.state.hub.monitoring()})
-                await asyncio.sleep(2)
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    await socket.send_json(
+                        {
+                            "type": "heartbeat",
+                            "selected": app.state.symbol,
+                            "server_ms": int(time.time() * 1000),
+                            "connection": hub.status,
+                        }
+                    )
+                    continue
+                await socket.send_json(event)
         except WebSocketDisconnect:
             return
+        finally:
+            hub.remove_tick_listener(listener)
 
     return app
 

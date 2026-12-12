@@ -412,6 +412,85 @@ def latest_probability(times, open_, high, low, close, volume, method: str = "pl
     return calibrated_at(X, y, len(close) - 1, method)
 
 
+def _acted_side(p_up: float, tau: float) -> str:
+    p_up = float(p_up)
+    p_down = 1.0 - p_up
+    if p_up >= tau and p_up >= p_down:
+        return "COMPRA"
+    if p_down >= tau and p_down > p_up:
+        return "VENDA"
+    return "AGUARDAR"
+
+
+def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str) -> list[dict]:
+    """Decisões fora da amostra, cada uma contra o fechamento real. Não preenche buracos."""
+    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    X = Xfull[:, list(FEATURE_INDEX)]
+    y = vertical_labels(close, HORIZON)
+    if len(close) < 200:
+        return []
+    t0, dev_end, _confirm_end, _t_last = split_bounds(times)
+    folds, _search = make_folds(t0, dev_end, interval)
+    if not folds:
+        return []
+    bar = INTERVAL_MS[interval]
+    staged: list[tuple[int, float]] = []
+    last_tau = FALLBACK_TAU
+    for fold in folds:
+        tr = purged_mask(times, *fold["train"], HORIZON, bar, fold["val_cal"][0])
+        cal = purged_mask(times, *fold["val_cal"], HORIZON, bar, fold["val_tau"][0])
+        tau_m = purged_mask(times, *fold["val_tau"], HORIZON, bar, fold["test"][0])
+        te = (times >= fold["test"][0]) & (times < fold["test"][1])
+        x_tr, y_tr = _rows(X, y, tr)
+        x_cal, y_cal = _rows(X, y, cal)
+        x_tau, y_tau = _rows(X, y, tau_m)
+        idx = np.where(te & np.isfinite(X).all(axis=1))[0]
+        idx = idx[(idx + HORIZON) < len(close)]
+        if len(y_tr) < 80 or len(y_cal) < 20 or len(idx) < 10:
+            continue
+        method = _choose_method(x_tr, y_tr, x_cal, y_cal, x_tau, y_tau)
+        apply = _fit_pair(x_tr, y_tr, x_cal, y_cal, method)
+        if apply is None:
+            continue
+        p_tau = apply(x_tau) if len(y_tau) else np.array([])
+        if len(p_tau):
+            last_tau = _choose_tau(p_tau, y_tau)
+        probs = apply(X[idx])
+        staged.extend((int(i), float(p)) for i, p in zip(idx.tolist(), probs.tolist()))
+    seen: set[int] = set()
+    trades: list[dict] = []
+    for i, p_up in staged:
+        if i in seen:
+            continue
+        seen.add(i)
+        direction = _acted_side(p_up, last_tau)
+        if direction == "AGUARDAR":
+            continue
+        entry = float(close[i])
+        exit_close = float(close[i + HORIZON])
+        if not (entry > 0 and exit_close > 0):
+            continue
+        if exit_close == entry:
+            result = "EMPATE"
+        elif (direction == "COMPRA" and exit_close > entry) or (direction == "VENDA" and exit_close < entry):
+            result = "WIN"
+        else:
+            result = "LOSS"
+        trades.append(
+            {
+                "time_ms": int(times[i]),
+                "entry": entry,
+                "close": exit_close,
+                "direction": direction,
+                "result": result,
+                "interval": interval,
+                "horizon": HORIZON,
+            }
+        )
+    trades.sort(key=lambda row: row["time_ms"])
+    return trades
+
+
 def with_suggestion(row: dict, payout_profit_fraction: float | None) -> dict:
     base = suggest(float(row.get("p_up") or 0.5), float(row.get("threshold") or FALLBACK_TAU), payout_profit_fraction)
     band = row.get("band") or {}

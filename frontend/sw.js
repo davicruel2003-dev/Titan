@@ -1,5 +1,5 @@
-const CACHE = "titan-shell-v4";
-const SHELL = ["/", "/static/app.css", "/static/app.js", "/manifest.webmanifest", "/static/icon.svg"];
+const CACHE = "titan-shell-v5";
+const SHELL = ["/", "/static/app.css", "/static/app.js", "/static/lightweight-charts.js", "/manifest.webmanifest", "/static/icon.svg"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
