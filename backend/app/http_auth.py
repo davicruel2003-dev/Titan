@@ -9,8 +9,9 @@ import threading
 import time
 
 REALM = 'Basic realm="TITAN"'
-LOCK_AFTER = 5
+LOCK_AFTER = 10
 LOCK_SECONDS = 15 * 60
+LOCK_DETAIL = "Muitas tentativas erradas. Aguarde 15 minutos."
 
 _lock = threading.Lock()
 _attempts: dict[str, dict[str, float | int]] = {}
@@ -22,6 +23,11 @@ def reset_lockouts() -> None:
 
 
 def _client_ip(scope) -> str:
+    forwarded = _header(scope, b"x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
     client = scope.get("client")
     if isinstance(client, (list, tuple)) and client and client[0]:
         return str(client[0])
@@ -95,6 +101,24 @@ def _record_success(ip: str) -> None:
         _attempts.pop(ip, None)
 
 
+def _unauthorized() -> tuple[int, bytes, list[tuple[bytes, bytes]]]:
+    body = b'{"detail":"authentication required"}'
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"www-authenticate", REALM.encode("ascii")),
+    ]
+    return 401, body, headers
+
+
+def _locked(retry_after: float) -> tuple[int, bytes, list[tuple[bytes, bytes]]]:
+    body = ('{"detail":"%s"}' % LOCK_DETAIL).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"retry-after", str(int(retry_after)).encode("ascii")),
+    ]
+    return 429, body, headers
+
+
 def _decision(scope) -> tuple[int, bytes, list[tuple[bytes, bytes]]] | None:
     password = os.environ.get("APP_PASSWORD")
     if password is None or password == "":
@@ -105,33 +129,21 @@ def _decision(scope) -> tuple[int, bytes, list[tuple[bytes, bytes]]] | None:
     now = time.monotonic()
     retry = _blocked_for(ip, now)
     if retry is not None:
-        body = b'{"detail":"too many attempts"}'
-        headers = [
-            (b"content-type", b"application/json"),
-            (b"retry-after", str(int(retry)).encode("ascii")),
-        ]
-        return 429, body, headers
+        return _locked(retry)
 
     provided = _basic_password(scope)
-    if provided is not None and _passwords_match(provided, password):
+    # No password was supplied (missing header, or a header that is not
+    # Basic with a user:password pair). Challenge only — do not lock the IP.
+    if provided is None:
+        return _unauthorized()
+    if _passwords_match(provided, password):
         _record_success(ip)
         return None
 
     locked = _record_failure(ip, now)
     if locked is not None:
-        body = b'{"detail":"too many attempts"}'
-        headers = [
-            (b"content-type", b"application/json"),
-            (b"retry-after", str(int(locked)).encode("ascii")),
-        ]
-        return 429, body, headers
-
-    body = b'{"detail":"authentication required"}'
-    headers = [
-        (b"content-type", b"application/json"),
-        (b"www-authenticate", REALM.encode("ascii")),
-    ]
-    return 401, body, headers
+        return _locked(locked)
+    return _unauthorized()
 
 
 async def _reject(send, scope_type: str, status: int, body: bytes, headers: list[tuple[bytes, bytes]]) -> None:
