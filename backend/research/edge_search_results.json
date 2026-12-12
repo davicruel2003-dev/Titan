@@ -1,0 +1,1032 @@
+{
+  "cut_ms": 1796490960000,
+  "end_ms": 1797012120000,
+  "fresh_first_iso": "2026-12-11T15:03:00-03:00",
+  "fresh_last_iso": "2026-12-11T21:45:00-03:00",
+  "fresh_minutes": 403,
+  "max_fresh_trades": 4028,
+  "n_specs": 34,
+  "specs": [
+    "fade_last_h1",
+    "follow_last_h1",
+    "streak2_h1",
+    "streak3_h1",
+    "streak4_h1",
+    "streak5_h1",
+    "streak3_h5",
+    "range20_h1",
+    "range20_h5",
+    "wide_fade_h1",
+    "both_down_revert_h1",
+    "logit_h1_t0.52",
+    "logit_h1_t0.55",
+    "logit_h1_t0.58",
+    "logit_h2_t0.52",
+    "logit_h2_t0.55",
+    "logit_h2_t0.58",
+    "logit_h3_t0.52",
+    "logit_h3_t0.55",
+    "logit_h3_t0.58",
+    "logit_h5_t0.52",
+    "logit_h5_t0.55",
+    "logit_h5_t0.58",
+    "logit_h15_t0.52",
+    "logit_h15_t0.55",
+    "logit_h15_t0.58",
+    "hgb_h1_t0.52",
+    "hgb_h1_t0.55",
+    "hgb_h5_t0.52",
+    "hgb_h5_t0.55",
+    "hgb_h15_t0.52",
+    "hgb_h15_t0.55",
+    "logit_interact_h1_t0.52",
+    "logit_interact_h1_t0.55"
+  ],
+  "best": {
+    "name": "hgb_h15_t0.52",
+    "dev": {
+      "trades": 185755,
+      "decisive": 184922,
+      "ties": 833,
+      "wins": 92991,
+      "win_rate": 0.5028660732633218,
+      "wilson95": [
+        0.500587182516727,
+        0.505144844936213
+      ],
+      "ev80": -0.09441576269817772,
+      "above_breakeven_lb": false
+    },
+    "fresh": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev80": null,
+      "above_breakeven_lb": false
+    }
+  },
+  "pbo": {
+    "pbo": 0.9016393442622951,
+    "combinations": 61,
+    "n_models": 34,
+    "definition": "fração em que o melhor IS tem posto OOS abaixo da mediana"
+  },
+  "dsr": {
+    "kind": "DSR_UNITARIO_NAO_MONETARIO",
+    "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+    "sharpe": 0.0,
+    "sr0": 0.018039395671888895,
+    "dsr": 0.0,
+    "n_returns": 0,
+    "n_trials": 34,
+    "skew": 0.0,
+    "kurtosis_raw": 3.0
+  },
+  "cleared_fresh_lb": [],
+  "passed": false,
+  "verdict": "Nothing clears break-even. The development winner was hgb_h15_t0.52. On the fresh window its Wilson interval is — (no trades) on 0 trades. No pre-registered spec has a fresh Wilson lower bound above 55.56% with at least 200 trades.",
+  "sample_size": [
+    {
+      "true_p": 0.56,
+      "n": 47985
+    },
+    {
+      "true_p": 0.57,
+      "n": 4529
+    },
+    {
+      "true_p": 0.58,
+      "n": 1582
+    },
+    {
+      "true_p": 0.6,
+      "n": 471
+    },
+    {
+      "true_p": 0.62,
+      "n": 225
+    }
+  ],
+  "table": [
+    {
+      "name": "fade_last_h1",
+      "dev": {
+        "trades": 341455,
+        "decisive": 335660,
+        "ties": 5795,
+        "wins": 167533,
+        "win_rate": 0.49911517607102424,
+        "wilson95": [
+          0.4974237129429454,
+          0.5008066594515953
+        ],
+        "ev80": -0.09986850390241761,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 3960,
+        "decisive": 3904,
+        "ties": 56,
+        "wins": 1971,
+        "win_rate": 0.5048668032786885,
+        "wilson95": [
+          0.48918624226733387,
+          0.5205377960285973
+        ],
+        "ev80": -0.08994949494949496,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "follow_last_h1",
+      "dev": {
+        "trades": 341455,
+        "decisive": 335660,
+        "ties": 5795,
+        "wins": 168127,
+        "win_rate": 0.5008848239289757,
+        "wilson95": [
+          0.4991933405484046,
+          0.5025762870570545
+        ],
+        "ev80": -0.0967371981666691,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 3960,
+        "decisive": 3904,
+        "ties": 56,
+        "wins": 1933,
+        "win_rate": 0.49513319672131145,
+        "wilson95": [
+          0.47946220397140266,
+          0.510813757732666
+        ],
+        "ev80": -0.10722222222222223,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "streak2_h1",
+      "dev": {
+        "trades": 168123,
+        "decisive": 165316,
+        "ties": 2807,
+        "wins": 82735,
+        "win_rate": 0.5004657746376636,
+        "wilson95": [
+          0.49805555085752207,
+          0.5028759767718362
+        ],
+        "ev80": -0.09750599263634363,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 1934,
+        "decisive": 1912,
+        "ties": 22,
+        "wins": 995,
+        "win_rate": 0.520397489539749,
+        "wilson95": [
+          0.4979860048454633,
+          0.5427271761126381
+        ],
+        "ev80": -0.06256463288521201,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "streak3_h1",
+      "dev": {
+        "trades": 82576,
+        "decisive": 81193,
+        "ties": 1383,
+        "wins": 40502,
+        "win_rate": 0.49883610656091043,
+        "wilson95": [
+          0.49539704145730046,
+          0.5022752817931568
+        ],
+        "ev80": -0.10038509978686302,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 917,
+        "decisive": 905,
+        "ties": 12,
+        "wins": 478,
+        "win_rate": 0.5281767955801105,
+        "wilson95": [
+          0.49560235191444324,
+          0.5605130458868162
+        ],
+        "ev80": -0.04863685932388225,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "streak4_h1",
+      "dev": {
+        "trades": 40692,
+        "decisive": 40013,
+        "ties": 679,
+        "wins": 19951,
+        "win_rate": 0.49861295079099294,
+        "wilson95": [
+          0.4937142240238596,
+          0.5035119438606241
+        ],
+        "ev80": -0.10078639536026739,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 427,
+        "decisive": 420,
+        "ties": 7,
+        "wins": 226,
+        "win_rate": 0.5380952380952381,
+        "wilson95": [
+          0.490286038415505,
+          0.5852138904707287
+        ],
+        "ev80": -0.030913348946135847,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "streak5_h1",
+      "dev": {
+        "trades": 20062,
+        "decisive": 19758,
+        "ties": 304,
+        "wins": 9943,
+        "win_rate": 0.5032391942504302,
+        "wilson95": [
+          0.49626756145718587,
+          0.510209567724663
+        ],
+        "ev80": -0.09274249825540826,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 196,
+        "decisive": 193,
+        "ties": 3,
+        "wins": 97,
+        "win_rate": 0.5025906735751295,
+        "wilson95": [
+          0.4326920965203874,
+          0.5723881340671685
+        ],
+        "ev80": -0.09387755102040818,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "streak3_h5",
+      "dev": {
+        "trades": 82520,
+        "decisive": 81934,
+        "ties": 586,
+        "wins": 41143,
+        "win_rate": 0.5021480703981254,
+        "wilson95": [
+          0.4987244578980075,
+          0.5055714814840045
+        ],
+        "ev80": -0.09545079980610761,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 902,
+        "decisive": 899,
+        "ties": 3,
+        "wins": 480,
+        "win_rate": 0.5339265850945495,
+        "wilson95": [
+          0.5012424566430295,
+          0.5663220081963224
+        ],
+        "ev80": -0.03880266075388027,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "range20_h1",
+      "dev": {
+        "trades": 166012,
+        "decisive": 163149,
+        "ties": 2863,
+        "wins": 81655,
+        "win_rate": 0.5004934139957953,
+        "wilson95": [
+          0.4980672360950744,
+          0.5029195686614989
+        ],
+        "ev80": -0.09740259740259741,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 1934,
+        "decisive": 1905,
+        "ties": 29,
+        "wins": 968,
+        "win_rate": 0.5081364829396325,
+        "wilson95": [
+          0.4856928716874218,
+          0.5305473455693597
+        ],
+        "ev80": -0.08407445708376424,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "range20_h5",
+      "dev": {
+        "trades": 165913,
+        "decisive": 164648,
+        "ties": 1265,
+        "wins": 82640,
+        "win_rate": 0.5019192459064186,
+        "wilson95": [
+          0.49950412069269756,
+          0.5043342815650633
+        ],
+        "ev80": -0.09580924942590394,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 1919,
+        "decisive": 1907,
+        "ties": 12,
+        "wins": 966,
+        "win_rate": 0.5065547981122182,
+        "wilson95": [
+          0.48412508376128,
+          0.5289581575953469
+        ],
+        "ev80": -0.08764981761334029,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "wide_fade_h1",
+      "dev": {
+        "trades": 29775,
+        "decisive": 29253,
+        "ties": 522,
+        "wins": 14685,
+        "win_rate": 0.5019997948928315,
+        "wilson95": [
+          0.49627024103157075,
+          0.5077288236030953
+        ],
+        "ev80": -0.0947103274559194,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 353,
+        "decisive": 350,
+        "ties": 3,
+        "wins": 181,
+        "win_rate": 0.5171428571428571,
+        "wilson95": [
+          0.46488992090090797,
+          0.5690235725602438
+        ],
+        "ev80": -0.06855524079320115,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "both_down_revert_h1",
+      "dev": {
+        "trades": 170685,
+        "decisive": 167762,
+        "ties": 2923,
+        "wins": 83592,
+        "win_rate": 0.4982773214434735,
+        "wilson95": [
+          0.49588479587394757,
+          0.5006699259038949
+        ],
+        "ev80": -0.10133520813193896,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 1961,
+        "decisive": 1930,
+        "ties": 31,
+        "wins": 980,
+        "win_rate": 0.5077720207253886,
+        "wilson95": [
+          0.48547452443332584,
+          0.5300386397214518
+        ],
+        "ev80": -0.08465068842427333,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h1_t0.52",
+      "dev": {
+        "trades": 35168,
+        "decisive": 34484,
+        "ties": 684,
+        "wins": 17181,
+        "win_rate": 0.49823106368170744,
+        "wilson95": [
+          0.4929543181058782,
+          0.5035082033266194
+        ],
+        "ev80": -0.10117720655141038,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h1_t0.55",
+      "dev": {
+        "trades": 2153,
+        "decisive": 2093,
+        "ties": 60,
+        "wins": 1039,
+        "win_rate": 0.49641662685140947,
+        "wilson95": [
+          0.4750226796163421,
+          0.5178237037204141
+        ],
+        "ev80": -0.10348351137947051,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h1_t0.58",
+      "dev": {
+        "trades": 960,
+        "decisive": 919,
+        "ties": 41,
+        "wins": 455,
+        "win_rate": 0.49510337323177367,
+        "wilson95": [
+          0.4628660258468062,
+          0.5273814864274027
+        ],
+        "ev80": -0.10416666666666669,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h2_t0.52",
+      "dev": {
+        "trades": 50284,
+        "decisive": 49697,
+        "ties": 587,
+        "wins": 24655,
+        "win_rate": 0.4961064048131678,
+        "wilson95": [
+          0.4917110562362209,
+          0.5005023552747161
+        ],
+        "ev80": -0.10575928724842892,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h2_t0.55",
+      "dev": {
+        "trades": 7247,
+        "decisive": 7159,
+        "ties": 88,
+        "wins": 3538,
+        "win_rate": 0.4942031009917586,
+        "wilson95": [
+          0.4826278711416429,
+          0.505784548639366
+        ],
+        "ev80": -0.10909341796605494,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h2_t0.58",
+      "dev": {
+        "trades": 979,
+        "decisive": 962,
+        "ties": 17,
+        "wins": 479,
+        "win_rate": 0.4979209979209979,
+        "wilson95": [
+          0.4663965467906472,
+          0.5294619867569973
+        ],
+        "ev80": -0.10194075587334016,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h3_t0.52",
+      "dev": {
+        "trades": 66774,
+        "decisive": 66162,
+        "ties": 612,
+        "wins": 32769,
+        "win_rate": 0.49528430216740726,
+        "wilson95": [
+          0.49147495417907067,
+          0.4990941977240551
+        ],
+        "ev80": -0.1074939347650283,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h3_t0.55",
+      "dev": {
+        "trades": 11069,
+        "decisive": 10914,
+        "ties": 155,
+        "wins": 5428,
+        "win_rate": 0.4973428623785963,
+        "wilson95": [
+          0.4879650772350941,
+          0.5067225173577783
+        ],
+        "ev80": -0.10331556599512152,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h3_t0.58",
+      "dev": {
+        "trades": 2448,
+        "decisive": 2416,
+        "ties": 32,
+        "wins": 1208,
+        "win_rate": 0.5,
+        "wilson95": [
+          0.48007838059665525,
+          0.5199216194033447
+        ],
+        "ev80": -0.09869281045751634,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h5_t0.52",
+      "dev": {
+        "trades": 102635,
+        "decisive": 101792,
+        "ties": 843,
+        "wins": 50454,
+        "win_rate": 0.49565781200880227,
+        "wilson95": [
+          0.4925865736049976,
+          0.498729378133978
+        ],
+        "ev80": -0.10693038437180298,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h5_t0.55",
+      "dev": {
+        "trades": 18512,
+        "decisive": 18305,
+        "ties": 207,
+        "wins": 9043,
+        "win_rate": 0.4940180278612401,
+        "wilson95": [
+          0.48677731522215717,
+          0.5012612507082671
+        ],
+        "ev80": -0.10952895419187554,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h5_t0.58",
+      "dev": {
+        "trades": 6339,
+        "decisive": 6278,
+        "ties": 61,
+        "wins": 3116,
+        "win_rate": 0.49633641287034086,
+        "wilson95": [
+          0.4839745404255379,
+          0.5087027660137372
+        ],
+        "ev80": -0.10556870168796341,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h15_t0.52",
+      "dev": {
+        "trades": 174827,
+        "decisive": 174011,
+        "ties": 816,
+        "wins": 86327,
+        "win_rate": 0.4961008212124521,
+        "wilson95": [
+          0.49375175190187354,
+          0.49845006267541275
+        ],
+        "ev80": -0.10651901594147357,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h15_t0.55",
+      "dev": {
+        "trades": 53216,
+        "decisive": 52960,
+        "ties": 256,
+        "wins": 25719,
+        "win_rate": 0.485630664652568,
+        "wilson95": [
+          0.4813752429865796,
+          0.48988817072967544
+        ],
+        "ev80": -0.12525932050511127,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_h15_t0.58",
+      "dev": {
+        "trades": 20421,
+        "decisive": 20330,
+        "ties": 91,
+        "wins": 9850,
+        "win_rate": 0.48450565666502704,
+        "wilson95": [
+          0.4776394845919169,
+          0.49137768310480906
+        ],
+        "ev80": -0.12731991577297883,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "hgb_h1_t0.52",
+      "dev": {
+        "trades": 35803,
+        "decisive": 35077,
+        "ties": 726,
+        "wins": 17464,
+        "win_rate": 0.49787610114890096,
+        "wilson95": [
+          0.49264419588555175,
+          0.5031084715590162
+        ],
+        "ev80": -0.10171773315085328,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "hgb_h1_t0.55",
+      "dev": {
+        "trades": 3805,
+        "decisive": 3693,
+        "ties": 112,
+        "wins": 1840,
+        "win_rate": 0.4982399133495803,
+        "wilson95": [
+          0.4821241563585344,
+          0.5143593282201777
+        ],
+        "ev80": -0.10013140604467806,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "hgb_h5_t0.52",
+      "dev": {
+        "trades": 113198,
+        "decisive": 112276,
+        "ties": 922,
+        "wins": 56130,
+        "win_rate": 0.4999287470162813,
+        "wilson95": [
+          0.4970041446060154,
+          0.5028533543021402
+        ],
+        "ev80": -0.0993127087051008,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "hgb_h5_t0.55",
+      "dev": {
+        "trades": 22050,
+        "decisive": 21837,
+        "ties": 213,
+        "wins": 10753,
+        "win_rate": 0.4924211201172322,
+        "wilson95": [
+          0.4857921478601937,
+          0.49905275838464686
+        ],
+        "ev80": -0.11254421768707484,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "hgb_h15_t0.52",
+      "dev": {
+        "trades": 185755,
+        "decisive": 184922,
+        "ties": 833,
+        "wins": 92991,
+        "win_rate": 0.5028660732633218,
+        "wilson95": [
+          0.500587182516727,
+          0.505144844936213
+        ],
+        "ev80": -0.09441576269817772,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "hgb_h15_t0.55",
+      "dev": {
+        "trades": 71705,
+        "decisive": 71387,
+        "ties": 318,
+        "wins": 35978,
+        "win_rate": 0.5039853194559234,
+        "wilson95": [
+          0.5003174958428714,
+          0.5076527141780905
+        ],
+        "ev80": -0.09241475489854264,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_interact_h1_t0.52",
+      "dev": {
+        "trades": 35163,
+        "decisive": 34479,
+        "ties": 684,
+        "wins": 17179,
+        "win_rate": 0.4982453087386525,
+        "wilson95": [
+          0.4929681785111809,
+          0.50352282991849
+        ],
+        "ev80": -0.10115177885845918,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    },
+    {
+      "name": "logit_interact_h1_t0.55",
+      "dev": {
+        "trades": 2153,
+        "decisive": 2093,
+        "ties": 60,
+        "wins": 1039,
+        "win_rate": 0.49641662685140947,
+        "wilson95": [
+          0.4750226796163421,
+          0.5178237037204141
+        ],
+        "ev80": -0.10348351137947051,
+        "above_breakeven_lb": false
+      },
+      "fresh": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev80": null,
+        "above_breakeven_lb": false
+      }
+    }
+  ]
+}
