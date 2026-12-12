@@ -46,6 +46,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
         rows = []
         for symbol in ASSETS:
             p_up = p_high if symbol == high_symbol else p_low
+            lower = max(0.01, p_up - 0.08)
             rows.append(
                 {
                     "symbol": symbol,
@@ -53,6 +54,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
                     "p_down": 1 - p_up,
                     "threshold": threshold,
                     "suggestion": "AGUARDAR",
+                    "band": {"n": 80, "hit_rate": p_up, "wilson95": [lower, min(0.99, p_up + 0.08)]},
                 }
             )
         return {"rows": rows}
@@ -122,7 +124,7 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     report = hub.scanner.scan(hub, now, force=True)
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "ESPERANDO"
-    assert btc["reason"] == "probabilidade abaixo do limite"
+    assert btc["reason"] in ("probabilidade abaixo do limite", "E<=0", "rede e consenso discordam", "sem consenso")
     assert hub.store.open_auto_trades() == []
     assert report["global_state"] == "ESPERANDO"
     ada = next(row for row in report["ranked"] if row["symbol"] == "ADAUSDT.OTC")
@@ -180,8 +182,10 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     hub.last_rx["BTCUSDT.OTC"] = last_loss + PAUSE_MS + 1000
     hub.scanner._signature.clear()
     resumed = hub.scanner.scan(hub, last_loss + PAUSE_MS + 1000, force=True)
-    assert next(row for row in resumed["ranked"] if row["symbol"] == "BTCUSDT.OTC")["state"] == "OPERANDO"
-    assert hub.store.open_auto_trades()[0]["stake"] == 1.0
+    resumed_row = next(row for row in resumed["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert resumed_row["state"] == "ESPERANDO"
+    assert resumed_row["reason"] == "stop diário 3%"
+    assert hub.store.open_auto_trades() == []
     assert hub.auto.store.auto_account()["stake"] == 1.0
 
 

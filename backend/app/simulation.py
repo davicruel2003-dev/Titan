@@ -93,10 +93,15 @@ def _stats(rows: list[dict], payout: float) -> dict:
 
 def _auto_rows(store) -> list[dict]:
     rows = []
+    seen = set()
     for trade in store.settled_auto_trades():
         result = trade.get("result")
         if result not in ("WIN", "LOSS", "EMPATE"):
             continue
+        identity = (trade["symbol"], int(trade.get("opened_at_ms") or 0), trade.get("direction"), result)
+        if identity in seen:
+            continue
+        seen.add(identity)
         exit_close = trade.get("exit_close")
         rows.append(
             {

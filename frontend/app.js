@@ -1,7 +1,7 @@
 const ASSETS = ["ADAUSDT.OTC","BTCUSDT.OTC","ETHUSDT.OTC","SOLUSDT.OTC","XRPUSDT.OTC","EURUSD.OTC","GBPUSD.OTC","EURGBP.OTC","USDJPY.OTC","GOOGLUSDT.OTC"];
 const MODES = { Cauteloso: 0.60, Equilibrado: 0.55, Ousado: 0.52 };
 const state = {
-  view: "inicio",
+  view: "operar",
   symbol: "BTCUSDT.OTC",
   interval: "1m",
   horizon: 1,
@@ -42,6 +42,7 @@ const PRICE_DECIMALS = {
 };
 let liveChart = null;
 let liveSeries = null;
+let liveVolume = null;
 let liveLabel = null;
 let priceFeed = null;
 let priceFeedAttempt = 0;
@@ -188,6 +189,7 @@ function displayBars() {
       high: Math.max(...uniq.map((candle) => candle.high)),
       low: Math.min(...uniq.map((candle) => candle.low)),
       close: uniq[uniq.length - 1].close,
+      volume: Number(uniq[uniq.length - 1].volume) || 0,
     });
   });
   return out;
@@ -200,6 +202,7 @@ function seriesPoints(bars) {
     high: candle.high,
     low: candle.low,
     close: candle.close,
+    volume: Number(candle.volume) || 0,
   }));
 }
 
@@ -408,8 +411,8 @@ function mountOverlays() {
   if (!liveChart || !window.LightweightCharts) return;
   const line = (color, width) => liveChart.addLineSeries({ color, lineWidth: width, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
   overlay = {
-    ema9: line("#00FF7F", 2),
-    ema21: line("#d6ff4a", 2),
+    ema9: line("#F28C28", 2),
+    ema21: line("#1E6BFF", 2),
     bbMid: line("#5c5c5c", 1),
     bbUp: line("#8d8d8d", 1),
     bbLow: line("#8d8d8d", 1),
@@ -466,7 +469,7 @@ function syncMarkers() {
         position: buy ? "belowBar" : "aboveBar",
         color: buy ? "#00FF7F" : "#ff4d6a",
         shape: buy ? "arrowUp" : "arrowDown",
-        text: `PAPER ${trade.direction}`,
+        text: trade.direction === "COMPRA" ? "Buy" : "Sell",
       });
     }
   });
@@ -484,7 +487,15 @@ function syncLiveSeries(fit) {
   if (stamp !== state.seriesStamp) {
     state.seriesStamp = stamp;
     if (points.length) liveSeries.applyOptions({ priceFormat: priceFormat(state.symbol) });
-    liveSeries.setData(points);
+    liveSeries.setData(points.map((point) => ({ time: point.time, open: point.open, high: point.high, low: point.low, close: point.close })));
+    if (liveVolume) {
+      const bars = points.filter((point) => point.volume > 0).map((point) => ({
+        time: point.time,
+        value: point.volume,
+        color: point.close >= point.open ? "rgba(0,255,127,0.45)" : "rgba(229,72,77,0.45)",
+      }));
+      liveVolume.setData(bars);
+    }
     if (fit || !state.chartFitted) {
       liveChart.timeScale().fitContent();
       liveChart.timeScale().scrollToRealTime();
@@ -526,15 +537,22 @@ function mountLiveChart() {
   });
   liveSeries = liveChart.addCandlestickSeries({
     upColor: "#00FF7F",
-    downColor: "#ff4d6a",
+    downColor: "#E5484D",
     borderUpColor: "#00FF7F",
-    borderDownColor: "#ff4d6a",
+    borderDownColor: "#E5484D",
     wickUpColor: "#00FF7F",
-    wickDownColor: "#ff4d6a",
+    wickDownColor: "#E5484D",
     priceLineVisible: false,
     lastValueVisible: false,
     priceFormat: priceFormat(state.symbol),
   });
+  liveVolume = liveChart.addHistogramSeries({
+    priceFormat: { type: "volume" },
+    priceScaleId: "vol",
+    lastValueVisible: false,
+    priceLineVisible: false,
+  });
+  liveChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
   mountOverlays();
   syncLiveSeries(true);
   } catch (err) {
@@ -904,7 +922,6 @@ function renderInicio() {
       </div>
       <p class="muted">Operar automático ${auto.status} · saldo paper automático ${money(auto.account.balance)} · meta US$ 120 · US$ 1.000 bloqueada</p>
       <div class="split">
-        <button type="button" class="btn ghost" id="go-reset">Resetar paper</button>
         <button type="button" class="btn solid" id="go-sim">Simular</button>
       </div>
     </section>
@@ -927,11 +944,10 @@ function renderInicio() {
       ["radar", "Radar", "Os dez ativos autorizados"],
       ["historico", "Histórico", "Resultado do dia"],
       ["estudo", "Estudo / Auditoria", "Limite, relatório e fontes"],
-      ["inicio", "Simulação", "Monte Carlo 20 → 1000"],
-    ].map(([go, title, note]) => `<button type="button" class="tool" data-go="${go}" data-sim="${title === "Simulação" ? "1" : ""}"><span><b>${title}</b><span class="muted"> ${note}</span></span><span>›</span></button>`).join("")}
+      ["inicio", "Simular", "Win e loss reais, sem apagar o histórico"],
+    ].map(([go, title, note]) => `<button type="button" class="tool" data-go="${go}" data-sim="${title === "Simular" ? "1" : ""}"><span><b>${title}</b><span class="muted"> ${note}</span></span><span>›</span></button>`).join("")}
   `;
-  $("go-reset").onclick = () => $("confirm").classList.remove("hidden");
-  $("go-sim").onclick = () => openSim();
+  $("go-sim").onclick = () => startSim();
   const payoutInput = $("goal-payout");
   const fractionInput = $("goal-fraction");
   const onGoal = () => {
@@ -946,7 +962,7 @@ function renderInicio() {
   paintGoal();
   $("view-inicio").querySelectorAll("[data-go]").forEach((button) => {
     button.onclick = () => {
-      if (button.dataset.sim === "1") openSim();
+      if (button.dataset.sim === "1") startSim();
       else go(button.dataset.go);
     };
   });
@@ -1240,8 +1256,13 @@ function renderPerfil() {
   const rate = forward.win_rate == null ? "—" : `${(forward.win_rate * 100).toFixed(1)}%`;
   const ev = forward.ev == null ? "—" : Number(forward.ev).toFixed(3);
   const when = (ms) => ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(ms)) : "versão base";
-  const versions = (evo?.versions || []).map((row) => `<div class="flag"><span>${row.version}<br><span class="muted">${when(row.created_at_ms)} · ${row.reason || ""}</span></span><b>${row.status}</b></div><p class="muted">${row.change_summary || ""}</p>`).join("");
-  const rules = (evo?.rules || []).map((rule) => `<article class="card"><b>${rule.name}</b><p class="muted">${when(rule.proposed_at_ms)} · ${rule.symbol || ""} · ${rule.expiry || ""}</p><p>${rule.what_happened || ""}</p><p>Regra: ${rule.rule_text}</p><p><b>${rule.status}</b> · ${rule.reason || ""}</p></article>`).join("");
+  const statusLabel = (status) => status === "EM TESTE" ? "em análise" : (status || "em análise");
+  const versions = (evo?.versions || []).map((row) => `<div class="flag"><span>${row.version}<br><span class="muted">${when(row.created_at_ms)} · ${row.reason || ""}</span></span><b>${statusLabel(row.status)}</b></div><p class="muted">${row.change_summary || ""}</p>`).join("");
+  const rules = (evo?.rules || []).map((rule) => `<article class="card"><b>${rule.name}</b><p class="muted">${when(rule.proposed_at_ms)} · ${rule.symbol || ""} · ${rule.expiry || ""}</p><p>${rule.what_happened || ""}</p><p>Regra: ${rule.rule_text}</p><p><b>${statusLabel(rule.status)}</b> · ${rule.reason || ""}</p></article>`).join("");
+  const losses = (evo?.labeled_losses || []).map((row) => `<article class="card"><b>${row.symbol} · ${row.expiry} · ${row.result}</b><p>${row.pattern || "—"} · ${row.regime || "—"} · ${row.method || "—"}</p><p>${row.reason || ""}</p><p class="muted">Ferramentas: ${(row.tools_used || []).join(", ") || "nenhuma apontou o lado"}</p></article>`).join("");
+  const quarantine = (evo?.quarantine || []).map((row) => `<article class="card"><b>${row.symbol} · ${row.expiry} · ${row.pattern}</b><p>${row.regime} · ${row.method} · ${row.losses} perdas</p><p><b>${row.status}</b></p><p class="muted">${row.evidence || ""}</p></article>`).join("");
+  const tools = (evo?.tools || []).map((tool) => `<div class="flag"><span>${tool.name}<br><span class="muted">${tool.why || ""}</span></span><b>${tool.state}</b></div>`).join("");
+  const retrain = evo?.last_retrain_ms ? when(evo.last_retrain_ms) : "ainda não";
   $("view-perfil").innerHTML = `
     <div class="brand"><span class="mark">T</span> TITAN VISION AI</div>
     <h2>Auto Evolução</h2>
@@ -1252,14 +1273,22 @@ function renderPerfil() {
       <p>${evo?.change_summary || "Carregando a versão compartilhada."}</p>
       <p class="muted">${evo?.reason || ""}</p>
       <p>${forward.trades || 0} operações desde esta versão · ${forward.acertos || 0} acertos · ${forward.erros || 0} erros · acerto ${rate} · IC 95% Wilson ${wilson}</p>
+      <p>O modelo leu ${evo?.samples_learned || 0} amostras (${evo?.samples_wins || 0} wins · ${evo?.samples_losses || 0} losses). Último retreino: ${retrain}.</p>
       <p>EV ${ev} · ${forward.payout_label || "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO"}</p>
+      <p class="muted">${evo?.learning_note || ""}</p>
       <p class="muted">${evo?.disk_notice || "No plano grátis da Render o disco é efêmero: versões e aprendizado voltam ao modelo base quando o serviço reinicia. Um disco persistente exige plano pago."}</p>
       <p class="muted">${evo?.signal_note || "O cartão de sinal público não é forçado por estas regras."}</p>
     </section>
     <h3>Linha do tempo</h3>
     <section class="card">${versions || "<p class='muted'>Ainda só a versão base.</p>"}</section>
     <h3>Aprendizado</h3>
-    ${rules || "<section class='card'><p class='muted'>Nenhuma perda etiquetada ainda. Uma regra só sai de EM TESTE com evidência forward.</p></section>"}
+    <h3>Perdas etiquetadas</h3>
+    ${losses || "<section class='card'><p class='muted'>Nenhuma perda etiquetada ainda. Uma ocorrência fica em análise. A recorrência entra em quarentena.</p></section>"}
+    <h3>Quarentena</h3>
+    ${quarantine || "<section class='card'><p class='muted'>Nenhum contexto bloqueado. AGUARDAR continua sendo a saída segura.</p></section>"}
+    <h3>Ferramentas do gráfico</h3>
+    <section class="card">${tools || "<p class='muted'>O registro das ferramentas aparece quando houver uma leitura.</p>"}</section>
+    ${rules || "<section class='card'><p class='muted'>Nenhuma regra bloqueia ainda. Uma regra só sai de em análise com o portão de evidência.</p></section>"}
     <section class="acc" id="seguranca">
       <button type="button">Segurança</button>
       <div class="body">
@@ -1295,13 +1324,327 @@ function renderEstudo() {
   $("back").onclick = () => go("inicio");
 }
 
+const WHEEL_ASSETS = [
+  ["BTCUSDT.OTC", "BT", "BTC"],
+  ["ETHUSDT.OTC", "ET", "ETH"],
+  ["SOLUSDT.OTC", "SO", "SOL"],
+  ["XRPUSDT.OTC", "XR", "XRP"],
+  ["ADAUSDT.OTC", "AD", "ADA"],
+  ["EURUSD.OTC", "EU", "EUR"],
+  ["GBPUSD.OTC", "GB", "GBP"],
+  ["EURGBP.OTC", "EG", "EG"],
+  ["USDJPY.OTC", "UJ", "JPY"],
+  ["GOOGLUSDT.OTC", "GO", "GOOG"],
+];
+const WHEEL_AGENTS = ["Tendência", "S/R", "Anatomia", "Padrões", "Momentum", "Volatilidade", "Regime", "Expectativa", "Risco", "Rede"];
+const WHEEL_GLYPHS = ["↗", "≡", "▭", "✶", "M", "~", "R", "E", "!", "N"];
+const WHEEL_COLORS = ["#1E6BFF", "#00C27A", "#F28C28", "#E5484D", "#8a8a8a", "#1E6BFF", "#00FF7F", "#F28C28", "#E5484D", "#8a8a8a"];
+const WHEEL_C = 250;
+
+function deskMoney(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return "$" + n.toFixed(2);
+}
+
+function deskClock() {
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(new Date());
+}
+
+function wheelSvg() {
+  const c = WHEEL_C;
+  const at = (i, n, r) => {
+    const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
+    return [c + Math.cos(a) * r, c + Math.sin(a) * r, a];
+  };
+  const ticks = Array.from({ length: 60 }, (_, i) => {
+    const a = (i / 60) * Math.PI * 2;
+    const inner = 232;
+    const outer = i % 5 === 0 ? 246 : 240;
+    return `<line x1="${(c + Math.cos(a) * inner).toFixed(1)}" y1="${(c + Math.sin(a) * inner).toFixed(1)}" x2="${(c + Math.cos(a) * outer).toFixed(1)}" y2="${(c + Math.sin(a) * outer).toFixed(1)}" stroke="#3a3a3a" stroke-width="${i % 5 === 0 ? 2 : 1}"/>`;
+  }).join("");
+  const agents = WHEEL_AGENTS.map((name, i) => {
+    const [x, y] = at(i, 10, 92);
+    return `<line x1="${c}" y1="${c}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#243044" stroke-width="1"/><rect id="agent-${i}" data-agent="${name}" x="${(x - 15).toFixed(1)}" y="${(y - 15).toFixed(1)}" width="30" height="30" rx="8" fill="${WHEEL_COLORS[i]}" stroke="${WHEEL_COLORS[i]}" stroke-width="2"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#000000" font-size="12" font-weight="700">${WHEEL_GLYPHS[i]}</text>`;
+  }).join("");
+  const assets = WHEEL_ASSETS.map(([symbol, code, name], i) => {
+    const [x, y, a] = at(i, 10, 168);
+    const lx = c + Math.cos(a) * 206;
+    const ly = c + Math.sin(a) * 206;
+    return `<g class="asset-node" data-symbol="${symbol}"><circle id="asset-${code}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="22" fill="${WHEEL_COLORS[i]}"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#000000" font-size="12" font-weight="800">${code}</text><text x="${lx.toFixed(1)}" y="${(ly - 2).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="9">${name}</text><text id="pnl-${code}" x="${lx.toFixed(1)}" y="${(ly + 10).toFixed(1)}" text-anchor="middle" fill="#8a8a8a" font-size="8">—</text></g>`;
+  }).join("");
+  return `<svg viewBox="0 0 500 500" role="img" aria-label="TITAN WHEEL">
+    <g class="wheel-spin">${ticks}<circle cx="${c}" cy="${c}" r="214" fill="none" stroke="#1a1a1a" stroke-width="16"/><circle cx="${c}" cy="${c}" r="118" fill="none" stroke="#243044" stroke-width="1" stroke-dasharray="3 4"/>${agents}</g>
+    <g id="wheel-results"></g>
+    <circle cx="${c}" cy="${c}" r="52" fill="#000000" stroke="#1E6BFF" stroke-width="4"/>
+    <text x="${c}" y="${c - 4}" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="800">TITAN</text>
+    <text x="${c}" y="${c + 14}" text-anchor="middle" fill="#1E6BFF" font-size="10">VISION</text>
+    ${assets}
+    <line id="wheel-line" x1="${c}" y1="${c}" x2="${c}" y2="82" stroke="#F28C28" stroke-width="2" stroke-dasharray="5 4"/>
+  </svg>`;
+}
+
+function deskHtml() {
+  return `<div id="desk-root">
+    <header class="desk-head">
+      <div>
+        <div class="brand-lock"><span class="logo">T</span><div><b>TITAN</b> <em>Vision AI</em><div class="k"><span class="live-dot"></span><span id="desk-clock">${deskClock()}</span> · <span id="desk-session">—</span> · XGlobal OTC · PAPER</div></div></div>
+        <button type="button" class="btn ghost mode-toggle" id="auto-toggle">Operar ${autoBook().status}</button>
+        <button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button>
+      </div>
+      <div class="saldo"><div class="k">SALDO</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
+    </header>
+    <section class="desk-card wheel-card">
+      <div class="row"><span class="k"><span class="live-dot"></span>TITAN WHEEL · 10 AGENTES · 10 ATIVOS OTC</span><span class="k up">escaneando</span></div>
+      <div class="stat-row">
+        <div><div class="k">PARES</div><div class="num" id="st-pairs">—</div></div>
+        <div><div class="k">SINAIS/S</div><div class="num" id="st-rate">—</div></div>
+        <div><div class="k">APROVADOS</div><div class="num up" id="st-ok">—</div></div>
+        <div><div class="k">BLOQUEADOS</div><div class="num down" id="st-block">—</div></div>
+        <div><div class="k">CONSENSO</div><div class="num" id="st-consensus" style="color:#F28C28">—</div></div>
+      </div>
+      <div class="wheel-body">
+        <div class="wheel-stage">${wheelSvg()}</div>
+        <div class="verdict-block">
+          <div class="orange-box"><div class="k">TRANSMITINDO</div><b id="st-tx">—</b><div class="k" id="st-tx-rate">—</div></div>
+          <div class="k">TITAN VEREDITO</div>
+          <div id="st-pill" class="pill-xl aguardar">AGUARDAR</div>
+          <div class="k" id="st-asset">—</div>
+          <div class="k" id="st-agree">—</div>
+          <div class="orange-box">
+            <div class="k">POSIÇÃO</div>
+            <div id="st-pos-asset">—</div>
+            <div class="k">entrada <span id="st-entry">—</span> · stake <span id="st-stake">—</span> · agora <span id="st-now">—</span></div>
+            <div class="bar-track"><i id="st-exp"></i></div>
+          </div>
+          <div class="k">taxa de acerto <span id="st-hit">—</span> · melhor <span id="st-best">—</span> · cresc. <span id="st-grow">—</span></div>
+        </div>
+      </div>
+    </section>
+    <div class="desk-grid">
+      <section class="desk-card">
+        <div class="chart-head"><div><b id="chart-name">${state.symbol}</b> <span class="k" id="chart-meta">1m · OTC · last —</span></div><span class="k up" id="chart-hold">AGUARDANDO</span></div>
+        <div class="chart-wrap"><div id="live-chart"></div><div class="chart-hud"><span class="pill late" id="chart-live">ATRASADO · sem tick</span></div><div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div>
+      </section>
+      <section class="desk-card log-card">
+        <div class="row"><span class="k">$ tail -f titan.log</span><span class="k" id="log-count">0</span></div>
+        <div id="desk-log"><div class="log-empty k">Sem linhas no diário.</div></div>
+      </section>
+    </div>
+  </div>`;
+}
+
+function patchDesk() {
+  const auto = autoBook();
+  const balance = auto.account ? auto.account.balance : null;
+  const wins = Number(auto.account?.wins);
+  const losses = Number(auto.account?.losses);
+  const trades = (Number.isFinite(wins) ? wins : 0) + (Number.isFinite(losses) ? losses : 0);
+  const set = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+  set("desk-clock", deskClock());
+  const started = state.payload?.session?.started_at_ms;
+  set("desk-session", started ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(started)) : "—");
+  set("desk-balance", deskMoney(balance));
+  set("desk-growth", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}× de $20 · ${trades} trades · ${wins || 0}W/${losses || 0}L` : "—");
+  const ranked = state.payload?.scanner?.ranked || [];
+  const row = ranked.find((item) => item.symbol === state.symbol);
+  const log = state.payload?.log || [];
+  set("st-pairs", ranked.length ? String(ranked.length) : "—");
+  const recent = log.filter((item) => item.decided_at_ms && Date.now() - item.decided_at_ms < 1000);
+  set("st-rate", log.length ? String(recent.length) : "—");
+  const approved = log.filter((item) => item.action === "ENTER").length;
+  const blocked = log.filter((item) => /E<=0|cooldown|quarentena|stop diário|limite de operações/.test(item.reason || "")).length;
+  set("st-ok", log.length ? String(approved) : "—");
+  set("st-block", log.length ? String(blocked) : "—");
+  const consensus = row && row.consensus != null ? Number(row.consensus).toFixed(2) : "—";
+  set("st-consensus", consensus);
+  const votes = row?.votes || [];
+  const verdict = row?.verdict || "AGUARDAR";
+  const active = votes.filter((item) => item.vote && item.vote === (verdict === "AGUARDAR" ? row?.consensus_side : verdict));
+  const tx = active[0];
+  set("st-tx", tx ? tx.name : "—");
+  set("st-tx-rate", tx && row?.consensus != null ? Number(row.consensus).toFixed(2) : "—");
+  const pill = $("st-pill");
+  if (pill) {
+    pill.textContent = verdict;
+    pill.className = `pill-xl ${verdict === "COMPRA" ? "compra" : verdict === "VENDA" ? "venda" : "aguardar"}`;
+  }
+  set("st-asset", state.symbol);
+  set("st-agree", row && row.agreeing != null && row.consensus != null ? `${row.agreeing} agentes concordam · score ${Number(row.consensus).toFixed(2)}` : "—");
+  const open = (auto.open_trades || []).find((trade) => trade.symbol === state.symbol);
+  set("st-pos-asset", open ? open.symbol : "—");
+  set("st-entry", open ? deskMoney(open.entry_close) : "—");
+  set("st-stake", open && Number.isFinite(Number(balance)) && Number(balance) ? `${((Number(open.stake) / Number(balance)) * 100).toFixed(1)}%` : "—");
+  const nowPx = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
+  set("st-now", open && nowPx ? `${(((nowPx - open.entry_close) / open.entry_close) * (open.direction === "VENDA" ? -100 : 100)).toFixed(2)}%` : "—");
+  const exp = $("st-exp");
+  if (exp) {
+    if (open && open.opened_at_ms) {
+      const due = Number(open.opened_at_ms) + Number(open.horizon || 1) * 60000;
+      const span = Math.max(due - Number(open.opened_at_ms), 1);
+      exp.style.width = `${Math.max(0, Math.min(100, ((Date.now() - open.opened_at_ms) / span) * 100))}%`;
+    } else exp.style.width = "0";
+  }
+  const decided = trades;
+  set("st-hit", decided ? `${((wins / decided) * 100).toFixed(1)}%` : "—");
+  const best = (auto.trades || []).reduce((top, trade) => (trade.pnl != null && (top == null || trade.pnl > top) ? trade.pnl : top), null);
+  set("st-best", best == null ? "—" : deskMoney(best));
+  set("st-grow", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}×` : "—");
+  const toggle = $("auto-toggle");
+  if (toggle) {
+    toggle.textContent = `Operar ${auto.status}`;
+    toggle.classList.toggle("hidden", state.view !== "operar");
+  }
+  const sim = $("go-sim");
+  if (sim) sim.classList.toggle("hidden", state.view !== "simular");
+  paintWheelArc((auto.trades || []).map((trade) => trade.result).filter((result) => result === "WIN" || result === "LOSS").slice(0, 24));
+  const last = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
+  const prev = (state.m1 || []).filter((candle) => candle.close != null).slice(-2);
+  const chg = last != null && prev.length > 1 && prev[0].close ? `${(((last - prev[0].close) / prev[0].close) * 100).toFixed(2)}%` : "—";
+  set("chart-name", state.symbol);
+  set("chart-meta", `1m · OTC · last ${last == null ? "—" : formatPrice(state.symbol, last)} ${chg}`);
+  set("chart-hold", open ? "HOLDING" : "AGUARDANDO");
+  WHEEL_ASSETS.forEach(([symbol, code]) => {
+    const found = ranked.find((item) => item.symbol === symbol);
+    const node = $(`pnl-${code}`);
+    if (!node) return;
+    const dot = $(`asset-${code}`);
+    if (found?.pause?.paused) {
+      node.textContent = found.pause.label || "pausado";
+      node.setAttribute("fill", "#8a8a8a");
+      if (dot) dot.setAttribute("opacity", "0.35");
+    } else if (!found || found.session_pnl == null) {
+      node.textContent = "—";
+      node.setAttribute("fill", "#8a8a8a");
+      if (dot) dot.setAttribute("opacity", "1");
+    } else {
+      node.textContent = deskMoney(found.session_pnl);
+      node.setAttribute("fill", found.session_pnl >= 0 ? "#00C27A" : "#E5484D");
+      if (dot) dot.setAttribute("opacity", "1");
+    }
+    if (dot) dot.classList.toggle("asset-pulse", symbol === state.symbol && !found?.pause?.paused);
+  });
+  const idx = WHEEL_ASSETS.findIndex(([symbol]) => symbol === state.symbol);
+  const line = $("wheel-line");
+  if (line && idx >= 0) {
+    const a = -Math.PI / 2 + (idx / 10) * Math.PI * 2;
+    line.setAttribute("x1", String(WHEEL_C));
+    line.setAttribute("y1", String(WHEEL_C));
+    line.setAttribute("x2", (WHEEL_C + Math.cos(a) * 168).toFixed(1));
+    line.setAttribute("y2", (WHEEL_C + Math.sin(a) * 168).toFixed(1));
+  }
+  votes.forEach((item, i) => {
+    const box = $(`agent-${i}`);
+    if (!box) return;
+    const on = item.vote && (verdict === "AGUARDAR" ? item.vote === row?.consensus_side : item.vote === verdict);
+    box.setAttribute("stroke", on ? "#F28C28" : WHEEL_COLORS[i]);
+    box.setAttribute("stroke-width", on ? "3" : "1.5");
+  });
+  const host = $("desk-log");
+  if (host) {
+    host.innerHTML = log.length ? log.map((item, index) => {
+      const reason = item.reason || "—";
+      let kind = "aguardar";
+      let label = "AGUARDAR";
+      if (item.result === "WIN") { kind = "win"; label = "WIN"; }
+      else if (item.result === "LOSS") { kind = "loss"; label = "LOSS"; }
+      else if (item.direction === "COMPRA") { kind = "compra"; label = "COMPRA"; }
+      else if (item.direction === "VENDA") { kind = "venda"; label = "VENDA"; }
+      else if (/^PAUSA:/.test(reason)) { kind = "bloq"; label = "PAUSA"; }
+      else if (/^RETORNO:/.test(reason)) { kind = "win"; label = "RETORNO"; }
+      else if (/bloqueado|quarentena|E<=0|stop diário|limite/.test(reason)) { kind = "bloq"; label = "BLOQ"; }
+      const when = item.decided_at_ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(item.decided_at_ms)) : "—";
+      const right = item.result === "WIN" || item.result === "LOSS" ? (item.result === "WIN" ? "win" : "loss") : (item.action === "ENTER" ? "stake" : "skip");
+      return `<div class="log-row ${index === 0 ? "on" : ""}" data-symbol="${item.symbol || ""}"><span class="k">${when}</span><span class="badge-mini ${kind}">${label}</span><span><b>${item.symbol || "—"}</b><div class="k">${reason}</div></span><b class="${right === "win" ? "up" : right === "loss" ? "down" : "k"}">${right}</b></div>`;
+    }).join("") : "<div class='log-empty k'>Sem linhas no diário.<br>Sinais recusados aparecem aqui.</div>";
+    set("log-count", String(log.length));
+  }
+}
+
+function paintWheelArc(results) {
+  const host = $("wheel-results");
+  if (!host) return;
+  if (!results.length) {
+    host.innerHTML = "";
+    return;
+  }
+  const c = WHEEL_C;
+  const r = 214;
+  const step = (Math.PI * 2) / results.length;
+  host.innerHTML = results.map((result, i) => {
+    const a0 = -Math.PI / 2 + i * step + 0.02;
+    const a1 = a0 + step - 0.04;
+    const x0 = c + Math.cos(a0) * r;
+    const y0 = c + Math.sin(a0) * r;
+    const x1 = c + Math.cos(a1) * r;
+    const y1 = c + Math.sin(a1) * r;
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    const color = result === "WIN" ? "#00C27A" : "#E5484D";
+    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" fill="none" stroke="${color}" stroke-width="16"/>`;
+  }).join("");
+}
+
+function openTrace(trace, title) {
+  if (!trace) return;
+  $("sheet-title").textContent = title || "Rastro";
+  const votes = (trace.votes || []).map((item) => `<div class="flag"><span>${item.name}<br><span class="k">${item.reason || ""}</span></span><b>${item.vote}</b></div>`).join("");
+  const stages = (trace.stages || []).map((item) => `<div class="flag"><span>${item.id}. ${item.name}</span><b>${item.pass ? "passa" : "veta"}</b></div><p class="k">${item.detail || ""}</p>`).join("");
+  $("sheet-body").innerHTML = `<p><b>${trace.final || "AGUARDAR"}</b> · ${trace.reason || "—"}</p><p class="k">rede p=${trace.nn_p == null ? "—" : Number(trace.nn_p).toFixed(2)} · consenso ${trace.consensus == null ? "—" : Number(trace.consensus).toFixed(2)}</p>${stages}${votes}`;
+  $("sheet").classList.remove("hidden");
+}
+
+function bindDesk() {
+  if (!state.clockOn) {
+    state.clockOn = true;
+    setInterval(() => { const node = $("desk-clock"); if (node) node.textContent = deskClock(); }, 1000);
+  }
+  const root = $("desk");
+  if (!root || root.dataset.bound) return;
+  root.dataset.bound = "1";
+  root.addEventListener("click", async (event) => {
+    if (event.target.closest("#st-pill")) {
+      const row = (state.payload?.scanner?.ranked || []).find((item) => item.symbol === state.symbol);
+      openTrace(row?.trace, state.symbol);
+      return;
+    }
+    const logRow = event.target.closest(".log-row");
+    if (logRow) {
+      const traces = state.payload?.traces || [];
+      const found = traces.find((item) => item.symbol === logRow.dataset.symbol);
+      openTrace(found?.trace, logRow.dataset.symbol);
+      return;
+    }
+    const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
+    if (symbol) { await chooseSymbol(symbol); return; }
+    if (event.target.id === "auto-toggle") { await setAuto(!autoBook().enabled); return; }
+    if (event.target.id === "go-sim") { await startSim(); }
+  });
+}
+
+function renderDesk() {
+  if (!$("desk-root")) {
+    $("desk").innerHTML = deskHtml();
+    bindDesk();
+    mountLiveChart();
+  }
+  patchDesk();
+}
+
 function render() {
+  const deskOn = state.view === "operar" || state.view === "simular";
+  const desk = $("desk");
+  if (desk) desk.classList.toggle("hidden", !deskOn);
   ["inicio","operar","historico","radar","perfil","estudo"].forEach((name) => {
     $("view-" + name).classList.toggle("hidden", name !== state.view);
   });
   document.querySelectorAll("#dock button").forEach((button) => button.classList.toggle("on", button.dataset.go === state.view));
+  if (deskOn) renderDesk();
   if (state.view === "inicio") renderInicio();
-  if (state.view === "operar") renderOperar();
   if (state.view === "historico") renderHistorico();
   if (state.view === "radar") renderRadar();
   if (state.view === "perfil") renderPerfil();
@@ -1504,6 +1847,19 @@ async function paintSim(percent) {
   };
 }
 
+async function startSim() {
+  $("sheet-title").textContent = "Simulação";
+  $("sheet-body").innerHTML = "<p class='muted'>Simulando com os fechamentos reais…</p>";
+  $("sheet").classList.remove("hidden");
+  try {
+    await api("/api/paper/simulate", { method: "POST" });
+    await paintSim();
+    await refresh();
+  } catch (err) {
+    $("sheet-body").innerHTML = `<p>${err.message || "Não foi possível simular com os fechamentos reais."}</p>`;
+  }
+}
+
 async function openSim() {
   $("sheet-title").textContent = "Simulação";
   $("sheet-body").innerHTML = "<p class='muted'>Lendo operações reais…</p>";
@@ -1526,19 +1882,14 @@ async function scan() {
 }
 
 function bootRoute() {
-  const name = (location.hash || "#inicio").slice(1).split("&")[0];
-  if ($( "view-" + name)) state.view = name;
+  let name = (location.hash || "#operar").slice(1).split("&")[0];
+  if (name === "inicio") name = "operar";
+  if (name === "simular" || $("view-" + name)) state.view = name;
   state.configOpen = location.hash.includes("config=1") || location.search.includes("config=1");
   document.querySelectorAll("#dock button").forEach((button) => {
     button.onclick = () => go(button.dataset.go);
   });
   $("sheet-close").onclick = () => $("sheet").classList.add("hidden");
-  $("confirm-no").onclick = () => $("confirm").classList.add("hidden");
-  $("confirm-yes").onclick = async () => {
-    await api("/api/paper/reset", { method: "POST" });
-    $("confirm").classList.add("hidden");
-    await refresh();
-  };
 }
 
 bootRoute();
@@ -1585,4 +1936,45 @@ setInterval(() => {
   if (state.view !== "operar") return;
   fetch("/api/heartbeat").catch(() => {});
 }, 20000);
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+const LOADED_VERSION = document.querySelector('meta[name="titan-version"]')?.content || "";
+function showUpdatedToast() {
+  if (sessionStorage.getItem("titan.updated") !== "1") return;
+  sessionStorage.removeItem("titan.updated");
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.textContent = "Atualizado";
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 2200);
+}
+function reloadForUpdate() {
+  if (sessionStorage.getItem("titan.reloading") === "1") return;
+  sessionStorage.setItem("titan.reloading", "1");
+  sessionStorage.setItem("titan.updated", "1");
+  location.reload();
+}
+async function checkAppVersion() {
+  if (!LOADED_VERSION) return;
+  try {
+    const response = await fetch("/api/version", { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.commit && data.commit !== LOADED_VERSION) reloadForUpdate();
+  } catch (err) { /* offline: fica na versão em cache */ }
+}
+const justReloaded = sessionStorage.getItem("titan.reloading") === "1";
+sessionStorage.removeItem("titan.reloading");
+showUpdatedToast();
+checkAppVersion();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkAppVersion();
+});
+setInterval(checkAppVersion, 60000);
+if ("serviceWorker" in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (refreshing || justReloaded) return;
+    refreshing = true;
+    reloadForUpdate();
+  });
+  navigator.serviceWorker.register("/sw.js?v=" + encodeURIComponent(LOADED_VERSION || "dev")).catch(() => {});
+}

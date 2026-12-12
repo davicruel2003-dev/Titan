@@ -1,0 +1,112 @@
+[
+  {
+    "id": "tendencia",
+    "name": "Tendência",
+    "mission": "Dizer se o preço anda numa direção e votar só a favor dela.",
+    "tools": ["trendline", "ema", "sma", "macd", "adx", "channel"],
+    "inputs": ["close", "regime"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["trend"],
+    "muted_regimes": ["range", "volatility"],
+    "default_weight": 1.0
+  },
+  {
+    "id": "sr",
+    "name": "S/R",
+    "mission": "Votar a favor de um retorno ao nível quando o preço está na borda de suporte ou resistência.",
+    "tools": ["sr", "fibonacci", "pivots", "donchian"],
+    "inputs": ["high", "low", "close", "regime"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["range", "trend"],
+    "muted_regimes": ["volatility"],
+    "default_weight": 1.0
+  },
+  {
+    "id": "anatomia",
+    "name": "Anatomia de vela",
+    "mission": "Ler corpo e pavios. Sem amplitude, abster.",
+    "tools": ["anatomy"],
+    "inputs": ["open", "high", "low", "close"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["trend", "range", "volatility"],
+    "muted_regimes": [],
+    "default_weight": 0.6
+  },
+  {
+    "id": "padroes",
+    "name": "Padrões",
+    "mission": "Reconhecer engolfo, pin bar, doji, martelo, estrela, inside, outside e três soldados ou corvos.",
+    "tools": ["engulfing", "pin_bar", "doji", "hammer", "shooting_star", "inside_bar", "outside_bar", "three_soldiers", "three_crows"],
+    "inputs": ["open", "high", "low", "close", "pattern"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["range", "trend"],
+    "muted_regimes": ["volatility"],
+    "default_weight": 0.8
+  },
+  {
+    "id": "momentum",
+    "name": "Momentum",
+    "mission": "Ler RSI e estocástico. No extremo de uma tendência, ficar mudo.",
+    "tools": ["rsi", "stoch"],
+    "inputs": ["close", "high", "low", "regime"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["range"],
+    "muted_regimes": ["trend"],
+    "default_weight": 0.8
+  },
+  {
+    "id": "volatilidade",
+    "name": "Volatilidade",
+    "mission": "Medir ATR, bandas e volume. Sem volume, não inventar VWAP.",
+    "tools": ["atr", "bollinger", "keltner", "volume"],
+    "inputs": ["high", "low", "close", "volume", "regime"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["volatility", "range"],
+    "muted_regimes": [],
+    "default_weight": 0.7
+  },
+  {
+    "id": "regime",
+    "name": "Regime",
+    "mission": "Classificar tendência, lateral ou volatilidade e só votar quando o regime é claro.",
+    "tools": ["regime"],
+    "inputs": ["high", "low", "close"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["trend", "range", "volatility"],
+    "muted_regimes": ["desconhecido"],
+    "default_weight": 0.5
+  },
+  {
+    "id": "expectativa",
+    "name": "Expectativa",
+    "mission": "Calcular E = p·payout − (1−p) com p no limite inferior de Wilson. Sem p, abster.",
+    "tools": [],
+    "inputs": ["wilson_lb", "payout"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["trend", "range", "volatility"],
+    "muted_regimes": [],
+    "default_weight": 1.0
+  },
+  {
+    "id": "risco",
+    "name": "Portão de risco",
+    "mission": "Não votar um lado. O portão de risco veta depois, no estágio g.",
+    "tools": [],
+    "inputs": ["balance", "open_trades", "settled"],
+    "vote": "ABSTAIN. O veto fica no estágio de risco.",
+    "trusted_regimes": ["trend", "range", "volatility"],
+    "muted_regimes": [],
+    "default_weight": 1.0
+  },
+  {
+    "id": "rede",
+    "name": "Rede neural",
+    "mission": "Traduzir a probabilidade calibrada do estudo congelado num lado. Não reajusta pesos no pedido.",
+    "tools": [],
+    "inputs": ["p_up", "threshold"],
+    "vote": "BUY, SELL ou ABSTAIN, com confiança e uma frase.",
+    "trusted_regimes": ["trend", "range", "volatility"],
+    "muted_regimes": [],
+    "default_weight": 1.0
+  }
+]

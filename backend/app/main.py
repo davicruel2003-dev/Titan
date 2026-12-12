@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -26,6 +26,12 @@ from .store import Store
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
 DATA = Path(os.environ.get("TITAN_DATA_DIR", ROOT / "backend" / "data")) / "titan.db"
+SHELL_PATHS = {"/", "/sw.js", "/manifest.webmanifest", "/static/app.js", "/static/app.css", "/static/lightweight-charts.js"}
+
+
+def app_commit() -> str:
+    commit = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()
+    return commit or "dev"
 
 
 class SelectBody(BaseModel):
@@ -70,6 +76,14 @@ def build_app(store: Store | None = None) -> FastAPI:
 
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
     app.add_middleware(PasswordGate)
+
+    @app.middleware("http")
+    async def shell_cache(request, call_next):
+        response = await call_next(request)
+        if request.url.path in SHELL_PATHS:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
 
     @app.get("/healthz")
@@ -78,7 +92,18 @@ def build_app(store: Store | None = None) -> FastAPI:
 
     @app.get("/")
     def index():
-        return FileResponse(FRONTEND / "index.html")
+        version = app_commit()
+        html = (FRONTEND / "index.html").read_text(encoding="utf-8")
+        html = html.replace('href="/manifest.webmanifest"', f'href="/manifest.webmanifest?v={version}"')
+        html = html.replace('href="/static/app.css"', f'href="/static/app.css?v={version}"')
+        html = html.replace('src="/static/lightweight-charts.js"', f'src="/static/lightweight-charts.js?v={version}"')
+        html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={version}"')
+        html = html.replace("<head>", f'<head>\n  <meta name="titan-version" content="{version}" />', 1)
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/version")
+    def version():
+        return {"commit": app_commit()}
 
     @app.get("/sw.js")
     def service_worker():
@@ -121,6 +146,8 @@ def build_app(store: Store | None = None) -> FastAPI:
         if interval not in ("1m", "5m", "15m", "30m", "1h"):
             raise HTTPException(status_code=400, detail="intervalo inválido")
         app.state.hub.interval = interval
+        if interval == "1m":
+            app.state.hub.ensure_recent_candles(symbol, 120)
         frames = app.state.hub._frames(symbol, interval)
         if day:
             frames = [c for c in frames if session_day(c.open_time_ms) == day]
@@ -196,9 +223,13 @@ def build_app(store: Store | None = None) -> FastAPI:
     def auto_set(body: AutoBody):
         return app.state.hub.auto.set_enabled(body.enabled)
 
+    @app.post("/api/paper/simulate")
+    def simulate_paper():
+        return app.state.hub.start_paper_simulation(int(time.time() * 1000))
+
     @app.post("/api/paper/reset")
     def reset_paper():
-        return app.state.hub.store.reset_simulation()
+        return app.state.hub.start_paper_simulation(int(time.time() * 1000))
 
     @app.post("/api/experimental/open")
     def open_experimental(body: ExperimentalOpenBody):

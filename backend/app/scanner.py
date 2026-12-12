@@ -10,6 +10,9 @@ from .auto_paper import (
     FIXED_STAKE,
     UNCERTIFIED_LABEL,
 )
+from .chart_tools import usefulness
+from .decision_protocol import run_protocol
+from .desk import wilson_lower
 from .probability import expected_value
 from .safety import ASSETS, REAL_ORDERS
 
@@ -22,6 +25,13 @@ PAUSE_REASON = "pausa após 3 perdas seguidas"
 TREND_REASON = "tendência indefinida"
 PROB_REASON = "probabilidade abaixo do limite"
 PRICE_REASON = "sem preço real"
+
+
+def _pnl(trades: list[dict], symbol: str) -> float | None:
+    rows = [trade for trade in trades if trade.get("symbol") == symbol and trade.get("result") and trade.get("pnl") is not None]
+    if not rows:
+        return None
+    return sum(float(trade.get("pnl") or 0) for trade in rows)
 
 
 def _ema_last(values: list[float], length: int) -> float | None:
@@ -126,10 +136,18 @@ class Scanner:
     def scan(self, hub, now_ms: int, force: bool = False) -> dict:
         if not force and self._last_ms and 0 <= int(now_ms) - self._last_ms < 1000:
             return self.view()
+        if getattr(hub, "evolution", None) is not None:
+            hub.evolution.ensure_consensus_shadow()
         enabled = bool(hub.auto.store.auto_enabled())
         trades = hub.auto.store.settled_auto_trades()
         open_symbols = {trade["symbol"] for trade in hub.auto.store.open_auto_trades()}
         self._log_new_settlements(hub, trades)
+        hub._tool_stats = usefulness(hub.store.learning_samples())
+        loss_context: dict[str, str] = {}
+        for sample in hub.store.learning_samples():
+            if sample.get("result") == "LOSS" and sample.get("context_key"):
+                loss_context[sample["symbol"]] = sample["context_key"]
+        hub._loss_context = loss_context
         panels = {interval: hub.probability_panel(interval) for interval in EXPIRIES}
         ranked = []
         for symbol in ASSETS:
@@ -214,13 +232,40 @@ class Scanner:
             price = float(forming["close"])
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
         paused = pause_until(trades, symbol, int(now_ms))
-        direction, reason, expiry, ev = self._decide(probs, threshold, closes, price, fresh, paused, enabled)
         evo = getattr(hub, "evolution", None)
-        if evo is not None and direction:
-            blocked = evo.blocks(direction, closes.get("15m") or [], closes.get("1m") or [], fresh, int(now_ms))
-            if blocked:
-                direction = None
-                reason = blocked
+        row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
+        tool_rows = [
+            {"open": candle.open, "high": candle.high, "low": candle.low, "close": candle.close, "volume": candle.volume}
+            for candle in (hub._frames(symbol, "1m")[-80:])
+        ]
+        decision = run_protocol({
+            "symbol": symbol,
+            "rows": tool_rows,
+            "stats": getattr(hub, "_tool_stats", None) or {},
+            "wilson_lb": wilson_lower(row1),
+            "p_up": probs.get("1m"),
+            "threshold": threshold,
+            "probs": probs,
+            "enabled": enabled,
+            "fresh": fresh,
+            "price": price,
+            "now_ms": int(now_ms),
+            "settled": trades,
+            "open_trades": hub.auto.store.open_auto_trades(),
+            "balance": float(hub.auto.store.auto_account().get("balance") or 0),
+            "blocked_keys": evo.blocked_keys() if evo is not None else set(),
+            "loss_context_key": (getattr(hub, "_loss_context", {}) or {}).get(symbol),
+        })
+        if not hasattr(hub, "_tool_context"):
+            hub._tool_context = {}
+        hub._tool_context[symbol] = {"context_key": decision["trace"].get("context_key")}
+        direction = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
+        reason = decision["reason"]
+        expiry = decision["expiry"]
+        ev = decision["trace"].get("expectancy")
+        pause_info = decision["pause"]
+        resume_note = pause_info["reason"] if pause_info.get("resumed") and paused is None else None
+        trace = decision["trace"]
         state = "ESPERANDO"
         if has_open:
             state = "OPERANDO"
@@ -228,6 +273,10 @@ class Scanner:
         elif paused is not None:
             state = "PAUSADO"
             reason = PAUSE_REASON
+            direction = None
+        elif pause_info.get("paused") and risk != "stop diário 3%":
+            state = "PAUSADO"
+            reason = pause_info["reason"]
             direction = None
         action = "SKIP"
         trade_id = None
@@ -254,6 +303,8 @@ class Scanner:
             else:
                 reason = opened.get("reason") or reason
                 direction = None if not opened.get("opened") else direction
+        if resume_note and state != "PAUSADO":
+            self._remember(hub, symbol, int(now_ms), probs, expiry, "SKIP", None, resume_note, None, None)
         self._remember(
             hub,
             symbol,
@@ -265,6 +316,7 @@ class Scanner:
             reason,
             price if action == "ENTER" else None,
             trade_id,
+            trace,
         )
         return {
             "symbol": symbol,
@@ -275,8 +327,17 @@ class Scanner:
             "best_expiry": expiry,
             "estimated_ev": ev,
             "direction": direction if state == "OPERANDO" else None,
+            "verdict": direction or "AGUARDAR",
             "threshold": threshold,
             "stake": FIXED_STAKE,
+            "votes": decision["votes"],
+            "consensus": decision["consensus"],
+            "agreeing": decision["agreeing"],
+            "trace": trace,
+            "expectancy": trace.get("expectancy"),
+            "pattern": trace.get("pattern") or (trace.get("stages") or [{}])[0].get("pattern"),
+            "session_pnl": _pnl(trades, symbol),
+            "pause": pause_info,
         }
 
     def _decide(self, probs, threshold, closes, price, fresh, paused, enabled):
@@ -305,7 +366,7 @@ class Scanner:
             return None, TREND_REASON, expiry, ev
         return None, PROB_REASON, expiry, ev
 
-    def _remember(self, hub, symbol, now_ms, probs, expiry, action, direction, reason, entry, trade_id) -> None:
+    def _remember(self, hub, symbol, now_ms, probs, expiry, action, direction, reason, entry, trade_id, trace=None) -> None:
         signature = (action, direction, reason, expiry)
         if self._signature.get(symbol) == signature and action != "ENTER":
             return
@@ -327,3 +388,5 @@ class Scanner:
                 "trade_id": trade_id,
             }
         )
+        if trace is not None:
+            hub.store.add_trace({"decided_at_ms": now_ms, "symbol": symbol, "verdict": direction or "AGUARDAR", "reason": reason or "", "trace": trace})

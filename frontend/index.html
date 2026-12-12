@@ -12,31 +12,23 @@
 </head>
 <body>
   <div class="phone">
-    <main id="view-inicio" class="view"></main>
+    <div id="desk"></div>
+    <main id="view-inicio" class="view hidden"></main>
     <main id="view-operar" class="view hidden"></main>
     <main id="view-historico" class="view hidden"></main>
     <main id="view-radar" class="view hidden"></main>
     <main id="view-perfil" class="view hidden"></main>
     <main id="view-estudo" class="view hidden"></main>
     <nav class="dock" id="dock">
-      <button type="button" data-go="inicio" class="on"><span class="ico">⌂</span>Início</button>
-      <button type="button" data-go="operar"><span class="ico">⌁</span>Operar</button>
-      <button type="button" data-go="radar"><span class="ico">◎</span>Radar</button>
-      <button type="button" data-go="perfil"><span class="ico">☺</span>Auto Evolução</button>
+      <button type="button" data-go="operar" class="on">OPERAR</button>
+      <button type="button" data-go="simular">SIMULAR</button>
+      <button type="button" data-go="perfil">Auto Evolução</button>
     </nav>
   </div>
   <div id="sheet" class="sheet hidden">
     <div class="sheet-card">
       <header><b id="sheet-title">Ativos</b><button type="button" id="sheet-close">Fechar</button></header>
       <div id="sheet-body"></div>
-    </div>
-  </div>
-  <div id="confirm" class="sheet hidden">
-    <div class="sheet-card">
-      <h2>Resetar paper</h2>
-      <p>Volta o saldo simulado e o paper automático para US$ 20 e apaga as operações paper. Candles, estudo e controles não mudam. A meta de US$ 1.000 continua bloqueada.</p>
-      <button type="button" id="confirm-yes" class="btn solid">Confirmar reset</button>
-      <button type="button" id="confirm-no" class="btn ghost">Cancelar</button>
     </div>
   </div>
   <script src="/static/lightweight-charts.js"></script>
