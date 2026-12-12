@@ -44,6 +44,10 @@ class RollbackBody(BaseModel):
     version: str
 
 
+class AutoBody(BaseModel):
+    enabled: bool
+
+
 def build_app(store: Store | None = None) -> FastAPI:
     db = store or Store(DATA)
 
@@ -175,6 +179,14 @@ def build_app(store: Store | None = None) -> FastAPI:
     @app.get("/api/experimental")
     def experimental():
         return app.state.hub.experimental.state()
+
+    @app.get("/api/auto")
+    def auto_state():
+        return app.state.hub.auto.state()
+
+    @app.post("/api/auto")
+    def auto_set(body: AutoBody):
+        return app.state.hub.auto.set_enabled(body.enabled)
 
     @app.post("/api/paper/reset")
     def reset_paper():

@@ -34,6 +34,8 @@ button { min-height: 48px; }
 .muted { color: var(--muted); font-size: 13px; }
 .btn { width: 100%; border-radius: 14px; border: 0; padding: 0 16px; }
 .btn.solid { background: var(--green); color: #04140c; font-weight: 700; }
+.btn.auto-on { background: #00ff7f; color: #000000; font-weight: 700; }
+.btn.auto-off { background: #000000; color: #00ff7f; border: 1px solid #00ff7f; font-weight: 700; }
 .btn.ghost { background: var(--card-2); color: var(--ink); border: 1px solid var(--line); }
 .btn.down { background: var(--down); color: #fff; font-weight: 700; }
 .btn.buy { background: var(--green); color: #04140c; font-weight: 700; }

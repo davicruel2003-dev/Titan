@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .auto_paper import AutoPaper
 from .candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
 from .engine import decide
 from .experimental import ExperimentalLedger
@@ -53,6 +54,7 @@ class Hub:
         self.limit = load_limit()
         self.paper = PaperEngine(store)
         self.experimental = ExperimentalLedger(store)
+        self.auto = AutoPaper(store)
         self.interval = "1m"
         self._prob_cache = {}
         self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
@@ -107,68 +109,90 @@ class Hub:
 
     def _on_closed_m1(self, candle: Candle) -> None:
         self._touch_experimental(candle)
+        decision = {"signal": "AGUARDAR", "approved": False}
+        _quality_now, fresh = self._quality(candle.symbol)
         spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
         interval = spec.get("timeframe") or "5m"
         bar = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}[interval]
-        if (candle.open_time_ms + 60_000) % bar != 0:
-            return
-        frames = self._frames(candle.symbol, interval)
-        if len(frames) < 30:
-            return
-        quality, _fresh = self._quality(candle.symbol)
-        decision = decide(
-            candle.symbol,
-            np.array([c.open for c in frames]),
-            np.array([c.high for c in frames]),
-            np.array([c.low for c in frames]),
-            np.array([c.close for c in frames]),
-            spec,
-            quality,
+        aligned = (candle.open_time_ms + 60_000) % bar == 0
+        if aligned:
+            frames = self._frames(candle.symbol, interval)
+            if len(frames) >= 30:
+                quality, fresh = self._quality(candle.symbol)
+                decision = decide(
+                    candle.symbol,
+                    np.array([c.open for c in frames]),
+                    np.array([c.high for c in frames]),
+                    np.array([c.low for c in frames]),
+                    np.array([c.close for c in frames]),
+                    spec,
+                    quality,
+                )
+                decision["decided_at_ms"] = candle.received_at_ms
+                decision["close_at_decision"] = frames[-1].close
+                decision_id = self.store.add_decision(
+                    {
+                        "decided_at_ms": candle.received_at_ms,
+                        "symbol": candle.symbol,
+                        "interval": interval,
+                        "horizon": int(decision["horizon"]),
+                        "signal": decision["signal"],
+                        "p_up": decision["p_up"],
+                        "p_down": decision["p_down"],
+                        "confidence": decision["confidence"],
+                        "consensus": decision["consensus"],
+                        "regime": decision["regime"],
+                        "data_quality": quality,
+                        "justification": decision["justification"],
+                        "model_version": self.artifact.get("protocol_sha256"),
+                        "features": {"close": frames[-1].close, "n": len(frames)},
+                        "votes": decision["votes"],
+                        "provenance": "LIVE_WS",
+                        "close_at_decision": frames[-1].close,
+                    }
+                )
+                self.decisions[candle.symbol] = decision
+                self._settle_due(candle)
+                if decision["signal"] in ("COMPRA", "VENDA"):
+                    approved = [s for s, row in (self.artifact.get("assets") or {}).items() if row.get("approved")]
+                    open_symbols = [t["symbol"] for t in self.store.open_trades()]
+                    try:
+                        asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
+                    except RuntimeError:
+                        pass
+                    self.paper.try_open(
+                        decision_id=decision_id,
+                        symbol=candle.symbol,
+                        direction=decision["signal"],
+                        approved=bool(decision["approved"]),
+                        now_ms=candle.received_at_ms,
+                        horizon=int(decision["horizon"]),
+                        entry_close=frames[-1].close,
+                        open_symbols=open_symbols,
+                        correlations=self.artifact.get("correlations") or {},
+                        day_key=session_day(candle.open_time_ms),
+                    )
+        self._auto_consider(candle, decision, fresh)
+
+    def _auto_consider(self, candle: Candle, decision: dict, fresh: bool) -> None:
+        panel = {row["symbol"]: row for row in self.probability_panel("1m")["rows"]}
+        row = panel.get(candle.symbol) or {}
+        live = bool(row.get("live_probability"))
+        suggestion = row.get("model_suggestion") if live else "AGUARDAR"
+        self.auto.on_candle(
+            symbol=candle.symbol,
+            certified_signal=decision.get("signal"),
+            certified=bool(decision.get("approved")),
+            suggestion=suggestion,
+            fresh=bool(fresh),
+            source=candle.source,
+            entry_close=candle.close,
+            now_ms=candle.received_at_ms,
+            interval="1m",
+            horizon=1,
+            complete=bool(candle.complete and candle.integrity_ok),
+            has_live_probability=live,
         )
-        decision["decided_at_ms"] = candle.received_at_ms
-        decision["close_at_decision"] = frames[-1].close
-        decision_id = self.store.add_decision(
-            {
-                "decided_at_ms": candle.received_at_ms,
-                "symbol": candle.symbol,
-                "interval": interval,
-                "horizon": int(decision["horizon"]),
-                "signal": decision["signal"],
-                "p_up": decision["p_up"],
-                "p_down": decision["p_down"],
-                "confidence": decision["confidence"],
-                "consensus": decision["consensus"],
-                "regime": decision["regime"],
-                "data_quality": quality,
-                "justification": decision["justification"],
-                "model_version": self.artifact.get("protocol_sha256"),
-                "features": {"close": frames[-1].close, "n": len(frames)},
-                "votes": decision["votes"],
-                "provenance": "LIVE_WS",
-                "close_at_decision": frames[-1].close,
-            }
-        )
-        self.decisions[candle.symbol] = decision
-        self._settle_due(candle)
-        if decision["signal"] in ("COMPRA", "VENDA"):
-            approved = [s for s, row in (self.artifact.get("assets") or {}).items() if row.get("approved")]
-            open_symbols = [t["symbol"] for t in self.store.open_trades()]
-            try:
-                asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
-            except RuntimeError:
-                pass
-            self.paper.try_open(
-                decision_id=decision_id,
-                symbol=candle.symbol,
-                direction=decision["signal"],
-                approved=bool(decision["approved"]),
-                now_ms=candle.received_at_ms,
-                horizon=int(decision["horizon"]),
-                entry_close=frames[-1].close,
-                open_symbols=open_symbols,
-                correlations=self.artifact.get("correlations") or {},
-                day_key=session_day(candle.open_time_ms),
-            )
 
     def _touch_experimental(self, candle: Candle) -> None:
         bars = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
@@ -321,6 +345,7 @@ class Hub:
             "forming": {s: b.snapshot_forming() for s, b in self.builders.items()},
             "probabilities": self.probability_panel(self.interval),
             "experimental": self.experimental.state(),
+            "auto": self.auto.state(),
             "interval": self.interval,
             "limit": None
             if self.limit is None
@@ -342,10 +367,11 @@ class Hub:
         for symbol in ASSETS:
             row = dict((assets.get(symbol) or {}).get(interval) or {})
             if not row:
-                rows.append({"symbol": symbol, "interval": interval, "suggestion": "AGUARDAR", "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)", "p_up": None, "p_down": None, "certified_signal": "AGUARDAR"})
+                rows.append({"symbol": symbol, "interval": interval, "suggestion": "AGUARDAR", "model_suggestion": "AGUARDAR", "live_probability": False, "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)", "p_up": None, "p_down": None, "certified_signal": "AGUARDAR"})
                 continue
             frames = self._frames(symbol, interval)
             if len(frames) >= 80:
+                row["_live"] = True
                 row["p_up"] = latest_probability(
                     np.array([c.open_time_ms for c in frames]),
                     np.array([c.open for c in frames]),
@@ -357,7 +383,11 @@ class Hub:
                 )
                 row["p_down"] = 1.0 - row["p_up"]
             view = with_suggestion(row, payout)
+            model = with_suggestion(row, None)
             view["symbol"] = symbol
+            view["model_suggestion"] = model["suggestion"]
+            view["model_reason"] = model.get("reason")
+            view["live_probability"] = bool(row.get("_live"))
             view["reliability"] = row.get("reliability") or []
             view["holdout_suggestions"] = row.get("holdout_suggestions")
             view["walkforward_suggestions"] = row.get("walkforward_suggestions")

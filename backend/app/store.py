@@ -136,6 +136,40 @@ class Store:
               entry_close REAL NOT NULL,
               interval TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS auto_mode (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              enabled INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auto_account (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              balance REAL NOT NULL,
+              peak REAL NOT NULL,
+              stake REAL NOT NULL,
+              wins INTEGER NOT NULL,
+              losses INTEGER NOT NULL,
+              ties INTEGER NOT NULL,
+              status TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auto_trades (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              symbol TEXT NOT NULL,
+              direction TEXT NOT NULL,
+              stake REAL NOT NULL,
+              label TEXT NOT NULL,
+              certified INTEGER NOT NULL,
+              payout_source TEXT NOT NULL,
+              payout_rate REAL,
+              payout_label TEXT NOT NULL,
+              result TEXT,
+              pnl REAL,
+              balance_after REAL,
+              opened_at_ms INTEGER NOT NULL,
+              closed_at_ms INTEGER,
+              horizon INTEGER NOT NULL,
+              entry_close REAL NOT NULL,
+              interval TEXT NOT NULL,
+              signal_source TEXT NOT NULL
+            );
             """
         )
         self._conn.commit()
@@ -284,8 +318,16 @@ class Store:
                 (20.0, 0.40),
             )
             self._conn.commit()
-        self.audit("paper_reset", {"balance": 20.0, "experimental": 20.0})
-        return {"paper": self.account(), "experimental": self.experimental_account()}
+        self.ensure_auto()
+        with self._lock:
+            self._conn.execute("DELETE FROM auto_trades")
+            self._conn.execute(
+                "UPDATE auto_account SET balance=?, peak=?, stake=?, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1",
+                (20.0, 20.0, 1.0),
+            )
+            self._conn.commit()
+        self.audit("paper_reset", {"balance": 20.0, "experimental": 20.0, "auto": 20.0})
+        return {"paper": self.account(), "experimental": self.experimental_account(), "auto": self.auto_account()}
 
     def account(self) -> dict:
         self.ensure_account()
@@ -351,6 +393,105 @@ class Store:
         with self._lock:
             self._conn.execute(
                 """UPDATE paper_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=? WHERE id=?""",
+                (result, pnl, balance_after, closed_at_ms, trade_id),
+            )
+            self._conn.commit()
+
+    def recent_audit(self, kind: str | None = None, limit: int = 30) -> list[dict]:
+        with self._lock:
+            if kind:
+                rows = self._conn.execute(
+                    "SELECT * FROM audit WHERE kind=? ORDER BY id DESC LIMIT ?", (kind, limit)
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        found = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item["payload_json"])
+            found.append(item)
+        return found
+
+    def ensure_auto(self) -> None:
+        with self._lock:
+            mode = self._conn.execute("SELECT id FROM auto_mode WHERE id=1").fetchone()
+            if not mode:
+                self._conn.execute("INSERT INTO auto_mode (id, enabled) VALUES (1, 0)")
+            row = self._conn.execute("SELECT id FROM auto_account WHERE id=1").fetchone()
+            if not row:
+                self._conn.execute(
+                    "INSERT INTO auto_account (id, balance, peak, stake, wins, losses, ties, status) VALUES (1, 20, 20, 1, 0, 0, 0, 'ATIVA')"
+                )
+            self._conn.commit()
+
+    def auto_enabled(self) -> bool:
+        self.ensure_auto()
+        with self._lock:
+            row = self._conn.execute("SELECT enabled FROM auto_mode WHERE id=1").fetchone()
+        return bool(int(row["enabled"]))
+
+    def set_auto_enabled(self, enabled: bool) -> None:
+        self.ensure_auto()
+        with self._lock:
+            self._conn.execute("UPDATE auto_mode SET enabled=? WHERE id=1", (1 if enabled else 0,))
+            self._conn.commit()
+
+    def auto_account(self) -> dict:
+        self.ensure_auto()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM auto_account WHERE id=1").fetchone()
+        return dict(row)
+
+    def save_auto_account(self, fields: dict) -> None:
+        self.ensure_auto()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE auto_account SET balance=?, peak=?, stake=?, wins=?, losses=?, ties=?, status=? WHERE id=1",
+                (
+                    fields["balance"], fields["peak"], fields["stake"], fields["wins"],
+                    fields["losses"], fields["ties"], fields["status"],
+                ),
+            )
+            self._conn.commit()
+
+    def add_auto_trade(self, trade: dict) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO auto_trades (
+                    symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
+                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    trade["symbol"], trade["direction"], trade["stake"], trade["label"],
+                    1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
+                    trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
+                    trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
+                    trade["interval"], trade["signal_source"],
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def open_auto_trades(self) -> list[dict]:
+        self.ensure_auto()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def auto_trades(self, limit: int = 80) -> list[dict]:
+        self.ensure_auto()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM auto_trades ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def settle_auto_trade(self, trade_id: int, result: str, pnl: float | None, balance_after: float, closed_at_ms: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE auto_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=? WHERE id=?",
                 (result, pnl, balance_after, closed_at_ms, trade_id),
             )
             self._conn.commit()

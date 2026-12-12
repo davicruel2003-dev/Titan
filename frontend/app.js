@@ -160,8 +160,38 @@ function statsOf(trades) {
   return { n: closed.length, wins, pnl, rate: closed.length ? wins / closed.length : 0 };
 }
 
+function autoBook() {
+  return state.payload?.auto || {
+    status: "OFF",
+    enabled: false,
+    account: { balance: 20 },
+    open_trades: [],
+    trades: [],
+    stake: 1,
+    goal_120: 120,
+    goal_1000_locked: true,
+    assumed_payout_label: "PAYOUT SUPOSITO 80% — NÃO AUTENTICADO",
+    payout_autenticado: "NÃO AUTENTICADO",
+  };
+}
+
+function tradeLine(trade) {
+  const label = trade.label ? ` · ${trade.label}` : "";
+  return `<div class="flag"><span>${trade.symbol} ${trade.direction}${label}</span><b>${trade.result || "aberta"}</b></div>`;
+}
+
+async function setAuto(enabled) {
+  await api("/api/auto", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  await refresh();
+}
+
 function renderInicio() {
   const paper = state.payload?.paper?.account || { balance: 20 };
+  const auto = autoBook();
   const goal = 120;
   const progress = Math.max(0, Math.min(1, (Number(paper.balance) - 20) / (goal - 20)));
   const dash = 251.3;
@@ -182,6 +212,7 @@ function renderInicio() {
         </svg>
         <div class="arc-label"><span class="muted">Saldo paper</span><strong>${money(paper.balance)}</strong><span class="muted">rumo a ${money(goal)}</span></div>
       </div>
+      <p class="muted">Operar automático ${auto.status} · saldo paper automático ${money(auto.account.balance)} · meta US$ 120 · US$ 1.000 bloqueada</p>
       <div class="split">
         <button type="button" class="btn ghost" id="go-reset">Resetar paper</button>
         <button type="button" class="btn solid" id="go-sim">Simular</button>
@@ -221,10 +252,25 @@ function renderOperar() {
   const row = rowFor(state.symbol);
   const guess = localSuggestion(row);
   const paper = state.payload?.paper?.account || { balance: 20 };
+  const auto = autoBook();
   const disabled = guess.suggestion === "AGUARDAR";
   const open = state.configOpen ? "open" : "";
+  const opened = auto.open_trades || [];
+  const recent = (auto.trades || []).slice(0, 8);
   $("view-operar").innerHTML = `
-    <div class="topbar"><div class="brand"><span class="mark">T</span> TITAN</div><b>${money(paper.balance)}</b></div>
+    <div class="topbar"><div class="brand"><span class="mark">T</span> TITAN</div><b>${money(auto.account.balance)}</b></div>
+    <button type="button" class="btn ${auto.enabled ? "auto-on" : "auto-off"}" id="auto-toggle">Operar ${auto.status}</button>
+    <section class="card">
+      <div class="row"><span class="badge">PAPER</span><b>${auto.status}</b></div>
+      <p><span class="muted">Saldo paper</span> <strong>${money(auto.account.balance)}</strong></p>
+      <p class="muted">Começa em US$ 20. Meta US$ 120. Meta de US$ 1.000 bloqueada.</p>
+      <p class="muted">Stake fixa ${money(auto.stake || 1)}. ${auto.assumed_payout_label}. Payout autenticado: ${auto.payout_autenticado}.</p>
+      <p class="muted">Sugestão sem certificado entra como TESTE — NÃO CERTIFICADO. AGUARDAR não opera.</p>
+      <h3>Abertas</h3>
+      ${opened.length ? opened.map(tradeLine).join("") : "<p class='muted'>Nenhuma operação paper aberta.</p>"}
+      <h3>Histórico</h3>
+      ${recent.length ? recent.map(tradeLine).join("") : "<p class='muted'>Sem histórico do paper automático.</p>"}
+    </section>
     <div class="row" style="margin-top:8px">
       <div><b>${state.symbol}</b><div class="muted">ativo autorizado</div></div>
       <button type="button" class="btn ghost" id="swap" style="width:auto">Trocar ativo</button>
@@ -281,6 +327,7 @@ function renderOperar() {
     await refresh();
   };
   $("see-history").onclick = () => go("historico");
+  $("auto-toggle").onclick = () => setAuto(!auto.enabled);
   $("do-trade").onclick = () => place(guess.suggestion, false);
   if (state.configOpen && !state.configScrolled) {
     state.configScrolled = true;
@@ -290,9 +337,11 @@ function renderOperar() {
 
 function renderHistorico() {
   const trades = state.payload?.experimental?.trades || [];
+  const autoTrades = state.payload?.auto?.trades || [];
   const today = spKey(Date.now());
   const todays = trades.filter((trade) => spKey(trade.opened_at_ms) === today);
-  const stats = statsOf(todays.filter((trade) => trade.result));
+  const autoToday = autoTrades.filter((trade) => spKey(trade.opened_at_ms) === today);
+  const stats = statsOf(autoToday.filter((trade) => trade.result).concat(todays.filter((trade) => trade.result)));
   $("view-historico").innerHTML = `
     <div class="topbar"><button type="button" class="back" id="back">←</button><div><b>Histórico</b><div class="muted">Operações de hoje · ${spToday()}</div></div><button type="button" class="btn ghost" id="reload" style="width:auto">Atualizar</button></div>
     <div class="metrics">
@@ -300,7 +349,12 @@ function renderHistorico() {
       <div><span class="muted">OPERAÇÕES</span><b>${stats.n}</b></div>
       <div><span class="muted">ACERTO</span><b>${stats.n ? (stats.rate * 100).toFixed(0) + "%" : "0%"}</b></div>
     </div>
-    <section class="card">${todays.length ? todays.map((trade) => `<div class="flag"><span>${trade.symbol} ${trade.direction} ${trade.payout_source === "MANUAL" ? "MANUAL" : ""}</span><b>${trade.result || "aberta"}</b></div>`).join("") : "<p>Nenhuma operação hoje. As operações do dia aparecem aqui assim que a primeira fechar.</p>"}</section>
+    <section class="card">
+      <h3>Paper automático</h3>
+      ${autoToday.length ? autoToday.map(tradeLine).join("") : "<p>Nenhuma operação automática hoje.</p>"}
+      <p class="muted">Stake fixa de US$ 1. Payout suposto de 80%, não autenticado. TESTE — NÃO CERTIFICADO marca sugestão sem certificado.</p>
+    </section>
+    <section class="card">${todays.length ? todays.map((trade) => `<div class="flag"><span>${trade.symbol} ${trade.direction} ${trade.payout_source === "MANUAL" ? "MANUAL" : ""}</span><b>${trade.result || "aberta"}</b></div>`).join("") : "<p>Nenhuma operação experimental hoje.</p>"}</section>
     <p class="muted">Paper experimental, não certificado. O paper do sinal certificado não recebe estas ordens.</p>
   `;
   $("back").onclick = () => go("operar");
