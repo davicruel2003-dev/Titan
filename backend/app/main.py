@@ -19,6 +19,7 @@ from .probability import monte_carlo
 from .analysis import build_analysis
 from .safety import ASSETS, UNKNOWN_ASSET_MESSAGE, safety_snapshot
 from .service import Hub
+from .goal import build_goal
 from .simulation import build_simulation
 from .store import Store
 
@@ -242,6 +243,13 @@ def build_app(store: Store | None = None) -> FastAPI:
         if hit_rate is None:
             raise HTTPException(status_code=400, detail="sem taxa de acerto medida para esta simulação")
         return monte_carlo(float(hit_rate), float(payout), seed=int(seed))
+
+    @app.get("/api/goal")
+    def goal(payout_percent: float = 85, fraction_percent: float = 2):
+        try:
+            return build_goal(app.state.hub.store, payout_percent, fraction_percent)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/evolution")
     def evolution_state():

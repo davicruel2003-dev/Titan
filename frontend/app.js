@@ -22,9 +22,33 @@ const state = {
   chartFitted: false,
 };
 const BANCA_KEY = "titan.banca.xglobal";
+const GOAL_PAYOUT_KEY = "titan.goal.payout";
+const GOAL_FRACTION_KEY = "titan.goal.fraction";
+let goalSeq = 0;
 const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000 };
+const XGLOBAL_WS = "wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8";
+const EASE_MS = 200;
+const PRICE_DECIMALS = {
+  "ADAUSDT.OTC": 4,
+  "BTCUSDT.OTC": 2,
+  "ETHUSDT.OTC": 2,
+  "SOLUSDT.OTC": 2,
+  "XRPUSDT.OTC": 4,
+  "EURUSD.OTC": 4,
+  "GBPUSD.OTC": 4,
+  "EURGBP.OTC": 4,
+  "USDJPY.OTC": 4,
+  "GOOGLUSDT.OTC": 2,
+};
 let liveChart = null;
 let liveSeries = null;
+let liveLabel = null;
+let priceFeed = null;
+let priceFeedAttempt = 0;
+let priceFeedSymbol = "";
+let drawn = null;
+let easeToken = 0;
+const feedLog = {};
 
 const $ = (id) => document.getElementById(id);
 
@@ -108,19 +132,17 @@ function shortAsset(symbol) {
 }
 
 function axisTime(openMs) {
-  const parts = {};
-  new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Sao_Paulo",
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(new Date(openMs)).forEach((part) => { parts[part.type] = part.value; });
-  const asUTC = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
-  return Math.floor(asUTC / 1000);
+  return Math.floor(Number(openMs) / 1000);
+}
+
+function formatSaoPaulo(time, withDate) {
+  const ms = (typeof time === "number" ? time : 0) * 1000;
+  const options = { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" };
+  if (withDate) {
+    options.day = "2-digit";
+    options.month = "2-digit";
+  }
+  return new Intl.DateTimeFormat("pt-BR", options).format(new Date(ms));
 }
 
 function tfSize() {
@@ -181,13 +203,15 @@ function seriesPoints(bars) {
   }));
 }
 
-function priceFormat(price) {
-  const abs = Math.abs(Number(price) || 0);
-  let precision = 2;
-  if (abs > 0 && abs < 2) precision = 5;
-  else if (abs < 20) precision = 4;
-  else if (abs < 200) precision = 3;
+function priceFormat(symbol) {
+  const precision = PRICE_DECIMALS[symbol] || 4;
   return { type: "price", precision, minMove: 10 ** -precision };
+}
+
+function formatPrice(symbol, value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "";
+  return n.toFixed(PRICE_DECIMALS[symbol] || 4);
 }
 
 const TOOL_KEY = "titan.chart.tools";
@@ -459,17 +483,20 @@ function syncLiveSeries(fit) {
   const points = seriesPoints(bars);
   if (stamp !== state.seriesStamp) {
     state.seriesStamp = stamp;
-    if (points.length) liveSeries.applyOptions({ priceFormat: priceFormat(points[points.length - 1].close) });
+    if (points.length) liveSeries.applyOptions({ priceFormat: priceFormat(state.symbol) });
     liveSeries.setData(points);
     if (fit || !state.chartFitted) {
       liveChart.timeScale().fitContent();
       liveChart.timeScale().scrollToRealTime();
       state.chartFitted = true;
     }
-  } else if (points.length) {
-    try { liveSeries.update(points[points.length - 1]); } catch (err) { state.seriesStamp = ""; }
+    syncOverlays(bars);
+    const lastBar = bars[bars.length - 1];
+    if (lastBar) {
+      drawn = { open_time_ms: lastBar.open_time_ms, open: lastBar.open, high: lastBar.high, low: lastBar.low, close: lastBar.close };
+      snapLabel(lastBar.close);
+    }
   }
-  syncOverlays(bars);
   syncMarkers();
   const empty = $("chart-empty");
   if (empty) empty.classList.toggle("hidden", points.length > 0);
@@ -482,10 +509,15 @@ function mountLiveChart() {
     return;
   }
   try {
+  liveLabel = null;
   liveChart = window.LightweightCharts.createChart(container, {
     autoSize: true,
     layout: { background: { type: "solid", color: "#000000" }, textColor: "#c9c9c9" },
     grid: { vertLines: { color: "#1a1a1a" }, horzLines: { color: "#1a1a1a" } },
+    localization: {
+      timeFormatter: (time) => formatSaoPaulo(time, true),
+      tickMarkFormatter: (time) => formatSaoPaulo(time, false),
+    },
     rightPriceScale: { borderColor: "#2a2a2a" },
     timeScale: { borderColor: "#2a2a2a", timeVisible: true, secondsVisible: false, rightOffset: 1, shiftVisibleRangeOnNewBar: true, barSpacing: 8, minBarSpacing: 3 },
     crosshair: { mode: window.LightweightCharts.CrosshairMode.Normal },
@@ -499,11 +531,9 @@ function mountLiveChart() {
     borderDownColor: "#ff4d6a",
     wickUpColor: "#00FF7F",
     wickDownColor: "#ff4d6a",
-    priceLineVisible: true,
-    priceLineColor: "#00FF7F",
-    priceLineStyle: 2,
-    priceLineWidth: 1,
-    lastValueVisible: true,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: priceFormat(state.symbol),
   });
   mountOverlays();
   syncLiveSeries(true);
@@ -521,8 +551,186 @@ function upsertM1(candle) {
   state.m1 = rows;
 }
 
+function directFeedOpen() {
+  return !!(priceFeed && priceFeed.readyState === WebSocket.OPEN && priceFeedSymbol === state.symbol);
+}
+
+function snapLabel(price) {
+  if (!liveSeries || !Number.isFinite(price)) return;
+  if (!liveLabel) {
+    liveLabel = liveSeries.createPriceLine({
+      price,
+      color: "#00FF7F",
+      lineWidth: 1,
+      lineStyle: 2,
+      axisLabelVisible: true,
+    });
+    return;
+  }
+  liveLabel.applyOptions({ price });
+}
+
+function paintBar(bar) {
+  if (!liveSeries) return;
+  const point = {
+    time: axisTime(bar.open_time_ms),
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+  };
+  try {
+    liveSeries.update(point);
+  } catch (err) {
+    state.seriesStamp = "";
+    syncLiveSeries(false);
+  }
+  drawn = { open_time_ms: bar.open_time_ms, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
+}
+
+function notePaint(tick, paintedAt) {
+  const row = {
+    tickToRecv: tick.wall - tick.time,
+    procToRecv: Number.isFinite(tick.processedAt) ? tick.wall - tick.processedAt : null,
+    recvToPaint: paintedAt - tick.receivedAt,
+  };
+  const list = feedLog[state.symbol] || (feedLog[state.symbol] = []);
+  list.push(row);
+  if (list.length > 120) list.shift();
+}
+
+function easeTo(target, tick) {
+  const from = drawn && drawn.open_time_ms === target.open_time_ms ? { ...drawn } : { ...target };
+  const token = ++easeToken;
+  const step = (now) => {
+    if (token !== easeToken) return;
+    const t = Math.max(0, Math.min(1, (now - start) / EASE_MS));
+    const k = 1 - (1 - t) * (1 - t);
+    if (t >= 1) {
+      paintBar(target);
+      return;
+    }
+    paintBar({
+      open_time_ms: target.open_time_ms,
+      open: target.open,
+      high: from.high + (target.high - from.high) * k,
+      low: from.low + (target.low - from.low) * k,
+      close: from.close + (target.close - from.close) * k,
+    });
+    requestAnimationFrame(step);
+  };
+  const start = performance.now();
+  requestAnimationFrame(() => {
+    const paintedAt = performance.now();
+    notePaint(tick, paintedAt);
+    step(paintedAt);
+  });
+}
+
+function paintChartTick(bar, fresh, tick) {
+  if (!liveSeries || state.view !== "operar") return;
+  snapLabel(bar.close);
+  const empty = $("chart-empty");
+  if (empty) empty.classList.add("hidden");
+  if (fresh) {
+    easeToken += 1;
+    if (state.seriesStamp === "") syncLiveSeries(false);
+    paintBar(bar);
+    requestAnimationFrame(() => notePaint(tick, performance.now()));
+    return;
+  }
+  easeTo(bar, tick);
+}
+
+function minuteOpen(bucket, tick) {
+  if (tick.time - bucket <= 1500) return tick.open;
+  const prev = (state.m1 || []).filter((candle) => candle.open_time_ms < bucket).pop();
+  if (prev && bucket - prev.open_time_ms === 60000) return prev.close;
+  return tick.open;
+}
+
+function applyDirectTick(tick) {
+  const bucket = Math.floor(tick.time / 60000) * 60000;
+  const prev = state.forming && state.forming.symbol === state.symbol ? state.forming : null;
+  let bar;
+  let fresh = false;
+  if (prev && prev.open_time_ms === bucket) {
+    bar = {
+      symbol: state.symbol,
+      open_time_ms: bucket,
+      open: prev.open,
+      high: Math.max(prev.high, tick.high),
+      low: Math.min(prev.low, tick.low),
+      close: tick.close,
+    };
+  } else {
+    if (prev && bucket > prev.open_time_ms) {
+      upsertM1({ open_time_ms: prev.open_time_ms, open: prev.open, high: prev.high, low: prev.low, close: prev.close });
+      state.seriesStamp = "";
+    }
+    const open = minuteOpen(bucket, tick);
+    bar = {
+      symbol: state.symbol,
+      open_time_ms: bucket,
+      open,
+      high: Math.max(open, tick.high),
+      low: Math.min(open, tick.low),
+      close: tick.close,
+    };
+    fresh = true;
+  }
+  state.forming = bar;
+  state.lastTickAt[state.symbol] = tick.wall;
+  paintLiveBadge();
+  paintChartTick(bar, fresh, tick);
+}
+
+function connectPriceFeed() {
+  const attempt = ++priceFeedAttempt;
+  const symbol = state.symbol;
+  priceFeedSymbol = symbol;
+  if (priceFeed) {
+    try { priceFeed.onclose = null; priceFeed.close(); } catch (err) { /* socket já fechado */ }
+    priceFeed = null;
+  }
+  let socket;
+  try { socket = new WebSocket(XGLOBAL_WS); } catch (err) { return; }
+  priceFeed = socket;
+  socket.onopen = () => {
+    if (attempt !== priceFeedAttempt) return;
+    socket.send(JSON.stringify({ action: "subscribe", pair: symbol, slot: "mybroker-8", market: "otc" }));
+  };
+  socket.onmessage = (event) => {
+    if (attempt !== priceFeedAttempt) return;
+    const receivedAt = performance.now();
+    const wall = Date.now();
+    let msg;
+    try { msg = JSON.parse(event.data); } catch (err) { return; }
+    if (msg.event !== "symbol.price.update") return;
+    const payload = msg.payload || {};
+    if (payload.pair !== symbol || payload.pair !== state.symbol) return;
+    const tick = {
+      time: Number(payload.time),
+      processedAt: Number(payload.processedAt),
+      open: Number(payload.openPrice),
+      high: Number(payload.highPrice),
+      low: Number(payload.lowPrice),
+      close: Number(payload.closePrice),
+      receivedAt,
+      wall,
+    };
+    if (![tick.time, tick.open, tick.high, tick.low, tick.close].every(Number.isFinite)) return;
+    applyDirectTick(tick);
+  };
+  socket.onclose = () => {
+    if (attempt !== priceFeedAttempt) return;
+    setTimeout(connectPriceFeed, 1000);
+  };
+}
+
 function onTick(msg) {
   if (!msg || msg.type !== "tick" || !msg.symbol) return;
+  if (directFeedOpen()) return;
   state.lastTickAt[msg.symbol] = Date.now();
   if (Number.isFinite(msg.received_at_ms)) {
     const relay = Date.now() - msg.received_at_ms;
@@ -547,18 +755,9 @@ function onTick(msg) {
   }
   state.forming = forming;
   if (liveSeries && state.view === "operar") {
-    const bars = displayBars();
-    const last = bars[bars.length - 1];
-    if (last) {
-      try {
-        liveSeries.update({ time: axisTime(last.open_time_ms), open: last.open, high: last.high, low: last.low, close: last.close });
-        if (liveChart.timeScale().scrollToRealTime) liveChart.timeScale().scrollToRealTime();
-        syncOverlays(bars);
-      } catch (err) {
-        state.seriesStamp = "";
-        syncLiveSeries(false);
-      }
-    }
+    snapLabel(forming.close);
+    easeToken += 1;
+    try { paintBar(forming); } catch (err) { state.seriesStamp = ""; syncLiveSeries(false); }
     const empty = $("chart-empty");
     if (empty) empty.classList.add("hidden");
   }
@@ -569,7 +768,7 @@ function paintLiveBadge() {
   const node = $("chart-live");
   if (!node) return;
   const at = state.lastTickAt[state.symbol];
-  const price = state.forming && state.forming.symbol === state.symbol ? ` · ${state.forming.close}` : "";
+  const price = state.forming && state.forming.symbol === state.symbol ? ` · ${formatPrice(state.symbol, state.forming.close)}` : "";
   if (!at) {
     node.textContent = `ATRASADO · sem tick${price}`;
     node.className = "pill late";
@@ -639,6 +838,53 @@ async function setAuto(enabled) {
   await refresh();
 }
 
+function goalInputs() {
+  const payout = Number(localStorage.getItem(GOAL_PAYOUT_KEY) || 85);
+  const fraction = Number(localStorage.getItem(GOAL_FRACTION_KEY) || 2);
+  return {
+    payout: Number.isFinite(payout) && payout >= 1 ? payout : 85,
+    fraction: Math.min(5, Math.max(1, Number.isFinite(fraction) ? fraction : 2)),
+  };
+}
+
+function goalSide(side) {
+  if (!side || !(side.g > 0) || side.trades == null) return "Meta inviável com o acerto atual";
+  return `g ${Number(side.g).toFixed(4)} · cerca de ${Math.ceil(side.trades)} operações`;
+}
+
+function goalHtml(data) {
+  const rate = data.win_rate == null ? "—" : `${(data.win_rate * 100).toFixed(1)}%`;
+  const lower = data.wilson95 ? `${(data.wilson95[0] * 100).toFixed(1)}%` : "—";
+  const upper = data.wilson95 ? `${(data.wilson95[1] * 100).toFixed(1)}%` : "—";
+  const be = `${(data.breakeven * 100).toFixed(1)}%`;
+  const measured = data.n ? goalSide(data.point) : "sem acerto medido";
+  const bound = data.n ? goalSide(data.lower) : "sem limite inferior";
+  return `
+    <p>${data.n} operações forward · ${data.wins} acertos · ${data.losses} erros · acerto ${rate}</p>
+    <p>IC 95% Wilson ${lower}–${upper} · break-even ${be}</p>
+    <p>Stake da projeção nesta banca: <b>${money(data.stake)}</b> · ${Number(data.fraction_percent).toFixed(1)}% de ${money(data.bank)}</p>
+    <p>Com o acerto medido: ${measured}</p>
+    <p>Com o limite inferior: ${bound}</p>
+    ${data.message ? `<p><b>${data.message}</b></p>` : ""}
+    <p class="muted">${data.certify_note || ""}</p>
+    <p class="muted">${data.note || ""}</p>
+  `;
+}
+
+function paintGoal() {
+  const host = $("goal-body");
+  if (!host || state.view !== "inicio") return;
+  const seq = ++goalSeq;
+  const inputs = goalInputs();
+  api(`/api/goal?payout_percent=${encodeURIComponent(inputs.payout)}&fraction_percent=${encodeURIComponent(inputs.fraction)}`).then((data) => {
+    if (seq !== goalSeq || state.view !== "inicio" || !$("goal-body")) return;
+    $("goal-body").innerHTML = goalHtml(data);
+  }).catch(() => {
+    if (seq !== goalSeq || !$("goal-body")) return;
+    $("goal-body").innerHTML = "<p class='muted'>Não foi possível ler o diário de decisões.</p>";
+  });
+}
+
 function renderInicio() {
   const paper = state.payload?.paper?.account || { balance: 20 };
   const auto = autoBook();
@@ -662,6 +908,19 @@ function renderInicio() {
         <button type="button" class="btn solid" id="go-sim">Simular</button>
       </div>
     </section>
+    <section class="card" id="goal-panel">
+      <h3>Meta $1000</h3>
+      <p class="muted">Projeção da banca paper de US$ 20 até US$ 1.000. Só exibição. Payout ${goalInputs().payout}% informado manualmente, não autenticado.</p>
+      <label class="field">Payout hipotético %
+        <span class="muted">informado manualmente · NÃO AUTENTICADO</span>
+        <input id="goal-payout" inputmode="decimal" value="${goalInputs().payout}" />
+      </label>
+      <label class="field">Fração da banca %
+        <span class="muted">de 1 a 5 · a stake do paper continua US$ 1</span>
+        <input id="goal-fraction" inputmode="decimal" value="${goalInputs().fraction}" />
+      </label>
+      <div id="goal-body"><p class="muted">Lendo o diário de decisões…</p></div>
+    </section>
     <h3 class="muted">Ferramentas</h3>
     ${[
       ["operar", "Operar", "Gráfico, sinal e paper"],
@@ -673,6 +932,18 @@ function renderInicio() {
   `;
   $("go-reset").onclick = () => $("confirm").classList.remove("hidden");
   $("go-sim").onclick = () => openSim();
+  const payoutInput = $("goal-payout");
+  const fractionInput = $("goal-fraction");
+  const onGoal = () => {
+    const payout = Number(String(payoutInput.value).replace(",", "."));
+    const fraction = Number(String(fractionInput.value).replace(",", "."));
+    if (Number.isFinite(payout) && payout >= 1) localStorage.setItem(GOAL_PAYOUT_KEY, String(payout));
+    if (Number.isFinite(fraction)) localStorage.setItem(GOAL_FRACTION_KEY, String(Math.min(5, Math.max(1, fraction))));
+    paintGoal();
+  };
+  if (payoutInput) payoutInput.oninput = onGoal;
+  if (fractionInput) fractionInput.oninput = onGoal;
+  paintGoal();
   $("view-inicio").querySelectorAll("[data-go]").forEach((button) => {
     button.onclick = () => {
       if (button.dataset.sim === "1") openSim();
@@ -892,8 +1163,15 @@ async function chooseSymbol(symbol) {
   state.forming = null;
   state.chartFitted = false;
   state.seriesStamp = "";
+  easeToken += 1;
+  drawn = null;
+  if (liveLabel && liveSeries) {
+    try { liveSeries.removePriceLine(liveLabel); } catch (err) { /* linha já removida */ }
+  }
+  liveLabel = null;
   await loadCandles();
   syncLiveSeries(true);
+  connectPriceFeed();
   await refresh();
 }
 
@@ -1045,6 +1323,12 @@ async function refresh() {
   state.payload = await api("/api/state");
   if (gen !== state.refreshGen) return;
   if (state.payload.selected) state.symbol = state.payload.selected;
+  if (state.symbol !== prev) {
+    state.forming = null;
+    state.seriesStamp = "";
+    easeToken += 1;
+    connectPriceFeed();
+  }
   if (!state.m1Loaded || state.symbol !== prev) await loadCandles();
   if (gen !== state.refreshGen) return;
   render();
@@ -1065,14 +1349,29 @@ async function loadCandles() {
     volume: candle.volume || 0,
   }));
   const forming = data.forming;
-  state.forming = forming && forming.open_time_ms ? {
+  const seeded = forming && forming.open_time_ms ? {
     symbol: state.symbol,
     open_time_ms: forming.open_time_ms,
-    open: forming.open,
-    high: forming.high,
-    low: forming.low,
-    close: forming.close,
-  } : (state.forming && state.forming.symbol === state.symbol ? state.forming : null);
+    open: Number(forming.open),
+    high: Number(forming.high),
+    low: Number(forming.low),
+    close: Number(forming.close),
+  } : null;
+  const local = state.forming;
+  if (local && seeded && local.symbol === state.symbol && local.open_time_ms === seeded.open_time_ms) {
+    state.forming = {
+      symbol: state.symbol,
+      open_time_ms: seeded.open_time_ms,
+      open: seeded.open,
+      high: Math.max(seeded.high, local.high),
+      low: Math.min(seeded.low, local.low),
+      close: local.close,
+    };
+  } else if (local && local.symbol === state.symbol && (!seeded || local.open_time_ms > seeded.open_time_ms)) {
+    state.forming = local;
+  } else {
+    state.forming = seeded;
+  }
   state.m1Loaded = true;
   state.seriesStamp = "";
   if (state.interval !== "1m" && CHART_TF[state.interval]) {
@@ -1091,7 +1390,12 @@ function openAssets() {
       const result = await api("/api/select", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: button.dataset.symbol }) });
       if (!result.ok) return;
       state.symbol = result.selected;
+      state.forming = null;
+      state.seriesStamp = "";
+      easeToken += 1;
+      drawn = null;
       $("sheet").classList.add("hidden");
+      connectPriceFeed();
       await refresh();
     };
   });
@@ -1274,6 +1578,8 @@ function connectStream() {
   };
 }
 connectStream();
+connectPriceFeed();
+window.__titanFeed = feedLog;
 setInterval(paintLiveBadge, 250);
 setInterval(() => {
   if (state.view !== "operar") return;
