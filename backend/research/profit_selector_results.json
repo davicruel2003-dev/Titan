@@ -1,0 +1,487 @@
+{
+  "fresh_minutes": 18,
+  "fresh_bars": 180,
+  "fresh_first_iso": "2026-12-11T21:46:00-03:00",
+  "fresh_last_iso": "2026-12-11T22:03:00-03:00",
+  "window_too_short": true,
+  "n_policies": 19,
+  "chosen_name": "skip",
+  "best_active": "select_logit_platt_m0.05",
+  "chosen": {
+    "name": "skip",
+    "dev": {
+      "trades": 2479,
+      "decisive": 2473,
+      "ties": 6,
+      "wins": 1266,
+      "win_rate": 0.511928831378892,
+      "wilson95": [
+        0.49222487114537933,
+        0.5315957895553227
+      ],
+      "ev_80": -0.07833803953206746,
+      "ev_85": -0.05280354981847665,
+      "ev_92": -0.017055264219442676,
+      "total_pnl80": -194.19999999999993
+    },
+    "fresh": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    },
+    "dev_boot": {
+      "mean": -0.07833803953206937,
+      "lo": -0.11254739814441307,
+      "hi": -0.043888664784187174,
+      "paths": 2000
+    },
+    "fresh_boot": {
+      "mean": null,
+      "lo": null,
+      "hi": null,
+      "paths": 0
+    },
+    "dev_path": {
+      "final": 0.6000000000000716,
+      "min": 0.6000000000000716,
+      "max_drawdown": 25.0,
+      "reached_120": false,
+      "ruined": true,
+      "taken": 266,
+      "skipped_for_capital": 2213
+    },
+    "dev_paths": {
+      "p_reach_120": 0.0,
+      "p_ruin": 1.0,
+      "paths": 2000
+    }
+  },
+  "per_expiry_dev": [
+    {
+      "horizon": 1,
+      "trades": 3575,
+      "decisive": 3509,
+      "ties": 66,
+      "wins": 1768,
+      "win_rate": 0.5038472499287546,
+      "wilson95": [
+        0.48730911722145265,
+        0.520376968335356
+      ],
+      "ev_80": -0.0913566433566397,
+      "ev_85": -0.06662937062937306,
+      "ev_92": -0.03201118881118802,
+      "total_pnl80": -326.5999999999999
+    },
+    {
+      "horizon": 5,
+      "trades": 3544,
+      "decisive": 3509,
+      "ties": 35,
+      "wins": 1799,
+      "win_rate": 0.51268167569108,
+      "wilson95": [
+        0.49613870651428893,
+        0.5291969088396354
+      ],
+      "ev_80": -0.07641083521444363,
+      "ev_85": -0.05102990970654837,
+      "ev_92": -0.015496613995484666,
+      "total_pnl80": -270.7999999999999
+    },
+    {
+      "horizon": 15,
+      "trades": 3511,
+      "decisive": 3499,
+      "ties": 12,
+      "wins": 1740,
+      "win_rate": 0.4972849385538725,
+      "wilson95": [
+        0.4807301608265365,
+        0.5138456713304813
+      ],
+      "ev_80": -0.10452862432355055,
+      "ev_85": -0.07974935915693511,
+      "ev_92": -0.0450583879236695,
+      "total_pnl80": -366.99999999999994
+    },
+    {
+      "horizon": 30,
+      "trades": 4111,
+      "decisive": 4095,
+      "ties": 16,
+      "wins": 2054,
+      "win_rate": 0.5015873015873016,
+      "wilson95": [
+        0.48627898078995707,
+        0.5168926471274936
+      ],
+      "ev_80": -0.09676477742641387,
+      "ev_85": -0.0717830211627335,
+      "ev_92": -0.036808562393579096,
+      "total_pnl80": -397.7999999999999
+    }
+  ],
+  "per_expiry_fresh": [
+    {
+      "horizon": 1,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    },
+    {
+      "horizon": 5,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    },
+    {
+      "horizon": 15,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    },
+    {
+      "horizon": 30,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    }
+  ],
+  "pbo": {
+    "pbo": 0.5,
+    "combinations": 70,
+    "n_models": 19,
+    "definition": "fração em que o melhor IS tem posto OOS abaixo da mediana"
+  },
+  "dsr": {
+    "kind": "DSR_UNITARIO_NAO_MONETARIO",
+    "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+    "sharpe": 0.0,
+    "sr0": 0.11783140048641551,
+    "dsr": 0.0,
+    "n_returns": 0,
+    "n_trials": 19,
+    "skew": 0.0,
+    "kurtosis_raw": 3.0
+  },
+  "passed": false,
+  "verdict": "Do not put a selector in the app. Every pre-registered policy loses money on development, so the profit-maximizing choice is to skip. The least-bad active policy was select_logit_platt_m0.05: 2479 trades, win rate 51.19%, EV80 -0.078 per $1, total PnL -194.2. The fresh window is 18 minutes, under the 360-minute bar set before looking, so it cannot confirm a profit.",
+  "collection_plan": "Keep the service awake and append one row per decision, forward only: time, asset, calibrated P(up) at 1m/5m/15m/30m, chosen expiry or skip, entry price, and the settled win/loss. Do not refit on that log until the week is closed. A true win rate of 58% (EV about +$0.04 at an 80% payout) needs about 1582 decisive trades before the Wilson lower bound can clear break-even; 60% needs about 471. At the development trade rate, log settled outcomes until that count, then run one confirmation. The current post-21:45 window is too short for that test.",
+  "policies_dev": {
+    "select_logit_platt_m0.00": {
+      "trades": 4855,
+      "decisive": 4836,
+      "ties": 19,
+      "wins": 2465,
+      "win_rate": 0.5097187758478081,
+      "wilson95": [
+        0.49562723965882005,
+        0.5237948841441576
+      ],
+      "ev_80": -0.0821833161688944,
+      "ev_85": -0.05679711637487053,
+      "ev_92": -0.021256436663233395,
+      "total_pnl80": -398.9999999999999
+    },
+    "select_logit_platt_m0.02": {
+      "trades": 3814,
+      "decisive": 3804,
+      "ties": 10,
+      "wins": 1913,
+      "win_rate": 0.5028916929547844,
+      "wilson95": [
+        0.48700801105106706,
+        0.5187695404142225
+      ],
+      "ev_80": -0.09454640797063099,
+      "ev_85": -0.06946775039328931,
+      "ev_92": -0.0343576297850028,
+      "total_pnl80": -360.5999999999999
+    },
+    "select_logit_platt_m0.05": {
+      "trades": 2479,
+      "decisive": 2473,
+      "ties": 6,
+      "wins": 1266,
+      "win_rate": 0.511928831378892,
+      "wilson95": [
+        0.49222487114537933,
+        0.5315957895553227
+      ],
+      "ev_80": -0.07833803953206746,
+      "ev_85": -0.05280354981847665,
+      "ev_92": -0.017055264219442676,
+      "total_pnl80": -194.19999999999993
+    },
+    "select_logit_isotonic_m0.00": {
+      "trades": 18235,
+      "decisive": 18092,
+      "ties": 143,
+      "wins": 8992,
+      "win_rate": 0.4970152553614857,
+      "wilson95": [
+        0.4897310330413855,
+        0.5043007449090476
+      ],
+      "ev_80": -0.10454620235811925,
+      "ev_85": -0.07989032081163683,
+      "ev_92": -0.04537208664656709,
+      "total_pnl80": -1906.3999999999996
+    },
+    "select_logit_isotonic_m0.02": {
+      "trades": 17103,
+      "decisive": 16964,
+      "ties": 139,
+      "wins": 8476,
+      "win_rate": 0.4996463098325867,
+      "wilson95": [
+        0.4921231538673307,
+        0.5071696259462288
+      ],
+      "ev_80": -0.09981874524938686,
+      "ev_85": -0.07503946676022236,
+      "ev_92": -0.04034847687540711,
+      "total_pnl80": -1707.1999999999996
+    },
+    "select_logit_isotonic_m0.05": {
+      "trades": 16020,
+      "decisive": 15868,
+      "ties": 152,
+      "wins": 7952,
+      "win_rate": 0.5011343584572725,
+      "wilson95": [
+        0.4933554502307416,
+        0.5089127175866727
+      ],
+      "ev_80": -0.09702871410738122,
+      "ev_85": -0.07220973782771338,
+      "ev_92": -0.037463171036205056,
+      "total_pnl80": -1554.3999999999996
+    },
+    "select_hgb_platt_m0.00": {
+      "trades": 5774,
+      "decisive": 5752,
+      "ties": 22,
+      "wins": 2882,
+      "win_rate": 0.5010431154381085,
+      "wilson95": [
+        0.48812538714563786,
+        0.5139594513763842
+      ],
+      "ev_80": -0.09774852788361467,
+      "ev_85": -0.07279182542431167,
+      "ev_92": -0.037852441981298626,
+      "total_pnl80": -564.3999999999999
+    },
+    "select_hgb_platt_m0.02": {
+      "trades": 4740,
+      "decisive": 4725,
+      "ties": 15,
+      "wins": 2388,
+      "win_rate": 0.5053968253968254,
+      "wilson95": [
+        0.4911424224415232,
+        0.5196424601653721
+      ],
+      "ev_80": -0.08999999999999606,
+      "ev_85": -0.06481012658227718,
+      "ev_92": -0.029544303797469192,
+      "total_pnl80": -426.5999999999999
+    },
+    "select_hgb_platt_m0.05": {
+      "trades": 3446,
+      "decisive": 3434,
+      "ties": 12,
+      "wins": 1720,
+      "win_rate": 0.500873616773442,
+      "wilson95": [
+        0.4841588671518146,
+        0.5175864140287951
+      ],
+      "ev_80": -0.09808473592570773,
+      "ev_85": -0.07312826465467362,
+      "ev_92": -0.038189204875218444,
+      "total_pnl80": -337.99999999999994
+    },
+    "select_hgb_isotonic_m0.00": {
+      "trades": 15763,
+      "decisive": 15658,
+      "ties": 105,
+      "wins": 7843,
+      "win_rate": 0.5008941116362243,
+      "wilson95": [
+        0.49306327521475335,
+        0.5087245094511571
+      ],
+      "ev_80": -0.09773520268985825,
+      "ev_85": -0.07285732411343138,
+      "ev_92": -0.03802829410645636,
+      "total_pnl80": -1540.5999999999997
+    },
+    "select_hgb_isotonic_m0.02": {
+      "trades": 13411,
+      "decisive": 13323,
+      "ties": 88,
+      "wins": 6686,
+      "win_rate": 0.5018389251670045,
+      "wilson95": [
+        0.49334949263971206,
+        0.5103272975548293
+      ],
+      "ev_80": -0.09605547684737734,
+      "ev_85": -0.07112817836103867,
+      "ev_92": -0.036229960480199476,
+      "total_pnl80": -1288.1999999999996
+    },
+    "select_hgb_isotonic_m0.05": {
+      "trades": 11764,
+      "decisive": 11680,
+      "ties": 84,
+      "wins": 5835,
+      "win_rate": 0.4995719178082192,
+      "wilson95": [
+        0.49050586245333766,
+        0.5086382546561555
+      ],
+      "ev_80": -0.10005100306019606,
+      "ev_85": -0.07525076504589474,
+      "ev_92": -0.04053043182590686,
+      "total_pnl80": -1176.9999999999998
+    },
+    "only_1m_logit_platt": {
+      "trades": 3575,
+      "decisive": 3509,
+      "ties": 66,
+      "wins": 1768,
+      "win_rate": 0.5038472499287546,
+      "wilson95": [
+        0.48730911722145265,
+        0.520376968335356
+      ],
+      "ev_80": -0.0913566433566397,
+      "ev_85": -0.06662937062937306,
+      "ev_92": -0.03201118881118802,
+      "total_pnl80": -326.5999999999999
+    },
+    "only_5m_logit_platt": {
+      "trades": 3544,
+      "decisive": 3509,
+      "ties": 35,
+      "wins": 1799,
+      "win_rate": 0.51268167569108,
+      "wilson95": [
+        0.49613870651428893,
+        0.5291969088396354
+      ],
+      "ev_80": -0.07641083521444363,
+      "ev_85": -0.05102990970654837,
+      "ev_92": -0.015496613995484666,
+      "total_pnl80": -270.7999999999999
+    },
+    "only_15m_logit_platt": {
+      "trades": 3511,
+      "decisive": 3499,
+      "ties": 12,
+      "wins": 1740,
+      "win_rate": 0.4972849385538725,
+      "wilson95": [
+        0.4807301608265365,
+        0.5138456713304813
+      ],
+      "ev_80": -0.10452862432355055,
+      "ev_85": -0.07974935915693511,
+      "ev_92": -0.0450583879236695,
+      "total_pnl80": -366.99999999999994
+    },
+    "only_30m_logit_platt": {
+      "trades": 4111,
+      "decisive": 4095,
+      "ties": 16,
+      "wins": 2054,
+      "win_rate": 0.5015873015873016,
+      "wilson95": [
+        0.48627898078995707,
+        0.5168926471274936
+      ],
+      "ev_80": -0.09676477742641387,
+      "ev_85": -0.0717830211627335,
+      "ev_92": -0.036808562393579096,
+      "total_pnl80": -397.7999999999999
+    },
+    "rule_fade_h1": {
+      "trades": 19,
+      "decisive": 19,
+      "ties": 0,
+      "wins": 7,
+      "win_rate": 0.3684210526315789,
+      "wilson95": [
+        0.19149512745135072,
+        0.5896046683519693
+      ],
+      "ev_80": -0.3368421052631579,
+      "ev_85": -0.318421052631579,
+      "ev_92": -0.29263157894736846,
+      "total_pnl80": -6.3999999999999995
+    },
+    "rule_streak_h1": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    },
+    "rule_range_h1": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_80": null,
+      "ev_85": null,
+      "ev_92": null,
+      "total_pnl80": 0.0
+    }
+  }
+}
