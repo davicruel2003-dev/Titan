@@ -882,7 +882,8 @@ function paintScanner() {
     const ev = row.estimated_ev == null ? "—" : Number(row.estimated_ev).toFixed(3);
     return `<div class="flag"><span>${row.rank}. ${row.symbol}<br><span class="muted">${row.reason || "—"} · expiração ${row.best_expiry || "—"} · EV ${ev}</span></span><b>${row.state}<br>${chance}</b></div>`;
   }).join("");
-  node.innerHTML = `<p><b>${book.global_state}</b> · stake ${money(book.stake || 1)}</p><p class="muted">${book.payout_label || ""} ${book.note || ""}</p>${rows}`;
+  const cadence = book.cadence_s ? ` · a cada ${book.cadence_s}s` : "";
+  node.innerHTML = `<p><b>${book.global_state}</b> · stake ${money(book.stake || 1)}${cadence}</p><p class="muted">${book.payout_label || ""} ${book.note || ""}</p>${rows}`;
 }
 
 function bindOperar() {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
 from .scanner import Scanner
 from .xglobal import XGlobalSocket, fetch_candles
+
+SCAN_CADENCE_S = 3
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -59,6 +62,12 @@ class Hub:
         self.auto = AutoPaper(store)
         self.interval = "1m"
         self._prob_cache = {}
+        self._frame_cache: dict[tuple, list] = {}
+        self._live_p: dict[tuple, float] = {}
+        self._scored_tip: dict[str, tuple[int, int]] = {}
+        self._score_i = 0
+        self._last_live_score = 0.0
+        self.last_heartbeat_ms = 0
         self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
         self.status = "PARADO"
         self.last_rx = {}
@@ -119,7 +128,6 @@ class Hub:
         closed = self.builders[symbol].update(micro, received_at_ms)
         self._emit_tick(micro, received_at_ms)
         stored = [candle for candle in closed if self.store.insert_candle(candle)]
-        self._maybe_scan()
         if not stored:
             return
         try:
@@ -130,6 +138,11 @@ class Hub:
         loop.create_task(self._run_closed_later(stored))
 
     def _frames(self, symbol: str, interval: str) -> list[Candle]:
+        tip = self.store.candle_tip(symbol, "1m")
+        key = (symbol, interval, tip)
+        cached = self._frame_cache.get(key)
+        if cached is not None:
+            return cached
         rows = self.store.candles(symbol, "1m")
         m1 = []
         for row in rows:
@@ -141,9 +154,10 @@ class Hub:
             checked = check_integrity(candle, now_ms=row["received_at_ms"])
             if checked.integrity_ok:
                 m1.append(checked)
-        if interval == "1m":
-            return m1
-        return aggregate(m1, interval)
+        frames = m1 if interval == "1m" else aggregate(m1, interval)
+        self._frame_cache = {item: value for item, value in self._frame_cache.items() if item[0] != symbol}
+        self._frame_cache[key] = frames
+        return frames
 
     def _quality(self, symbol: str) -> tuple[float, bool]:
         last = self.last_rx.get(symbol)
@@ -330,26 +344,93 @@ class Hub:
                 except Exception as exc:
                     self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
                     continue
-                for candle in candles:
-                    self.store.insert_candle(candle)
+                await asyncio.to_thread(self._store_candles, candles)
 
-    def _maybe_scan(self) -> None:
+    def _store_candles(self, candles) -> None:
+        for candle in candles:
+            self.store.insert_candle(candle)
+
+    def note_heartbeat(self) -> None:
+        self.last_heartbeat_ms = int(time.time() * 1000)
+
+    def operar_live(self, now_ms: int | None = None) -> bool:
+        now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        if not self.auto.store.auto_enabled():
+            return False
+        return now_ms - int(self.last_heartbeat_ms or 0) <= 45_000
+
+    def _scan_once(self) -> None:
+        now_ms = int(time.time() * 1000)
+        if not self.operar_live(now_ms):
+            return
         try:
-            self.scanner.scan(self, int(time.time() * 1000))
+            self.scanner.scan(self, now_ms)
+        except Exception:
+            return
+        self._score_one_changed_asset()
+
+    def _score_one_changed_asset(self) -> None:
+        if time.monotonic() - self._last_live_score < 15:
+            return
+        symbol = ASSETS[self._score_i % len(ASSETS)]
+        self._score_i += 1
+        tip = self.store.candle_tip(symbol, "1m")
+        if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
+            return
+        self._last_live_score = time.monotonic()
+        self._scored_tip[symbol] = tip
+        try:
+            frames = self._frames(symbol, "1m")
+            if len(frames) < 80:
+                return
+            row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
+            p_up = latest_probability(
+                np.array([c.open_time_ms for c in frames]),
+                np.array([c.open for c in frames]),
+                np.array([c.high for c in frames]),
+                np.array([c.low for c in frames]),
+                np.array([c.close for c in frames]),
+                np.array([c.volume for c in frames]),
+                row.get("method") or "platt",
+            )
+            self._live_p[(symbol, "1m")] = float(p_up)
+            self._prob_cache.clear()
         except Exception:
             return
 
     async def scan_forever(self) -> None:
         while not self._stop_scan:
-            self._maybe_scan()
-            await asyncio.sleep(1)
+            self.loop_ticks = getattr(self, "loop_ticks", 0) + 1
+            try:
+                if self.operar_live():
+                    await asyncio.to_thread(self._scan_once)
+            except Exception as exc:
+                self.boot_error = repr(exc)
+            await asyncio.sleep(SCAN_CADENCE_S)
+
+    async def boot(self) -> None:
+        self.boot_started = True
+        feed = None
+        try:
+            if os.environ.get("TITAN_CONNECT", "1") == "1":
+                feed = asyncio.create_task(self._feed())
+            await self.scan_forever()
+        except Exception as exc:
+            self.boot_error = repr(exc)
+            raise
+        finally:
+            self._stop_scan = True
+            if feed is not None:
+                feed.cancel()
+
+    async def _feed(self) -> None:
+        self.started_at_ms = int(time.time() * 1000)
+        self.socket = XGlobalSocket(self.on_price, self.on_status)
+        self.task = asyncio.create_task(self.socket.run())
+        await self.backfill()
 
     async def start(self) -> None:
-        self.started_at_ms = int(time.time() * 1000)
-        await self.backfill()
-        self.socket = XGlobalSocket(self.on_price, self.on_status)
-        import asyncio
-        self.task = asyncio.create_task(self.socket.run())
+        await self._feed()
 
     async def stop(self) -> None:
         self._stop_scan = True
@@ -433,19 +514,11 @@ class Hub:
             if not row:
                 rows.append({"symbol": symbol, "interval": interval, "suggestion": "AGUARDAR", "model_suggestion": "AGUARDAR", "live_probability": False, "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)", "p_up": None, "p_down": None, "certified_signal": "AGUARDAR"})
                 continue
-            frames = self._frames(symbol, interval)
-            if len(frames) >= 80:
+            live = self._live_p.get((symbol, interval))
+            if live is not None:
                 row["_live"] = True
-                row["p_up"] = latest_probability(
-                    np.array([c.open_time_ms for c in frames]),
-                    np.array([c.open for c in frames]),
-                    np.array([c.high for c in frames]),
-                    np.array([c.low for c in frames]),
-                    np.array([c.close for c in frames]),
-                    np.array([c.volume for c in frames]),
-                    row.get("method") or "platt",
-                )
-                row["p_down"] = 1.0 - row["p_up"]
+                row["p_up"] = live
+                row["p_down"] = 1.0 - live
             view = with_suggestion(row, payout)
             model = with_suggestion(row, None)
             view["symbol"] = symbol

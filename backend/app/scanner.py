@@ -119,7 +119,8 @@ class Scanner:
             "real_orders": REAL_ORDERS,
             "paper_only": True,
             "ranked": [],
-            "note": "Varredura paper. O sinal público não é forçado. EV do estudo no payout suposto de 80% não autentica lucro.",
+            "cadence_s": 3,
+            "note": "Varredura a cada 3 segundos, só com Operar ligado e a página aberta. O sinal público não é forçado.",
         }
 
     def scan(self, hub, now_ms: int, force: bool = False) -> dict:
@@ -155,7 +156,8 @@ class Scanner:
             "real_orders": REAL_ORDERS,
             "paper_only": True,
             "ranked": ranked,
-            "note": "Paper de US$ 1. Sinal público permanece o da validação. Payout suposto de 80% não está autenticado.",
+            "cadence_s": 3,
+            "note": "Paper de US$ 1, varredura a cada 3 segundos enquanto a página Operar está aberta. Sinal público não é forçado. Payout suposto de 80% não está autenticado.",
             "scanned_at_ms": int(now_ms),
             "model_version": hub.evolution.active_version()["version"] if getattr(hub, "evolution", None) else None,
         }

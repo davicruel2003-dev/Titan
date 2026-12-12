@@ -263,8 +263,12 @@ class Evolution:
         return None
 
     def tick(self, hub, now_ms: int) -> None:
+        now_ms = int(now_ms)
+        if getattr(self, "_last_tick", 0) and now_ms - self._last_tick < 30_000:
+            return
+        self._last_tick = now_ms
         self.ensure_base()
-        self._diagnose_new_losses(hub, int(now_ms))
+        self._diagnose_new_losses(hub, now_ms)
         self._review_rules(hub, int(now_ms))
         if self._last_retrain_ms and int(now_ms) - self._last_retrain_ms < RETRAIN_MS:
             return

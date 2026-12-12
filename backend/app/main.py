@@ -58,14 +58,13 @@ def build_app(store: Store | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
-        scan_task = asyncio.create_task(app.state.hub.scan_forever())
-        if os.environ.get("TITAN_CONNECT", "1") == "1":
-            await app.state.hub.start()
+        background = asyncio.create_task(app.state.hub.boot())
+        app.state.background = background
         try:
             yield
         finally:
             app.state.hub._stop_scan = True
-            scan_task.cancel()
+            background.cancel()
             await app.state.hub.stop()
 
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
@@ -257,7 +256,8 @@ def build_app(store: Store | None = None) -> FastAPI:
     @app.get("/api/heartbeat")
     def heartbeat():
         view = app.state.hub.scanner.view()
-        return {"ok": True, "global_state": view.get("global_state"), "paper_only": True, "real_orders": 0}
+        app.state.hub.note_heartbeat()
+        return {"ok": True, "global_state": view.get("global_state"), "cadence_s": 3, "paper_only": True, "real_orders": 0}
 
     @app.get("/api/scanner")
     def scanner_state():

@@ -254,6 +254,14 @@ class Store:
             except sqlite3.IntegrityError:
                 return False
 
+    def candle_tip(self, symbol: str, interval: str = "1m") -> tuple[int, int]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(open_time_ms), 0) FROM candles WHERE symbol=? AND interval=?",
+                (symbol, interval),
+            ).fetchone()
+        return int(row[0]), int(row[1])
+
     def candles(self, symbol: str, interval: str, day: str | None = None) -> list[dict]:
         from .candles import session_day
 
