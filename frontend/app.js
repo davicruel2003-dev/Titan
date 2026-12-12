@@ -1,7 +1,7 @@
 const ASSETS = ["ADAUSDT.OTC","BTCUSDT.OTC","ETHUSDT.OTC","SOLUSDT.OTC","XRPUSDT.OTC","EURUSD.OTC","GBPUSD.OTC","EURGBP.OTC","USDJPY.OTC","GOOGLUSDT.OTC"];
 const MODES = { Cauteloso: 0.60, Equilibrado: 0.55, Ousado: 0.52 };
 const state = {
-  view: "inicio",
+  view: "operar",
   symbol: "BTCUSDT.OTC",
   interval: "1m",
   horizon: 1,
@@ -42,6 +42,7 @@ const PRICE_DECIMALS = {
 };
 let liveChart = null;
 let liveSeries = null;
+let liveVolume = null;
 let liveLabel = null;
 let priceFeed = null;
 let priceFeedAttempt = 0;
@@ -188,6 +189,7 @@ function displayBars() {
       high: Math.max(...uniq.map((candle) => candle.high)),
       low: Math.min(...uniq.map((candle) => candle.low)),
       close: uniq[uniq.length - 1].close,
+      volume: Number(uniq[uniq.length - 1].volume) || 0,
     });
   });
   return out;
@@ -200,6 +202,7 @@ function seriesPoints(bars) {
     high: candle.high,
     low: candle.low,
     close: candle.close,
+    volume: Number(candle.volume) || 0,
   }));
 }
 
@@ -408,8 +411,8 @@ function mountOverlays() {
   if (!liveChart || !window.LightweightCharts) return;
   const line = (color, width) => liveChart.addLineSeries({ color, lineWidth: width, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
   overlay = {
-    ema9: line("#00FF7F", 2),
-    ema21: line("#d6ff4a", 2),
+    ema9: line("#F28C28", 2),
+    ema21: line("#1E6BFF", 2),
     bbMid: line("#5c5c5c", 1),
     bbUp: line("#8d8d8d", 1),
     bbLow: line("#8d8d8d", 1),
@@ -466,7 +469,7 @@ function syncMarkers() {
         position: buy ? "belowBar" : "aboveBar",
         color: buy ? "#00FF7F" : "#ff4d6a",
         shape: buy ? "arrowUp" : "arrowDown",
-        text: `PAPER ${trade.direction}`,
+        text: trade.direction === "COMPRA" ? "Buy" : "Sell",
       });
     }
   });
@@ -484,7 +487,15 @@ function syncLiveSeries(fit) {
   if (stamp !== state.seriesStamp) {
     state.seriesStamp = stamp;
     if (points.length) liveSeries.applyOptions({ priceFormat: priceFormat(state.symbol) });
-    liveSeries.setData(points);
+    liveSeries.setData(points.map((point) => ({ time: point.time, open: point.open, high: point.high, low: point.low, close: point.close })));
+    if (liveVolume) {
+      const bars = points.filter((point) => point.volume > 0).map((point) => ({
+        time: point.time,
+        value: point.volume,
+        color: point.close >= point.open ? "rgba(0,255,127,0.45)" : "rgba(229,72,77,0.45)",
+      }));
+      liveVolume.setData(bars);
+    }
     if (fit || !state.chartFitted) {
       liveChart.timeScale().fitContent();
       liveChart.timeScale().scrollToRealTime();
@@ -526,15 +537,22 @@ function mountLiveChart() {
   });
   liveSeries = liveChart.addCandlestickSeries({
     upColor: "#00FF7F",
-    downColor: "#ff4d6a",
+    downColor: "#E5484D",
     borderUpColor: "#00FF7F",
-    borderDownColor: "#ff4d6a",
+    borderDownColor: "#E5484D",
     wickUpColor: "#00FF7F",
-    wickDownColor: "#ff4d6a",
+    wickDownColor: "#E5484D",
     priceLineVisible: false,
     lastValueVisible: false,
     priceFormat: priceFormat(state.symbol),
   });
+  liveVolume = liveChart.addHistogramSeries({
+    priceFormat: { type: "volume" },
+    priceScaleId: "vol",
+    lastValueVisible: false,
+    priceLineVisible: false,
+  });
+  liveChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
   mountOverlays();
   syncLiveSeries(true);
   } catch (err) {
@@ -1306,13 +1324,270 @@ function renderEstudo() {
   $("back").onclick = () => go("inicio");
 }
 
+const WHEEL_ASSETS = [
+  ["BTCUSDT.OTC", "BT", "BTC"],
+  ["ETHUSDT.OTC", "ET", "ETH"],
+  ["SOLUSDT.OTC", "SO", "SOL"],
+  ["XRPUSDT.OTC", "XR", "XRP"],
+  ["ADAUSDT.OTC", "AD", "ADA"],
+  ["EURUSD.OTC", "EU", "EUR"],
+  ["GBPUSD.OTC", "GB", "GBP"],
+  ["EURGBP.OTC", "EG", "EG"],
+  ["USDJPY.OTC", "UJ", "JPY"],
+  ["GOOGLUSDT.OTC", "GO", "GOOG"],
+];
+const WHEEL_AGENTS = ["Tendência", "S/R", "Anatomia", "Padrões", "Momentum", "Volatilidade", "Regime", "Expectativa", "Risco", "Rede"];
+const WHEEL_COLORS = ["#1E6BFF", "#00C27A", "#F28C28", "#E5484D", "#8a8a8a", "#1E6BFF", "#00FF7F", "#F28C28", "#E5484D", "#8a8a8a"];
+
+function deskMoney(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return "$" + n.toFixed(2);
+}
+
+function deskClock() {
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(new Date());
+}
+
+function wheelSvg() {
+  const ring = (r, dash) => `<circle cx="180" cy="180" r="${r}" fill="none" stroke="#243044" stroke-width="1" ${dash ? 'stroke-dasharray="3 4"' : ""}/>`;
+  const agents = WHEEL_AGENTS.map((name, i) => {
+    const a = -Math.PI / 2 + (i / 10) * Math.PI * 2;
+    const x = 180 + Math.cos(a) * 78;
+    const y = 180 + Math.sin(a) * 78;
+    return `<line x1="180" y1="180" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#243044" stroke-width="1"/><rect id="agent-${i}" data-agent="${name}" x="${(x - 16).toFixed(1)}" y="${(y - 16).toFixed(1)}" width="32" height="32" rx="8" fill="#000000" stroke="${WHEEL_COLORS[i]}" stroke-width="1.5"/><text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="8">${name.slice(0, 2).toUpperCase()}</text>`;
+  }).join("");
+  const assets = WHEEL_ASSETS.map(([symbol, code], i) => {
+    const a = -Math.PI / 2 + (i / 10) * Math.PI * 2;
+    const x = 180 + Math.cos(a) * 132;
+    const y = 180 + Math.sin(a) * 132;
+    return `<g class="asset-node" data-symbol="${symbol}"><circle id="asset-${code}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="16" fill="#000000" stroke="${WHEEL_COLORS[i]}" stroke-width="2"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">${code}</text></g>`;
+  }).join("");
+  const ticks = Array.from({ length: 48 }, (_, i) => {
+    const a = (i / 48) * Math.PI * 2;
+    const inner = 158;
+    const outer = i % 4 === 0 ? 172 : 166;
+    return `<line x1="${(180 + Math.cos(a) * inner).toFixed(1)}" y1="${(180 + Math.sin(a) * inner).toFixed(1)}" x2="${(180 + Math.cos(a) * outer).toFixed(1)}" y2="${(180 + Math.sin(a) * outer).toFixed(1)}" stroke="#2a2a2a" stroke-width="1"/>`;
+  }).join("");
+  return `<svg viewBox="0 0 360 360" role="img" aria-label="TITAN WHEEL">
+    ${ticks}
+    <g class="wheel-spin">${ring(54, false)}${ring(104, true)}${agents}</g>
+    <circle cx="180" cy="180" r="34" fill="#000000" stroke="#1E6BFF" stroke-width="2"/>
+    <text x="180" y="176" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800">TITAN</text>
+    <text x="180" y="190" text-anchor="middle" fill="#1E6BFF" font-size="8">VISION</text>
+    ${assets}
+    <line id="wheel-line" x1="180" y1="180" x2="180" y2="48" stroke="#F28C28" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <path id="wheel-arc" d="" fill="none" stroke="#00C27A" stroke-width="8" stroke-linecap="butt"/>
+  </svg>`;
+}
+
+function deskHtml() {
+  const names = WHEEL_ASSETS.map(([symbol, code, name]) => `<button type="button" data-symbol="${symbol}"><b>${code}</b> <span class="k">${name}</span> <span id="pnl-${code}">—</span></button>`).join("");
+  return `<div id="desk-root">
+    <header class="desk-head">
+      <div>
+        <div class="brand-lock"><span class="logo">T</span><div><b>TITAN</b> <em>Vision AI</em><div class="k"><span class="live-dot"></span><span id="desk-clock">${deskClock()}</span> · <span id="desk-session">—</span> · XGlobal OTC · PAPER</div></div></div>
+      </div>
+      <div class="saldo"><div class="k">SALDO</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
+    </header>
+    <section class="desk-card wheel-card">
+      <div class="row"><span class="k"><span class="live-dot"></span>TITAN WHEEL · 10 AGENTES · 10 ATIVOS OTC</span><span class="k up">escaneando</span></div>
+      <div class="wheel-layout">
+        <div class="wheel-side">
+          <div class="stat-grid">
+            <div><div class="k">PARES ESCANEADOS</div><div class="num" id="st-pairs">—</div></div>
+            <div><div class="k">SINAIS / SEG</div><div class="num" id="st-rate">—</div></div>
+            <div><div class="k">APROVADOS</div><div class="num up" id="st-ok">—</div></div>
+            <div><div class="k">BLOQUEADOS</div><div class="num down" id="st-block">—</div></div>
+          </div>
+          <div><div class="k">CONSENSO</div><div class="num" id="st-consensus" style="color:#F28C28">—</div></div>
+          <div class="orange-box"><div class="k">TRANSMITINDO</div><b id="st-tx">—</b><div class="k" id="st-tx-rate">—</div></div>
+        </div>
+        <div class="wheel-stage">${wheelSvg()}</div>
+        <div class="wheel-side">
+          <div class="k">TITAN VEREDITO</div>
+          <div id="st-pill" class="pill-xl aguardar">AGUARDAR</div>
+          <div class="k" id="st-asset">—</div>
+          <div class="k" id="st-agree">—</div>
+          <div class="orange-box">
+            <div class="k">POSIÇÃO</div>
+            <div id="st-pos-asset">—</div>
+            <div class="k">entrada <span id="st-entry">—</span> · stake <span id="st-stake">—</span> · agora <span id="st-now">—</span></div>
+            <div class="bar-track"><i id="st-exp"></i></div>
+          </div>
+          <div class="k">taxa de acerto <span id="st-hit">—</span></div>
+          <div class="k">melhor trade <span id="st-best">—</span></div>
+          <div class="k">crescimento <span id="st-grow">—</span></div>
+          <button type="button" class="btn ghost" id="auto-toggle">Operar ${autoBook().status}</button>
+          <button type="button" class="btn solid" id="go-sim">Simular</button>
+        </div>
+      </div>
+      <div class="assets" id="wheel-names">${names}</div>
+    </section>
+    <div class="desk-grid">
+      <section class="desk-card">
+        <div class="row"><div><b id="chart-name">${state.symbol}</b> <span class="k" id="chart-meta">1m · OTC · last —</span></div><span class="k up" id="chart-hold">AGUARDANDO</span></div>
+        <div class="chart-wrap"><div id="live-chart"></div><div class="chart-hud"><span class="pill late" id="chart-live">ATRASADO · sem tick</span></div><div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div>
+      </section>
+      <section class="desk-card log-card">
+        <div class="row"><span class="k">$ tail -f titan.log</span><span class="k" id="log-count">0</span></div>
+        <div id="desk-log"></div>
+      </section>
+    </div>
+  </div>`;
+}
+
+function patchDesk() {
+  const auto = autoBook();
+  const balance = auto.account ? auto.account.balance : null;
+  const wins = Number(auto.account?.wins);
+  const losses = Number(auto.account?.losses);
+  const trades = (Number.isFinite(wins) ? wins : 0) + (Number.isFinite(losses) ? losses : 0);
+  const set = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+  set("desk-clock", deskClock());
+  const started = state.payload?.session?.started_at_ms;
+  set("desk-session", started ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(started)) : "—");
+  set("desk-balance", deskMoney(balance));
+  set("desk-growth", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}× de $20 · ${trades} trades · ${wins || 0}W/${losses || 0}L` : "—");
+  const ranked = state.payload?.scanner?.ranked || [];
+  const row = ranked.find((item) => item.symbol === state.symbol);
+  const log = state.payload?.log || [];
+  set("st-pairs", ranked.length ? String(ranked.length) : "—");
+  const recent = log.filter((item) => item.decided_at_ms && Date.now() - item.decided_at_ms < 1000);
+  set("st-rate", log.length ? String(recent.length) : "—");
+  const approved = log.filter((item) => item.action === "ENTER").length;
+  const blocked = log.filter((item) => /E<=0|cooldown|quarentena|stop diário|limite de operações/.test(item.reason || "")).length;
+  set("st-ok", log.length ? String(approved) : "—");
+  set("st-block", log.length ? String(blocked) : "—");
+  const consensus = row && row.consensus != null ? Number(row.consensus).toFixed(2) : "—";
+  set("st-consensus", consensus);
+  const votes = row?.votes || [];
+  const verdict = row?.verdict || "AGUARDAR";
+  const active = votes.filter((item) => item.vote && item.vote === (verdict === "AGUARDAR" ? row?.consensus_side : verdict));
+  const tx = active[0];
+  set("st-tx", tx ? tx.name : "—");
+  set("st-tx-rate", tx && row?.consensus != null ? Number(row.consensus).toFixed(2) : "—");
+  const pill = $("st-pill");
+  if (pill) {
+    pill.textContent = verdict;
+    pill.className = `pill-xl ${verdict === "COMPRA" ? "compra" : verdict === "VENDA" ? "venda" : "aguardar"}`;
+  }
+  set("st-asset", state.symbol);
+  set("st-agree", row && row.agreeing != null && row.consensus != null ? `${row.agreeing} agentes concordam · score ${Number(row.consensus).toFixed(2)}` : "—");
+  const open = (auto.open_trades || []).find((trade) => trade.symbol === state.symbol);
+  set("st-pos-asset", open ? open.symbol : "—");
+  set("st-entry", open ? deskMoney(open.entry_close) : "—");
+  set("st-stake", open && Number.isFinite(Number(balance)) && Number(balance) ? `${((Number(open.stake) / Number(balance)) * 100).toFixed(1)}%` : "—");
+  const nowPx = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
+  set("st-now", open && nowPx ? `${(((nowPx - open.entry_close) / open.entry_close) * (open.direction === "VENDA" ? -100 : 100)).toFixed(2)}%` : "—");
+  const exp = $("st-exp");
+  if (exp) {
+    if (open && open.opened_at_ms) {
+      const due = Number(open.opened_at_ms) + Number(open.horizon || 1) * 60000;
+      const span = Math.max(due - Number(open.opened_at_ms), 1);
+      exp.style.width = `${Math.max(0, Math.min(100, ((Date.now() - open.opened_at_ms) / span) * 100))}%`;
+    } else exp.style.width = "0";
+  }
+  const decided = trades;
+  set("st-hit", decided ? `${((wins / decided) * 100).toFixed(1)}%` : "—");
+  const best = (auto.trades || []).reduce((top, trade) => (trade.pnl != null && (top == null || trade.pnl > top) ? trade.pnl : top), null);
+  set("st-best", best == null ? "—" : deskMoney(best));
+  set("st-grow", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}×` : "—");
+  const toggle = $("auto-toggle");
+  if (toggle) toggle.textContent = `Operar ${auto.status}`;
+  const last = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
+  const prev = (state.m1 || []).filter((candle) => candle.close != null).slice(-2);
+  const chg = last != null && prev.length > 1 && prev[0].close ? `${(((last - prev[0].close) / prev[0].close) * 100).toFixed(2)}%` : "—";
+  set("chart-name", state.symbol);
+  set("chart-meta", `1m · OTC · last ${last == null ? "—" : formatPrice(state.symbol, last)} ${chg}`);
+  set("chart-hold", open ? "HOLDING" : "AGUARDANDO");
+  WHEEL_ASSETS.forEach(([symbol, code]) => {
+    const found = ranked.find((item) => item.symbol === symbol);
+    const node = $(`pnl-${code}`);
+    if (!node) return;
+    if (!found || found.session_pnl == null) {
+      node.textContent = "—";
+      node.className = "k";
+    } else {
+      node.textContent = deskMoney(found.session_pnl);
+      node.className = found.session_pnl >= 0 ? "k up" : "k down";
+    }
+    const dot = $(`asset-${code}`);
+    if (dot) dot.classList.toggle("asset-pulse", symbol === state.symbol);
+  });
+  const idx = WHEEL_ASSETS.findIndex(([symbol]) => symbol === state.symbol);
+  const line = $("wheel-line");
+  if (line && idx >= 0) {
+    const a = -Math.PI / 2 + (idx / 10) * Math.PI * 2;
+    line.setAttribute("x2", (180 + Math.cos(a) * 132).toFixed(1));
+    line.setAttribute("y2", (180 + Math.sin(a) * 132).toFixed(1));
+  }
+  votes.forEach((item, i) => {
+    const box = $(`agent-${i}`);
+    if (!box) return;
+    const on = item.vote && (verdict === "AGUARDAR" ? item.vote === row?.consensus_side : item.vote === verdict);
+    box.setAttribute("stroke", on ? "#F28C28" : WHEEL_COLORS[i]);
+    box.setAttribute("stroke-width", on ? "3" : "1.5");
+  });
+  const host = $("desk-log");
+  if (host) {
+    host.innerHTML = log.length ? log.map((item, index) => {
+      const reason = item.reason || "—";
+      let kind = "aguardar";
+      let label = "AGUARDAR";
+      if (item.result === "WIN") { kind = "win"; label = "WIN"; }
+      else if (item.result === "LOSS") { kind = "loss"; label = "LOSS"; }
+      else if (item.direction === "COMPRA") { kind = "compra"; label = "COMPRA"; }
+      else if (item.direction === "VENDA") { kind = "venda"; label = "VENDA"; }
+      else if (/bloqueado|quarentena|E<=0|cooldown|stop diário|limite/.test(reason)) { kind = "bloq"; label = "BLOQ"; }
+      const when = item.decided_at_ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(item.decided_at_ms)) : "—";
+      const right = item.result === "WIN" || item.result === "LOSS" ? (item.result === "WIN" ? "win" : "loss") : (item.action === "ENTER" ? "stake" : "skip");
+      return `<div class="log-row ${index === 0 ? "on" : ""}"><span class="k">${when}</span><span class="badge-mini ${kind}">${label}</span><span><b>${item.symbol || "—"}</b><div class="k">${reason}</div></span><b class="${right === "win" ? "up" : right === "loss" ? "down" : "k"}">${right}</b></div>`;
+    }).join("") : "<p class='k'>Sem linhas no diário.</p>";
+    set("log-count", String(log.length));
+  }
+}
+
+function bindDesk() {
+  if (!state.clockOn) {
+    state.clockOn = true;
+    setInterval(() => { const node = $("desk-clock"); if (node) node.textContent = deskClock(); }, 1000);
+  }
+  const root = $("desk");
+  if (!root || root.dataset.bound) return;
+  root.dataset.bound = "1";
+  root.addEventListener("click", async (event) => {
+    const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
+    if (symbol) { await chooseSymbol(symbol); return; }
+    if (event.target.id === "auto-toggle") { await setAuto(!autoBook().enabled); return; }
+    if (event.target.id === "go-sim") { await startSim(); }
+  });
+}
+
+function renderDesk() {
+  if (!$("desk-root")) {
+    $("desk").innerHTML = deskHtml();
+    bindDesk();
+    mountLiveChart();
+  }
+  patchDesk();
+}
+
 function render() {
+  const deskOn = state.view === "operar" || state.view === "simular";
+  const desk = $("desk");
+  if (desk) desk.classList.toggle("hidden", !deskOn);
   ["inicio","operar","historico","radar","perfil","estudo"].forEach((name) => {
     $("view-" + name).classList.toggle("hidden", name !== state.view);
   });
   document.querySelectorAll("#dock button").forEach((button) => button.classList.toggle("on", button.dataset.go === state.view));
+  if (deskOn) renderDesk();
   if (state.view === "inicio") renderInicio();
-  if (state.view === "operar") renderOperar();
   if (state.view === "historico") renderHistorico();
   if (state.view === "radar") renderRadar();
   if (state.view === "perfil") renderPerfil();
@@ -1550,8 +1825,9 @@ async function scan() {
 }
 
 function bootRoute() {
-  const name = (location.hash || "#inicio").slice(1).split("&")[0];
-  if ($( "view-" + name)) state.view = name;
+  let name = (location.hash || "#operar").slice(1).split("&")[0];
+  if (name === "inicio") name = "operar";
+  if (name === "simular" || $("view-" + name)) state.view = name;
   state.configOpen = location.hash.includes("config=1") || location.search.includes("config=1");
   document.querySelectorAll("#dock button").forEach((button) => {
     button.onclick = () => go(button.dataset.go);

@@ -790,6 +790,22 @@ class Store:
             rows = self._conn.execute("SELECT * FROM evolution_events ORDER BY id").fetchall()
         return [dict(row) for row in rows]
 
+    def current_session(self) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def recent_auto_decisions(self, limit: int = 40) -> list[dict]:
+        self.ensure_auto()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM auto_decisions ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def auto_decisions(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(

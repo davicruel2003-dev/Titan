@@ -11,6 +11,7 @@ from .auto_paper import (
     UNCERTIFIED_LABEL,
 )
 from .chart_tools import describe, usefulness
+from .desk import agent_votes, expectancy, risk_block, wilson_lower
 from .probability import expected_value
 from .safety import ASSETS, REAL_ORDERS
 
@@ -23,6 +24,13 @@ PAUSE_REASON = "pausa após 3 perdas seguidas"
 TREND_REASON = "tendência indefinida"
 PROB_REASON = "probabilidade abaixo do limite"
 PRICE_REASON = "sem preço real"
+
+
+def _pnl(trades: list[dict], symbol: str) -> float | None:
+    rows = [trade for trade in trades if trade.get("symbol") == symbol and trade.get("result") and trade.get("pnl") is not None]
+    if not rows:
+        return None
+    return sum(float(trade.get("pnl") or 0) for trade in rows)
 
 
 def _ema_last(values: list[float], length: int) -> float | None:
@@ -127,6 +135,8 @@ class Scanner:
     def scan(self, hub, now_ms: int, force: bool = False) -> dict:
         if not force and self._last_ms and 0 <= int(now_ms) - self._last_ms < 1000:
             return self.view()
+        if getattr(hub, "evolution", None) is not None:
+            hub.evolution.ensure_consensus_shadow()
         enabled = bool(hub.auto.store.auto_enabled())
         trades = hub.auto.store.settled_auto_trades()
         open_symbols = {trade["symbol"] for trade in hub.auto.store.open_auto_trades()}
@@ -234,7 +244,21 @@ class Scanner:
         hub._tool_context[symbol] = context
         if evo is not None and direction and context["context_key"] in evo.blocked_keys():
             direction = None
-            reason = "AGUARDAR · contexto em quarentena"
+            reason = "bloqueado: contexto em quarentena"
+        row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
+        lower = wilson_lower(row1)
+        edge = expectancy(lower)
+        if direction and edge is not None and edge <= 0:
+            direction = None
+            reason = "E<=0"
+        opens = hub.auto.store.open_auto_trades()
+        balance = float(hub.auto.store.auto_account().get("balance") or 0)
+        risk = risk_block(symbol, int(now_ms), balance, trades, opens)
+        if direction and risk:
+            direction = None
+            reason = risk
+        model = row1.get("model_suggestion") or row1.get("suggestion")
+        ballot = agent_votes(tool_rows, wilson=lower, model_suggestion=model, risk_ok=risk is None)
         state = "ESPERANDO"
         if has_open:
             state = "OPERANDO"
@@ -289,8 +313,15 @@ class Scanner:
             "best_expiry": expiry,
             "estimated_ev": ev,
             "direction": direction if state == "OPERANDO" else None,
+            "verdict": direction or "AGUARDAR",
             "threshold": threshold,
             "stake": FIXED_STAKE,
+            "votes": ballot["votes"],
+            "consensus": ballot["consensus"],
+            "agreeing": ballot["agreeing"],
+            "expectancy": ballot["expectancy"],
+            "pattern": ballot["pattern"],
+            "session_pnl": _pnl(trades, symbol),
         }
 
     def _decide(self, probs, threshold, closes, price, fresh, paused, enabled):

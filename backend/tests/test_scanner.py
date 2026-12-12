@@ -180,8 +180,10 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     hub.last_rx["BTCUSDT.OTC"] = last_loss + PAUSE_MS + 1000
     hub.scanner._signature.clear()
     resumed = hub.scanner.scan(hub, last_loss + PAUSE_MS + 1000, force=True)
-    assert next(row for row in resumed["ranked"] if row["symbol"] == "BTCUSDT.OTC")["state"] == "OPERANDO"
-    assert hub.store.open_auto_trades()[0]["stake"] == 1.0
+    resumed_row = next(row for row in resumed["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert resumed_row["state"] == "ESPERANDO"
+    assert resumed_row["reason"] == "stop diário 3%"
+    assert hub.store.open_auto_trades() == []
     assert hub.auto.store.auto_account()["stake"] == 1.0
 
 

@@ -524,6 +524,8 @@ class Hub:
             "experimental": self.experimental.state(),
             "auto": self.auto.state(),
             "scanner": self.scanner.view(),
+            "log": self.store.recent_auto_decisions(40),
+            "session": self.store.current_session(),
             "interval": self.interval,
             "limit": None
             if self.limit is None

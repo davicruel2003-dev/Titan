@@ -269,6 +269,26 @@ class Evolution:
         )
         return self.store.evolution_versions()[-1]
 
+    def ensure_consensus_shadow(self) -> None:
+        """N de 10 agentes é método novo. Fica em teste e não filtra ao vivo."""
+        if any(rule.get("rule_key") == "consenso_n_de_10" for rule in self.store.evolution_rules()):
+            return
+        self.store.add_evolution_rule(
+            {
+                "rule_key": "consenso_n_de_10",
+                "name": "Consenso N de 10",
+                "cause": "voto dos agentes",
+                "rule_text": "Um limiar de N agentes em 10 só filtra ao vivo depois do portão de evidência. Enquanto está em teste, não bloqueia.",
+                "status": "EM TESTE",
+                "proposed_at_ms": 0,
+                "symbol": "",
+                "expiry": "",
+                "trade_id": None,
+                "what_happened": "método em shadow",
+                "reason": "EM TESTE — não é filtro ao vivo",
+            }
+        )
+
     def active_version(self) -> dict:
         return self.ensure_base()
 
