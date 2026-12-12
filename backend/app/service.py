@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -22,7 +23,9 @@ from .evolution import Evolution
 from .scanner import Scanner
 from .xglobal import XGlobalSocket, fetch_candles
 
-SCAN_CADENCE_S = 3
+SCAN_FAST_S = 3
+SCAN_SLOW_S = 12
+KEEPALIVE_S = 600
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -353,15 +356,18 @@ class Hub:
     def note_heartbeat(self) -> None:
         self.last_heartbeat_ms = int(time.time() * 1000)
 
-    def operar_live(self, now_ms: int | None = None) -> bool:
+    def page_open(self, now_ms: int | None = None) -> bool:
         now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-        if not self.auto.store.auto_enabled():
-            return False
         return now_ms - int(self.last_heartbeat_ms or 0) <= 45_000
+
+    def scan_cadence_s(self, now_ms: int | None = None) -> int:
+        if self.page_open(now_ms):
+            return SCAN_FAST_S
+        return SCAN_SLOW_S
 
     def _scan_once(self) -> None:
         now_ms = int(time.time() * 1000)
-        if not self.operar_live(now_ms):
+        if not self.auto.store.auto_enabled():
             return
         try:
             self.scanner.scan(self, now_ms)
@@ -370,7 +376,8 @@ class Hub:
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
-        if time.monotonic() - self._last_live_score < 15:
+        gap = 15 if self.page_open() else 60
+        if time.monotonic() - self._last_live_score < gap:
             return
         symbol = ASSETS[self._score_i % len(ASSETS)]
         self._score_i += 1
@@ -402,15 +409,39 @@ class Hub:
         while not self._stop_scan:
             self.loop_ticks = getattr(self, "loop_ticks", 0) + 1
             try:
-                if self.operar_live():
+                if self.auto.store.auto_enabled():
                     await asyncio.to_thread(self._scan_once)
+                    await asyncio.sleep(self.scan_cadence_s())
+                    continue
             except Exception as exc:
                 self.boot_error = repr(exc)
-            await asyncio.sleep(SCAN_CADENCE_S)
+            await asyncio.sleep(min(self.scan_cadence_s(), SCAN_FAST_S))
+
+    async def keep_alive(self) -> None:
+        base = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+        if not base:
+            return
+        url = base + "/healthz"
+        log = logging.getLogger("titan.keepalive")
+        import httpx
+
+        while not self._stop_scan:
+            try:
+                await asyncio.sleep(KEEPALIVE_S)
+            except asyncio.CancelledError:
+                raise
+            if self._stop_scan:
+                return
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    await client.get(url)
+            except Exception as exc:
+                log.info("keep-alive não alcançou o próprio /healthz (%s)", type(exc).__name__)
 
     async def boot(self) -> None:
         self.boot_started = True
         feed = None
+        ping = asyncio.create_task(self.keep_alive())
         try:
             if os.environ.get("TITAN_CONNECT", "1") == "1":
                 feed = asyncio.create_task(self._feed())
@@ -420,6 +451,7 @@ class Hub:
             raise
         finally:
             self._stop_scan = True
+            ping.cancel()
             if feed is not None:
                 feed.cancel()
 

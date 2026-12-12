@@ -91,64 +91,6 @@ function evText(row) {
   return `EV hipotético ${ev.toFixed(3)} por unidade · break-even ${be.toFixed(3)} · HIPOTÉTICO — NÃO AUTENTICADO`;
 }
 
-function drawChart(canvas) {
-  if (!canvas) return;
-  const dpr = window.devicePixelRatio || 1;
-  const width = canvas.clientWidth || 360;
-  const height = canvas.clientHeight || 230;
-  canvas.width = Math.floor(width * dpr);
-  canvas.height = Math.floor(height * dpr);
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#000000";
-  ctx.fillRect(0, 0, width, height);
-  const rows = state.candles.slice(-48);
-  if (!rows.length) {
-    ctx.fillStyle = "#8d8d8d";
-    ctx.font = "14px system-ui";
-    ctx.fillText("Sem candles reais neste recorte.", 16, height / 2);
-    return;
-  }
-  const max = Math.max(...rows.map((c) => c.high));
-  const min = Math.min(...rows.map((c) => c.low));
-  const pad = (max - min) * 0.08 || max * 0.002;
-  const y = (price) => 16 + (1 - (price - (min - pad)) / (max - min + pad * 2)) * (height - 32);
-  ctx.strokeStyle = "#1a1a1a";
-  for (let i = 1; i < 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(0, (height / 4) * i);
-    ctx.lineTo(width, (height / 4) * i);
-    ctx.stroke();
-  }
-  const slot = width / rows.length;
-  rows.forEach((candle, i) => {
-    const x = i * slot + slot / 2;
-    const up = candle.close >= candle.open;
-    ctx.strokeStyle = up ? "#00ff7f" : "#ff4d6a";
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.beginPath();
-    ctx.moveTo(x, y(candle.high));
-    ctx.lineTo(x, y(candle.low));
-    ctx.stroke();
-    const top = y(Math.max(candle.open, candle.close));
-    const bot = y(Math.min(candle.open, candle.close));
-    ctx.fillRect(x - Math.max(2, slot * 0.28), top, Math.max(3, slot * 0.5), Math.max(1, bot - top));
-  });
-  const last = rows[rows.length - 1].close;
-  ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = "#00ff7f";
-  ctx.beginPath();
-  ctx.moveTo(0, y(last));
-  ctx.lineTo(width - 78, y(last));
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = "#00ff7f";
-  ctx.fillRect(width - 76, y(last) - 10, 72, 20);
-  ctx.fillStyle = "#04140c";
-  ctx.font = "11px system-ui";
-  ctx.fillText(last.toFixed(last < 10 ? 4 : 2), width - 72, y(last) + 4);
-}
-
 function bancaNumber() {
   const raw = localStorage.getItem(BANCA_KEY);
   if (raw == null || raw === "") return null;
@@ -724,7 +666,6 @@ function renderInicio() {
     ${[
       ["operar", "Operar", "Gráfico, sinal e paper"],
       ["radar", "Radar", "Os dez ativos autorizados"],
-      ["avancado", "Mesa avançada", "Comitê e operação manual"],
       ["historico", "Histórico", "Resultado do dia"],
       ["estudo", "Estudo / Auditoria", "Limite, relatório e fontes"],
       ["inicio", "Simulação", "Monte Carlo 20 → 1000"],
@@ -1012,41 +953,6 @@ function renderRadar() {
   $("scan").onclick = scan;
 }
 
-function renderAvancado() {
-  const row = rowFor(state.symbol);
-  const votes = (state.payload?.decisions?.[state.symbol]?.votes) || [];
-  $("view-avancado").innerHTML = `
-    <div class="topbar"><b>Mesa avançada</b><span class="badge">PAPER</span></div>
-    <div class="row"><b>${state.symbol}</b><button type="button" class="btn ghost" id="swap2" style="width:auto">Trocar ativo</button></div>
-    <canvas class="chart" id="chart2"></canvas>
-    <button type="button" class="btn solid" id="analyze" style="margin-top:10px;background:#d6ff4a;color:#04140c">Análise com IA</button>
-    <div class="split" style="margin-top:10px">
-      <button type="button" class="btn buy" id="buy">Comprar (paper)</button>
-      <button type="button" class="btn down" id="sell">Vender (paper)</button>
-    </div>
-    <p class="muted">Manual. Não conta para certificação.</p>
-    <section class="acc" id="acc-config"><button type="button">Configurações</button><div class="body"><p>Entrada fixa US$ 0,40. Meta US$ 120. Expiração ${state.horizon}. Modo ${state.mode}.</p></div></section>
-    <section class="acc" id="acc-perf"><button type="button">Desempenho</button><div class="body"><p>Brier ${row.brier_oos == null ? "—" : Number(row.brier_oos).toFixed(3)}. ${row.seal || ""}</p><p>LIMITE DE ACERTIVIDADE COMPLETO. NOT_CERTIFIED.</p></div></section>
-    <section class="acc" id="acc-ops"><button type="button">Operações da sessão</button><div class="body" id="session-ops"></div></section>
-    <div id="committee" class="hidden"></div>
-    <p class="foot">Simulação em PAPER. Nenhuma ordem real. Não é recomendação de investimento.</p>
-  `;
-  drawChart($("chart2"));
-  $("swap2").onclick = () => openAssets();
-  $("view-avancado").querySelectorAll(".acc > button").forEach((button) => {
-    button.onclick = () => button.parentElement.classList.toggle("open");
-  });
-  $("analyze").onclick = () => {
-    const box = $("committee");
-    box.classList.toggle("hidden");
-    box.innerHTML = votes.length ? votes.map((vote) => `<article class="vote"><b>${vote.member}</b> ${vote.direction} · peso ${Number(vote.weight || 0).toFixed(2)}<p class="muted">${vote.rationale || ""}</p></article>`).join("") + `<p class="muted">Regime: ${state.payload?.decisions?.[state.symbol]?.regime || "—"}</p>` : "<p class='muted'>Os votos de cada modelo aparecem quando uma vela fecha no feed. A calibração medida está no card de desempenho.</p>";
-  };
-  $("buy").onclick = () => place("COMPRA", true);
-  $("sell").onclick = () => place("VENDA", true);
-  const ops = (state.payload?.experimental?.trades || []).slice(0, 6);
-  $("session-ops").innerHTML = ops.map((trade) => `<div class="flag"><span>${trade.symbol} ${trade.direction} ${trade.payout_source === "MANUAL" ? "MANUAL" : ""}</span><span>${trade.result || "aberta"}</span></div>`).join("") || "<p>Nenhuma operação nesta sessão.</p>";
-}
-
 function renderPerfil() {
   const safety = state.payload?.safety || {};
   const flags = ["PAPER_ONLY","XGLOBAL_ONLY","SHADOW_ONLY","REAL_ORDERS","LIVE_EXECUTION","EXTERNAL_FALLBACKS_DISABLED","EXTENSION_TAMPERMONKEY","MARTINGALE","KELLY"];
@@ -1112,7 +1018,7 @@ function renderEstudo() {
 }
 
 function render() {
-  ["inicio","operar","historico","radar","avancado","perfil","estudo"].forEach((name) => {
+  ["inicio","operar","historico","radar","perfil","estudo"].forEach((name) => {
     $("view-" + name).classList.toggle("hidden", name !== state.view);
   });
   document.querySelectorAll("#dock button").forEach((button) => button.classList.toggle("on", button.dataset.go === state.view));
@@ -1120,7 +1026,6 @@ function render() {
   if (state.view === "operar") renderOperar();
   if (state.view === "historico") renderHistorico();
   if (state.view === "radar") renderRadar();
-  if (state.view === "avancado") renderAvancado();
   if (state.view === "perfil") renderPerfil();
   if (state.view === "estudo") renderEstudo();
 }
@@ -1174,7 +1079,6 @@ async function loadCandles() {
     await api(`/api/candles?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}`);
   }
   state.candles = displayBars();
-  if (state.view === "avancado") drawChart($("chart2"));
   if ($("live-chart")) syncLiveSeries(false);
 }
 

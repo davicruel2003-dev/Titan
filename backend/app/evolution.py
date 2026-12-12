@@ -472,6 +472,6 @@ class Evolution:
             "rules": rules,
             "events": self.store.evolution_events(),
             "library": library(),
-            "disk_notice": "No plano grátis da Render o disco é efêmero: versões e aprendizado voltam ao modelo base quando o serviço reinicia. Um disco persistente exige plano pago.",
+            "disk_notice": "No plano grátis da Render o disco é efêmero: versões, aprendizado e o interruptor Operar somem quando o serviço reinicia. Defina TITAN_OPERAR=1 para a varredura voltar ligada depois do restart. Um disco persistente exige plano pago.",
             "signal_note": "O cartão de sinal público não é forçado por estas regras.",
         }

@@ -119,8 +119,8 @@ class Scanner:
             "real_orders": REAL_ORDERS,
             "paper_only": True,
             "ranked": [],
-            "cadence_s": 3,
-            "note": "Varredura a cada 3 segundos, só com Operar ligado e a página aberta. O sinal público não é forçado.",
+            "cadence_s": 12,
+            "note": "Com Operar ligado, a varredura segue a cada 12s com a página fechada e a cada 3s com ela aberta. O sinal público não é forçado.",
         }
 
     def scan(self, hub, now_ms: int, force: bool = False) -> dict:
@@ -156,8 +156,9 @@ class Scanner:
             "real_orders": REAL_ORDERS,
             "paper_only": True,
             "ranked": ranked,
-            "cadence_s": 3,
-            "note": "Paper de US$ 1, varredura a cada 3 segundos enquanto a página Operar está aberta. Sinal público não é forçado. Payout suposto de 80% não está autenticado.",
+            "cadence_s": hub.scan_cadence_s(int(now_ms)) if hasattr(hub, "scan_cadence_s") else 3,
+            "note": "Paper de US$ 1. Cadência atual: %ss. Com a página fechada fica em 12s; aberta, 3s. Sinal público não é forçado. Payout suposto de 80%% não está autenticado."
+            % (hub.scan_cadence_s(int(now_ms)) if hasattr(hub, "scan_cadence_s") else 3),
             "scanned_at_ms": int(now_ms),
             "model_version": hub.evolution.active_version()["version"] if getattr(hub, "evolution", None) else None,
         }

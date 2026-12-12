@@ -96,5 +96,9 @@ def test_evolution_endpoints_require_auth_and_keep_fallbacks_off(tmp_path, monke
         assert "Bollinger" in script and "MACD" in script and "RSI" in script
         assert "Análise da rede — não é sinal certificado" in script
         assert "titan.chart.tools" in script
-        assert "Auto Evolução" in client.get("/", headers=_auth()).text
+        page = client.get("/", headers=_auth()).text
+        assert "Auto Evolução" in page
+        assert "Avançado" not in page
+        assert "Mesa avançada" not in script
+        assert "Análise com IA" not in script
         assert "localSuggestion" in script

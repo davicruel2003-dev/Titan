@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -475,7 +476,8 @@ class Store:
         with self._lock:
             mode = self._conn.execute("SELECT id FROM auto_mode WHERE id=1").fetchone()
             if not mode:
-                self._conn.execute("INSERT INTO auto_mode (id, enabled) VALUES (1, 0)")
+                enabled = 1 if self._operar_default() else 0
+                self._conn.execute("INSERT INTO auto_mode (id, enabled) VALUES (1, ?)", (enabled,))
             row = self._conn.execute("SELECT id FROM auto_account WHERE id=1").fetchone()
             if not row:
                 self._conn.execute(
@@ -485,6 +487,18 @@ class Store:
             if "exit_close" not in columns:
                 self._conn.execute("ALTER TABLE auto_trades ADD COLUMN exit_close REAL")
             self._conn.commit()
+
+    def _operar_flag(self) -> Path:
+        return self.path.parent / "operar.on"
+
+    def _operar_default(self) -> bool:
+        flag = self._operar_flag()
+        if flag.exists():
+            return flag.read_text(encoding="utf-8").strip().lower() in {"1", "on", "true", "yes"}
+        return os.environ.get("TITAN_OPERAR", "").strip().lower() in {"1", "on", "true", "yes"}
+
+    def _remember_operar(self, enabled: bool) -> None:
+        self._operar_flag().write_text("1" if enabled else "0", encoding="utf-8")
 
     def auto_enabled(self) -> bool:
         self.ensure_auto()
@@ -497,6 +511,7 @@ class Store:
         with self._lock:
             self._conn.execute("UPDATE auto_mode SET enabled=? WHERE id=1", (1 if enabled else 0,))
             self._conn.commit()
+        self._remember_operar(bool(enabled))
 
     def auto_account(self) -> dict:
         self.ensure_auto()

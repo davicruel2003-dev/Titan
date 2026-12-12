@@ -143,7 +143,7 @@ canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 1
   bottom: calc(10px + env(safe-area-inset-bottom));
   width: min(400px, calc(100% - 20px));
   background: #111111; border-radius: 28px;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   padding: 8px; z-index: 5;
 }
 .dock button {

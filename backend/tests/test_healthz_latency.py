@@ -23,7 +23,7 @@ def _get(port, path, headers=None):
 def test_healthz_under_200ms_while_scanner_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", PASSWORD)
     monkeypatch.setenv("TITAN_CONNECT", "0")
-    monkeypatch.setattr("app.service.SCAN_CADENCE_S", 0.05)
+    monkeypatch.setattr(Hub, "scan_cadence_s", lambda self, now_ms=None: 0.05)
     running = {"on": False}
 
     def busy(self):
@@ -76,6 +76,29 @@ def test_healthz_under_200ms_while_scanner_runs(tmp_path, monkeypatch):
     finally:
         server.should_exit = True
         thread.join(timeout=3)
+
+
+def test_closed_page_scans_slower_and_operar_can_resume(tmp_path, monkeypatch):
+    monkeypatch.delenv("TITAN_OPERAR", raising=False)
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
+    hub = Hub(Store(tmp_path / "pace.db"))
+    hub.auto.set_enabled(True)
+    hub.last_heartbeat_ms = 0
+    assert hub.scan_cadence_s() == 12
+    hub.note_heartbeat()
+    assert hub.scan_cadence_s() == 3
+    assert hub.auto.store.auto_enabled() is True
+    fresh = Store(tmp_path / "fresh.db")
+    monkeypatch.setenv("TITAN_OPERAR", "1")
+    from app.auto_paper import AutoPaper
+    assert AutoPaper(fresh).state()["enabled"] is True
+    AutoPaper(fresh).set_enabled(False)
+    assert (tmp_path / "operar.on").read_text(encoding="utf-8").strip() == "0"
+    again = Store(tmp_path / "again.db")
+    assert AutoPaper(again).state()["enabled"] is False
+
+    import asyncio
+    asyncio.run(hub.keep_alive())
 
 
 def test_idle_scanner_does_not_score(tmp_path):
