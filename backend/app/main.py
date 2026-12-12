@@ -196,9 +196,13 @@ def build_app(store: Store | None = None) -> FastAPI:
     def auto_set(body: AutoBody):
         return app.state.hub.auto.set_enabled(body.enabled)
 
+    @app.post("/api/paper/simulate")
+    def simulate_paper():
+        return app.state.hub.start_paper_simulation(int(time.time() * 1000))
+
     @app.post("/api/paper/reset")
     def reset_paper():
-        return app.state.hub.store.reset_simulation()
+        return app.state.hub.start_paper_simulation(int(time.time() * 1000))
 
     @app.post("/api/experimental/open")
     def open_experimental(body: ExperimentalOpenBody):

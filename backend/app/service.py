@@ -82,6 +82,7 @@ class Hub:
         self._tick_listeners = []
         self.evolution = Evolution(store)
         self.scanner = Scanner()
+        self._tool_context = {}
         self._stop_scan = False
 
     def on_status(self, status: str) -> None:
@@ -538,7 +539,7 @@ class Hub:
         cache_key = (interval, payout)
         cached = self._prob_cache.get(cache_key)
         if cached and time.time() - cached[0] < 20:
-            return cached[1]
+            return self._hold_rows(cached[1])
         assets = (self.probabilities.get("assets") or {})
         rows = []
         for symbol in ASSETS:
@@ -569,4 +570,25 @@ class Hub:
             rows.append(view)
         result = {"interval": interval, "version": self.probabilities.get("version"), "rows": rows}
         self._prob_cache[cache_key] = (time.time(), result)
-        return result
+        return self._hold_rows(result)
+
+    def start_paper_simulation(self, now_ms: int) -> dict:
+        from .paper_session import start_session
+
+        return start_session(self, now_ms)
+
+    def _hold_rows(self, result: dict) -> dict:
+        holds = self.evolution.blocked_keys()
+        if not holds:
+            return result
+        rows = []
+        for row in result["rows"]:
+            item = dict(row)
+            context = self._tool_context.get(item.get("symbol"))
+            if context and context.get("context_key") in holds and item.get("suggestion") in ("COMPRA", "VENDA"):
+                item["suggestion"] = "AGUARDAR"
+                item["certified_signal"] = "AGUARDAR"
+                item["reason"] = "AGUARDAR · contexto em quarentena"
+                item["tools_used"] = context.get("tools_used") or []
+            rows.append(item)
+        return {**result, "rows": rows}

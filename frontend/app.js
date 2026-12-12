@@ -904,7 +904,6 @@ function renderInicio() {
       </div>
       <p class="muted">Operar automático ${auto.status} · saldo paper automático ${money(auto.account.balance)} · meta US$ 120 · US$ 1.000 bloqueada</p>
       <div class="split">
-        <button type="button" class="btn ghost" id="go-reset">Resetar paper</button>
         <button type="button" class="btn solid" id="go-sim">Simular</button>
       </div>
     </section>
@@ -927,11 +926,10 @@ function renderInicio() {
       ["radar", "Radar", "Os dez ativos autorizados"],
       ["historico", "Histórico", "Resultado do dia"],
       ["estudo", "Estudo / Auditoria", "Limite, relatório e fontes"],
-      ["inicio", "Simulação", "Monte Carlo 20 → 1000"],
-    ].map(([go, title, note]) => `<button type="button" class="tool" data-go="${go}" data-sim="${title === "Simulação" ? "1" : ""}"><span><b>${title}</b><span class="muted"> ${note}</span></span><span>›</span></button>`).join("")}
+      ["inicio", "Simular", "Win e loss reais, sem apagar o histórico"],
+    ].map(([go, title, note]) => `<button type="button" class="tool" data-go="${go}" data-sim="${title === "Simular" ? "1" : ""}"><span><b>${title}</b><span class="muted"> ${note}</span></span><span>›</span></button>`).join("")}
   `;
-  $("go-reset").onclick = () => $("confirm").classList.remove("hidden");
-  $("go-sim").onclick = () => openSim();
+  $("go-sim").onclick = () => startSim();
   const payoutInput = $("goal-payout");
   const fractionInput = $("goal-fraction");
   const onGoal = () => {
@@ -946,7 +944,7 @@ function renderInicio() {
   paintGoal();
   $("view-inicio").querySelectorAll("[data-go]").forEach((button) => {
     button.onclick = () => {
-      if (button.dataset.sim === "1") openSim();
+      if (button.dataset.sim === "1") startSim();
       else go(button.dataset.go);
     };
   });
@@ -1240,8 +1238,13 @@ function renderPerfil() {
   const rate = forward.win_rate == null ? "—" : `${(forward.win_rate * 100).toFixed(1)}%`;
   const ev = forward.ev == null ? "—" : Number(forward.ev).toFixed(3);
   const when = (ms) => ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(ms)) : "versão base";
-  const versions = (evo?.versions || []).map((row) => `<div class="flag"><span>${row.version}<br><span class="muted">${when(row.created_at_ms)} · ${row.reason || ""}</span></span><b>${row.status}</b></div><p class="muted">${row.change_summary || ""}</p>`).join("");
-  const rules = (evo?.rules || []).map((rule) => `<article class="card"><b>${rule.name}</b><p class="muted">${when(rule.proposed_at_ms)} · ${rule.symbol || ""} · ${rule.expiry || ""}</p><p>${rule.what_happened || ""}</p><p>Regra: ${rule.rule_text}</p><p><b>${rule.status}</b> · ${rule.reason || ""}</p></article>`).join("");
+  const statusLabel = (status) => status === "EM TESTE" ? "em análise" : (status || "em análise");
+  const versions = (evo?.versions || []).map((row) => `<div class="flag"><span>${row.version}<br><span class="muted">${when(row.created_at_ms)} · ${row.reason || ""}</span></span><b>${statusLabel(row.status)}</b></div><p class="muted">${row.change_summary || ""}</p>`).join("");
+  const rules = (evo?.rules || []).map((rule) => `<article class="card"><b>${rule.name}</b><p class="muted">${when(rule.proposed_at_ms)} · ${rule.symbol || ""} · ${rule.expiry || ""}</p><p>${rule.what_happened || ""}</p><p>Regra: ${rule.rule_text}</p><p><b>${statusLabel(rule.status)}</b> · ${rule.reason || ""}</p></article>`).join("");
+  const losses = (evo?.labeled_losses || []).map((row) => `<article class="card"><b>${row.symbol} · ${row.expiry} · ${row.result}</b><p>${row.pattern || "—"} · ${row.regime || "—"} · ${row.method || "—"}</p><p>${row.reason || ""}</p><p class="muted">Ferramentas: ${(row.tools_used || []).join(", ") || "nenhuma apontou o lado"}</p></article>`).join("");
+  const quarantine = (evo?.quarantine || []).map((row) => `<article class="card"><b>${row.symbol} · ${row.expiry} · ${row.pattern}</b><p>${row.regime} · ${row.method} · ${row.losses} perdas</p><p><b>${row.status}</b></p><p class="muted">${row.evidence || ""}</p></article>`).join("");
+  const tools = (evo?.tools || []).map((tool) => `<div class="flag"><span>${tool.name}<br><span class="muted">${tool.why || ""}</span></span><b>${tool.state}</b></div>`).join("");
+  const retrain = evo?.last_retrain_ms ? when(evo.last_retrain_ms) : "ainda não";
   $("view-perfil").innerHTML = `
     <div class="brand"><span class="mark">T</span> TITAN VISION AI</div>
     <h2>Auto Evolução</h2>
@@ -1252,14 +1255,22 @@ function renderPerfil() {
       <p>${evo?.change_summary || "Carregando a versão compartilhada."}</p>
       <p class="muted">${evo?.reason || ""}</p>
       <p>${forward.trades || 0} operações desde esta versão · ${forward.acertos || 0} acertos · ${forward.erros || 0} erros · acerto ${rate} · IC 95% Wilson ${wilson}</p>
+      <p>O modelo leu ${evo?.samples_learned || 0} amostras (${evo?.samples_wins || 0} wins · ${evo?.samples_losses || 0} losses). Último retreino: ${retrain}.</p>
       <p>EV ${ev} · ${forward.payout_label || "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO"}</p>
+      <p class="muted">${evo?.learning_note || ""}</p>
       <p class="muted">${evo?.disk_notice || "No plano grátis da Render o disco é efêmero: versões e aprendizado voltam ao modelo base quando o serviço reinicia. Um disco persistente exige plano pago."}</p>
       <p class="muted">${evo?.signal_note || "O cartão de sinal público não é forçado por estas regras."}</p>
     </section>
     <h3>Linha do tempo</h3>
     <section class="card">${versions || "<p class='muted'>Ainda só a versão base.</p>"}</section>
     <h3>Aprendizado</h3>
-    ${rules || "<section class='card'><p class='muted'>Nenhuma perda etiquetada ainda. Uma regra só sai de EM TESTE com evidência forward.</p></section>"}
+    <h3>Perdas etiquetadas</h3>
+    ${losses || "<section class='card'><p class='muted'>Nenhuma perda etiquetada ainda. Uma ocorrência fica em análise. A recorrência entra em quarentena.</p></section>"}
+    <h3>Quarentena</h3>
+    ${quarantine || "<section class='card'><p class='muted'>Nenhum contexto bloqueado. AGUARDAR continua sendo a saída segura.</p></section>"}
+    <h3>Ferramentas do gráfico</h3>
+    <section class="card">${tools || "<p class='muted'>O registro das ferramentas aparece quando houver uma leitura.</p>"}</section>
+    ${rules || "<section class='card'><p class='muted'>Nenhuma regra bloqueia ainda. Uma regra só sai de em análise com o portão de evidência.</p></section>"}
     <section class="acc" id="seguranca">
       <button type="button">Segurança</button>
       <div class="body">
@@ -1504,6 +1515,19 @@ async function paintSim(percent) {
   };
 }
 
+async function startSim() {
+  $("sheet-title").textContent = "Simulação";
+  $("sheet-body").innerHTML = "<p class='muted'>Simulando com os fechamentos reais…</p>";
+  $("sheet").classList.remove("hidden");
+  try {
+    await api("/api/paper/simulate", { method: "POST" });
+    await paintSim();
+    await refresh();
+  } catch (err) {
+    $("sheet-body").innerHTML = `<p>${err.message || "Não foi possível simular com os fechamentos reais."}</p>`;
+  }
+}
+
 async function openSim() {
   $("sheet-title").textContent = "Simulação";
   $("sheet-body").innerHTML = "<p class='muted'>Lendo operações reais…</p>";
@@ -1533,12 +1557,6 @@ function bootRoute() {
     button.onclick = () => go(button.dataset.go);
   });
   $("sheet-close").onclick = () => $("sheet").classList.add("hidden");
-  $("confirm-no").onclick = () => $("confirm").classList.add("hidden");
-  $("confirm-yes").onclick = async () => {
-    await api("/api/paper/reset", { method: "POST" });
-    $("confirm").classList.add("hidden");
-    await refresh();
-  };
 }
 
 bootRoute();

@@ -10,6 +10,9 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from .auto_paper import ASSUMED_PAYOUT_RATE
+from .chart_tools import describe, tool_report, usefulness
+from .quarantine import blocked_contexts, quarantine_rows
+from .safety import CANDLE_SOURCES
 from .scanner import trend_sign
 from .stats import wilson_interval
 
@@ -230,6 +233,21 @@ class Evolution:
     def __init__(self, store) -> None:
         self.store = store
         self._last_retrain_ms = 0
+        self._holds: set[str] = set()
+        self._holds_at = 0.0
+
+    def invalidate_holds(self) -> None:
+        self._holds_at = 0.0
+
+    def blocked_keys(self) -> set[str]:
+        import time
+
+        now = time.time()
+        if self._holds_at and now - self._holds_at < 5:
+            return self._holds
+        self._holds = blocked_contexts(self.store.learning_samples())
+        self._holds_at = now
+        return self._holds
 
     def ensure_base(self) -> dict:
         rows = self.store.evolution_versions()
@@ -268,60 +286,81 @@ class Evolution:
             return
         self._last_tick = now_ms
         self.ensure_base()
-        self._diagnose_new_losses(hub, now_ms)
+        self.ingest_settled(hub, now_ms)
         self._review_rules(hub, int(now_ms))
         if self._last_retrain_ms and int(now_ms) - self._last_retrain_ms < RETRAIN_MS:
             return
         self._last_retrain_ms = int(now_ms)
         self.consider_retrain(hub, int(now_ms))
 
-    def _diagnose_new_losses(self, hub, now_ms: int) -> None:
-        known = {int(rule["trade_id"]) for rule in self.store.evolution_rules() if rule.get("trade_id")}
-        used_keys = {rule["rule_key"] for rule in self.store.evolution_rules()}
+    def ingest_settled(self, hub, now_ms: int) -> int:
+        """Cada WIN e cada LOSS vira amostra com feições e ferramentas. Uma perda não vira regra."""
+        added = 0
+        seen = {sample["trade_key"] for sample in self.store.learning_samples()}
+        stats = usefulness(self.store.learning_samples())
         for trade in hub.auto.store.settled_auto_trades():
-            if trade.get("result") != "LOSS" or int(trade["id"]) in known:
+            result = trade.get("result")
+            if result not in ("WIN", "LOSS", "EMPATE"):
+                continue
+            opened = int(trade.get("opened_at_ms") or now_ms)
+            key = f"{trade['symbol']}|{opened}|{trade.get('direction')}|{result}"
+            if key in seen:
                 continue
             symbol = trade["symbol"]
-            frames_1m = hub._frames(symbol, "1m")
-            frames_15m = hub._frames(symbol, "15m")
-            closes_1m = [float(c.close) for c in frames_1m]
-            closes_15m = [float(c.close) for c in frames_15m]
-            candles = [{"close": c.close, "high": c.high, "low": c.low} for c in frames_1m]
-            fresh = symbol in hub.last_rx and now_ms - int(hub.last_rx[symbol]) <= 5_000
-            found = diagnose_loss(
-                direction=trade.get("direction") or "COMPRA",
-                fresh=fresh,
-                closes_15m=closes_15m,
-                closes_1m=closes_1m,
-                entry_ms=int(trade.get("opened_at_ms") or now_ms),
-                candles_1m=candles,
-            )
-            if found["rule_key"] in used_keys:
-                continue
-            self.store.add_evolution_rule(
-                {
-                    "rule_key": found["rule_key"],
-                    "name": found["name"],
-                    "cause": found["name"],
-                    "rule_text": found["rule_text"],
-                    "status": "EM TESTE",
-                    "proposed_at_ms": int(trade.get("closed_at_ms") or now_ms),
-                    "symbol": symbol,
-                    "expiry": trade.get("interval") or "1m",
-                    "trade_id": int(trade["id"]),
-                    "what_happened": found["what_happened"],
-                    "reason": "perda forward etiquetada; regra ainda sem evidência",
-                }
-            )
-            used_keys.add(found["rule_key"])
-            self.store.add_evolution_event(
-                {
-                    "at_ms": int(trade.get("closed_at_ms") or now_ms),
-                    "kind": "PROPOSTA",
-                    "version": self.active_version()["version"],
-                    "detail": f"{found['name']}: {found['rule_text']}",
-                }
-            )
+            interval = trade.get("interval") or "1m"
+            candles = []
+            for candle in hub.store.candles(symbol, interval):
+                if candle.get("source") not in CANDLE_SOURCES or not candle.get("complete") or not candle.get("integrity_ok"):
+                    continue
+                if int(candle["open_time_ms"]) <= opened:
+                    candles.append(
+                        {
+                            "open": float(candle["open"]),
+                            "high": float(candle["high"]),
+                            "low": float(candle["low"]),
+                            "close": float(candle["close"]),
+                            "volume": float(candle.get("volume") or 0),
+                        }
+                    )
+            expiry = f"{interval}:{int(trade.get('horizon') or 1)}"
+            direction = trade.get("direction") or "COMPRA"
+            ctx = describe(candles, symbol=symbol, expiry=expiry, method="auto", direction=direction, stats=stats)
+            exit_close = trade.get("exit_close")
+            if exit_close is None:
+                exit_close = trade.get("entry_close")
+            reason = ctx["pattern"]
+            if result == "LOSS" and ctx["tools_used"]:
+                reason = f"{ctx['pattern']} · atribuída a {', '.join(ctx['tools_used'])}"
+            sample = {
+                "trade_key": key,
+                "session_id": trade.get("session_id"),
+                "recorded_at_ms": int(trade.get("closed_at_ms") or now_ms),
+                "symbol": symbol,
+                "expiry": expiry,
+                "method": "auto",
+                "direction": direction,
+                "result": result,
+                "regime": ctx["regime"],
+                "pattern": ctx["pattern"],
+                "context_key": ctx["context_key"],
+                "reason": reason,
+                "features": {
+                    "regime": ctx["regime"],
+                    "pattern": ctx["pattern"],
+                    "tools_used": ctx["tools_used"],
+                    "tools": ctx["tools"],
+                    "n": len(candles),
+                    "close": float(trade["entry_close"]),
+                },
+                "entry_close": float(trade["entry_close"]),
+                "exit_close": float(exit_close),
+            }
+            if self.store.add_learning_sample(sample):
+                seen.add(key)
+                added += 1
+        if added:
+            self.invalidate_holds()
+        return added
 
     def _review_rules(self, hub, now_ms: int) -> None:
         settled = hub.auto.store.settled_auto_trades()
@@ -462,6 +501,12 @@ class Evolution:
         version = self.active_version()
         versions = self.store.evolution_versions()
         rules = self.store.evolution_rules()
+        samples = self.store.learning_samples()
+        events = self.store.evolution_events()
+        retrains = [event for event in events if event.get("kind") == "RETREINO" and int(event.get("at_ms") or 0) > 0]
+        last_regime = None
+        if samples:
+            last_regime = (samples[-1].get("features") or {}).get("regime")
         return {
             "model_version": version.get("version"),
             "last_evolved_ms": version.get("created_at_ms"),
@@ -470,8 +515,33 @@ class Evolution:
             "forward": self.forward_stats(),
             "versions": versions,
             "rules": rules,
-            "events": self.store.evolution_events(),
+            "events": events,
             "library": library(),
+            "samples_learned": len(samples),
+            "samples_wins": sum(1 for sample in samples if sample.get("result") == "WIN"),
+            "samples_losses": sum(1 for sample in samples if sample.get("result") == "LOSS"),
+            "last_retrain_ms": None if not retrains else int(retrains[-1]["at_ms"]),
+            "labeled_losses": [
+                {
+                    "symbol": sample.get("symbol"),
+                    "expiry": sample.get("expiry"),
+                    "method": sample.get("method"),
+                    "regime": sample.get("regime"),
+                    "pattern": sample.get("pattern"),
+                    "reason": sample.get("reason"),
+                    "tools_used": (sample.get("features") or {}).get("tools_used") or [],
+                    "result": sample.get("result"),
+                }
+                for sample in samples if sample.get("result") == "LOSS"
+            ][-12:],
+            "quarantine": quarantine_rows(samples),
+            "tools": tool_report(samples, last_regime),
+            "learning_note": (
+                "A rede neural congelada do estudo não reajusta pesos nestas linhas. "
+                "O aprendizado lê cada WIN e cada LOSS com ativo, expiração, método, regime, "
+                "anatomia da vela e as ferramentas que apontaram o lado. "
+                "Uma perda fica em análise. A recorrência do mesmo contexto entra em quarentena e a saída é AGUARDAR até o portão liberar."
+            ),
             "disk_notice": "No plano grátis da Render o disco é efêmero: versões, aprendizado e o interruptor Operar somem quando o serviço reinicia. Defina TITAN_OPERAR=1 para a varredura voltar ligada depois do restart. Um disco persistente exige plano pago.",
             "signal_note": "O cartão de sinal público não é forçado por estas regras.",
         }

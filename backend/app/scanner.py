@@ -10,6 +10,7 @@ from .auto_paper import (
     FIXED_STAKE,
     UNCERTIFIED_LABEL,
 )
+from .chart_tools import describe, usefulness
 from .probability import expected_value
 from .safety import ASSETS, REAL_ORDERS
 
@@ -130,6 +131,7 @@ class Scanner:
         trades = hub.auto.store.settled_auto_trades()
         open_symbols = {trade["symbol"] for trade in hub.auto.store.open_auto_trades()}
         self._log_new_settlements(hub, trades)
+        hub._tool_stats = usefulness(hub.store.learning_samples())
         panels = {interval: hub.probability_panel(interval) for interval in EXPIRIES}
         ranked = []
         for symbol in ASSETS:
@@ -221,6 +223,18 @@ class Scanner:
             if blocked:
                 direction = None
                 reason = blocked
+        tool_frames = hub._frames(symbol, expiry or "1m")
+        tool_rows = [
+            {"open": candle.open, "high": candle.high, "low": candle.low, "close": candle.close, "volume": candle.volume}
+            for candle in tool_frames[-80:]
+        ]
+        context = describe(tool_rows, symbol=symbol, expiry=expiry or "1m", method="scanner", direction=direction, stats=getattr(hub, "_tool_stats", None))
+        if not hasattr(hub, "_tool_context"):
+            hub._tool_context = {}
+        hub._tool_context[symbol] = context
+        if evo is not None and direction and context["context_key"] in evo.blocked_keys():
+            direction = None
+            reason = "AGUARDAR · contexto em quarentena"
         state = "ESPERANDO"
         if has_open:
             state = "OPERANDO"

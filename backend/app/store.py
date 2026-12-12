@@ -222,8 +222,40 @@ class Store:
               version TEXT,
               detail TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS paper_sessions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              started_at_ms INTEGER NOT NULL,
+              archived_at_ms INTEGER,
+              balance_start REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS learning_samples (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              trade_key TEXT NOT NULL UNIQUE,
+              session_id INTEGER,
+              recorded_at_ms INTEGER NOT NULL,
+              symbol TEXT NOT NULL,
+              expiry TEXT NOT NULL,
+              method TEXT NOT NULL,
+              direction TEXT NOT NULL,
+              result TEXT NOT NULL,
+              regime TEXT,
+              pattern TEXT,
+              context_key TEXT,
+              reason TEXT,
+              features_json TEXT NOT NULL,
+              entry_close REAL NOT NULL,
+              exit_close REAL NOT NULL
+            );
             """
         )
+        self._conn.commit()
+        self._session_columns()
+
+    def _session_columns(self) -> None:
+        for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
+            columns = {info["name"] for info in self._conn.execute(f"PRAGMA table_info({table})")}
+            if "session_id" not in columns:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN session_id INTEGER")
         self._conn.commit()
 
     def insert_candle(self, candle: Candle) -> bool:
@@ -349,45 +381,107 @@ class Store:
             self._conn.commit()
 
     def reset_simulation(self) -> dict:
-        """Volta os dois livros paper ao início. Não apaga candles nem artefatos."""
-        current = self.account()
-        payout = current.get("hypothetical_payout")
-        fields = {
-            "balance": 20.0,
-            "peak": 20.0,
-            "stake": 1.0,
-            "consecutive_losses": 0,
-            "status": "ATIVA",
-            "wins": 0,
-            "losses": 0,
-            "ties": 0,
-            "hypothetical_payout": payout,
-            "day_key": None,
-            "day_pnl": 0.0,
-            "reserved": 6.0,
-            "exposure": 0.0,
-            "last_was_loss": 0,
-        }
-        self.save_account(fields)
-        self.ensure_experimental()
+        """Abre outra sessão paper em US$ 20. Não apaga trades, decisões, candles nem evolução."""
+        return self.archive_and_open_session(int(time.time() * 1000))
+
+    def current_session_id(self) -> int | None:
         with self._lock:
-            self._conn.execute("DELETE FROM paper_trades")
-            self._conn.execute("DELETE FROM experimental_trades")
-            self._conn.execute(
-                "UPDATE experimental_account SET balance=?, stake=?, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1",
-                (20.0, 0.40),
-            )
-            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT id FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else int(row["id"])
+
+    def archive_and_open_session(self, now_ms: int) -> dict:
+        self.ensure_account()
         self.ensure_auto()
+        self.ensure_experimental()
+        payout = self.account().get("hypothetical_payout")
         with self._lock:
-            self._conn.execute("DELETE FROM auto_trades")
+            current = self._conn.execute(
+                "SELECT id FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            current_id = None if current is None else int(current["id"])
+            if current_id is None:
+                pending = 0
+                for table in ("auto_trades", "paper_trades", "experimental_trades"):
+                    pending += int(self._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id IS NULL").fetchone()[0])
+                if pending:
+                    cur = self._conn.execute(
+                        "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (0, NULL, 20)"
+                    )
+                    current_id = int(cur.lastrowid)
+            archived_id = None
+            if current_id is not None:
+                self._conn.execute("UPDATE paper_sessions SET archived_at_ms=? WHERE id=?", (int(now_ms), current_id))
+                for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
+                    self._conn.execute(f"UPDATE {table} SET session_id=? WHERE session_id IS NULL", (current_id,))
+                archived_id = current_id
+            cur = self._conn.execute(
+                "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (?, NULL, 20)",
+                (int(now_ms),),
+            )
+            new_id = int(cur.lastrowid)
             self._conn.execute(
-                "UPDATE auto_account SET balance=?, peak=?, stake=?, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1",
-                (20.0, 20.0, 1.0),
+                """UPDATE paper_account SET balance=20, peak=20, stake=1, consecutive_losses=0, status='ATIVA',
+                   wins=0, losses=0, ties=0, day_key=NULL, day_pnl=0, reserved=6, exposure=0, last_was_loss=0,
+                   hypothetical_payout=? WHERE id=1""",
+                (payout,),
+            )
+            self._conn.execute(
+                "UPDATE experimental_account SET balance=20, stake=0.4, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
+            )
+            self._conn.execute(
+                "UPDATE auto_account SET balance=20, peak=20, stake=1, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
             )
             self._conn.commit()
-        self.audit("paper_reset", {"balance": 20.0, "experimental": 20.0, "auto": 20.0})
-        return {"paper": self.account(), "experimental": self.experimental_account(), "auto": self.auto_account()}
+        self.audit("paper_session", {"session_id": new_id, "archived_session_id": archived_id, "deleted": False})
+        return {
+            "session_id": new_id,
+            "archived_session_id": archived_id,
+            "deleted": False,
+            "paper": self.account(),
+            "experimental": self.experimental_account(),
+            "auto": self.auto_account(),
+        }
+
+    def all_decisions(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM decisions ORDER BY decided_at_ms, id").fetchall()
+        return [dict(row) for row in rows]
+
+    def add_learning_sample(self, row: dict) -> bool:
+        features = row.get("features") if isinstance(row.get("features"), str) else json.dumps(row.get("features") or {}, ensure_ascii=False, default=str)
+        try:
+            with self._lock:
+                self._conn.execute(
+                    """INSERT INTO learning_samples (
+                        trade_key, session_id, recorded_at_ms, symbol, expiry, method, direction, result,
+                        regime, pattern, context_key, reason, features_json, entry_close, exit_close
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        row["trade_key"], row.get("session_id"), int(row["recorded_at_ms"]), row["symbol"],
+                        row.get("expiry") or "1m", row.get("method") or "", row["direction"], row["result"],
+                        row.get("regime"), row.get("pattern"), row.get("context_key"), row.get("reason"),
+                        features, float(row["entry_close"]), float(row["exit_close"]),
+                    ),
+                )
+                self._conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def learning_samples(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM learning_samples ORDER BY recorded_at_ms, id").fetchall()
+        found = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["features"] = json.loads(item.get("features_json") or "{}")
+            except json.JSONDecodeError:
+                item["features"] = {}
+            found.append(item)
+        return found
 
     def account(self) -> dict:
         self.ensure_account()
@@ -436,10 +530,15 @@ class Store:
             return int(cur.lastrowid)
 
     def open_trades(self) -> list[dict]:
+        session_id = self.current_session_id()
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM paper_trades WHERE result IS NULL ORDER BY id"
-            ).fetchall()
+            if session_id is None:
+                rows = self._conn.execute("SELECT * FROM paper_trades WHERE result IS NULL ORDER BY id").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM paper_trades WHERE result IS NULL AND session_id=? ORDER BY id",
+                    (session_id,),
+                ).fetchall()
         return [dict(row) for row in rows]
 
     def trades(self, limit: int = 100) -> list[dict]:
@@ -532,18 +631,22 @@ class Store:
             self._conn.commit()
 
     def add_auto_trade(self, trade: dict) -> int:
+        self.ensure_auto()
+        session_id = trade.get("session_id")
+        if session_id is None:
+            session_id = self.current_session_id()
         with self._lock:
             cur = self._conn.execute(
                 """INSERT INTO auto_trades (
                     symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
-                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     trade["symbol"], trade["direction"], trade["stake"], trade["label"],
                     1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
                     trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
                     trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
-                    trade["interval"], trade["signal_source"],
+                    trade["interval"], trade["signal_source"], session_id,
                 ),
             )
             self._conn.commit()
@@ -551,10 +654,15 @@ class Store:
 
     def open_auto_trades(self) -> list[dict]:
         self.ensure_auto()
+        session_id = self.current_session_id()
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id"
-            ).fetchall()
+            if session_id is None:
+                rows = self._conn.execute("SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM auto_trades WHERE result IS NULL AND session_id=? ORDER BY id",
+                    (session_id,),
+                ).fetchall()
         return [dict(row) for row in rows]
 
     def auto_trades(self, limit: int = 80) -> list[dict]:
@@ -764,10 +872,15 @@ class Store:
             return int(cur.lastrowid)
 
     def open_experimental(self) -> list[dict]:
+        session_id = self.current_session_id()
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM experimental_trades WHERE result IS NULL ORDER BY id"
-            ).fetchall()
+            if session_id is None:
+                rows = self._conn.execute("SELECT * FROM experimental_trades WHERE result IS NULL ORDER BY id").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM experimental_trades WHERE result IS NULL AND session_id=? ORDER BY id",
+                    (session_id,),
+                ).fetchall()
         return [dict(row) for row in rows]
 
     def experimental_trades(self, limit: int = 80) -> list[dict]:
