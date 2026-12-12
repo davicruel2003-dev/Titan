@@ -1,0 +1,704 @@
+{
+  "holdout_first_ms": 1796490960000,
+  "holdout_last_ms": 1797012120000,
+  "holdout_first_iso": "2026-12-05T14:16:00-03:00",
+  "holdout_last_iso": "2026-12-11T15:02:00-03:00",
+  "refit_bars": 240,
+  "baseline_frozen": {
+    "overall": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    "ev": {
+      "70": null,
+      "80": null,
+      "85": null,
+      "92": null
+    },
+    "path": {
+      "final": 20.0,
+      "min": 20.0,
+      "max_drawdown": 0.0,
+      "reached_120": false,
+      "ruined": false,
+      "taken": 0,
+      "skipped_for_capital": 0
+    },
+    "bootstrap": {
+      "paths": 0,
+      "p_reach_120": 0.0,
+      "p_ruin": 0.0,
+      "note": "sem operações; o saldo permanece em 20 e não há ruína nem meta"
+    },
+    "per_asset": {
+      "ADAUSDT.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "BTCUSDT.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "ETHUSDT.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "SOLUSDT.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "XRPUSDT.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "EURUSD.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "GBPUSD.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "EURGBP.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "USDJPY.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      },
+      "GOOGLUSDT.OTC": {
+        "trades": 0,
+        "decisive": 0,
+        "ties": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": null,
+        "wilson95": null,
+        "ev_per_trade": null,
+        "break_even": 0.5555555555555556,
+        "payout": 0.8
+      }
+    }
+  },
+  "baseline_walkforward": {
+    "overall": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    "ev": {
+      "70": null,
+      "80": null,
+      "85": null,
+      "92": null
+    },
+    "path": {
+      "final": 20.0,
+      "min": 20.0,
+      "max_drawdown": 0.0,
+      "reached_120": false,
+      "ruined": false,
+      "taken": 0,
+      "skipped_for_capital": 0
+    }
+  },
+  "baseline_dev": {
+    "trades": 10452,
+    "decisive": 10156,
+    "ties": 296,
+    "wins": 5079,
+    "losses": 5077,
+    "win_rate": 0.5000984639621898,
+    "wilson95": [
+      0.49037600128897973,
+      0.5098208521765104
+    ],
+    "ev_per_trade": -0.09699579027937237,
+    "break_even": 0.5555555555555556,
+    "payout": 0.8
+  },
+  "prob_frozen": {
+    "min": 0.4872651363322404,
+    "max": 0.5073883733235067,
+    "bars_past_tau": 0,
+    "bars": 86870
+  },
+  "prob_walkforward": {
+    "min": 0.48546299163534967,
+    "max": 0.5126271079635554,
+    "bars_past_tau": 0,
+    "bars": 86870
+  },
+  "best_variation": {
+    "name": "três ativos de maior EV no desenvolvimento, 1m",
+    "dev": {
+      "trades": 5567,
+      "decisive": 5360,
+      "ties": 207,
+      "wins": 2727,
+      "losses": 2633,
+      "win_rate": 0.5087686567164179,
+      "wilson95": [
+        0.4953836932592395,
+        0.522141060356552
+      ],
+      "ev_per_trade": -0.08108496497215735,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    "holdout": {
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    "holdout_ev80": null,
+    "path": {
+      "final": 20.0,
+      "min": 20.0,
+      "max_drawdown": 0.0,
+      "reached_120": false,
+      "ruined": false,
+      "taken": 0,
+      "skipped_for_capital": 0
+    },
+    "dsr": {
+      "kind": "DSR_UNITARIO_NAO_MONETARIO",
+      "note": "Sharpe de acertos +1/-1. Não é retorno em dinheiro. Payout não autenticado.",
+      "sharpe": 0.0,
+      "sr0": 0.026087390787768165,
+      "dsr": 0.0,
+      "n_returns": 0,
+      "n_trials": 13,
+      "skew": 0.0,
+      "kurtosis_raw": 3.0
+    },
+    "n_trials": 13,
+    "verdict": "O filtro 'três ativos de maior EV no desenvolvimento, 1m' não segura uma vantagem acima do break-even de 80% (55.56%) no holdout depois da correção por múltiplos testes. Nada disso entra no modo ao vivo.",
+    "selected_hours": "12-17h SP",
+    "top3_assets": [
+      "SOLUSDT.OTC",
+      "ADAUSDT.OTC",
+      "EURGBP.OTC"
+    ],
+    "assets_above_coin": []
+  },
+  "pbo": {
+    "pbo": 0.35714285714285715,
+    "combinations": 56,
+    "n_models": 13,
+    "definition": "fração em que o melhor IS tem posto OOS abaixo da mediana"
+  },
+  "candidates_dev": [
+    {
+      "name": "limiar congelado, 1m, horizonte 1, dez ativos",
+      "trades": 10452,
+      "decisive": 10156,
+      "ties": 296,
+      "wins": 5079,
+      "losses": 5077,
+      "win_rate": 0.5000984639621898,
+      "wilson95": [
+        0.49037600128897973,
+        0.5098208521765104
+      ],
+      "ev_per_trade": -0.09699579027937237,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.52, 1m, horizonte 1",
+      "trades": 34443,
+      "decisive": 33757,
+      "ties": 686,
+      "wins": 16813,
+      "losses": 16944,
+      "win_rate": 0.4980596616997956,
+      "wilson95": [
+        0.4927264328943219,
+        0.503393332065927
+      ],
+      "ev_per_trade": -0.10143135034695004,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.55, 1m, horizonte 1",
+      "trades": 4769,
+      "decisive": 4687,
+      "ties": 82,
+      "wins": 2337,
+      "losses": 2350,
+      "win_rate": 0.49861318540644334,
+      "wilson95": [
+        0.48430592189314076,
+        0.5129227203208152
+      ],
+      "ev_per_trade": -0.10073390647934578,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.58, 1m, horizonte 1",
+      "trades": 811,
+      "decisive": 803,
+      "ties": 8,
+      "wins": 389,
+      "losses": 414,
+      "win_rate": 0.48443337484433374,
+      "wilson95": [
+        0.4500237448418114,
+        0.5189912335945459
+      ],
+      "ev_per_trade": -0.12675709001233046,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.60, 1m, horizonte 1",
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.65, 1m, horizonte 1",
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "três ativos de maior EV no desenvolvimento, 1m",
+      "trades": 5567,
+      "decisive": 5360,
+      "ties": 207,
+      "wins": 2727,
+      "losses": 2633,
+      "win_rate": 0.5087686567164179,
+      "wilson95": [
+        0.4953836932592395,
+        0.522141060356552
+      ],
+      "ev_per_trade": -0.08108496497215735,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "ativos com Wilson inferior > 50% no desenvolvimento",
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "só o bloco horário 12-17h SP",
+      "trades": 1306,
+      "decisive": 1269,
+      "ties": 37,
+      "wins": 647,
+      "losses": 622,
+      "win_rate": 0.5098502758077226,
+      "wilson95": [
+        0.48235761561094254,
+        0.5372834793791302
+      ],
+      "ev_per_trade": -0.07993874425727412,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "timeframe 5m, horizonte 1, limiar congelado",
+      "trades": 15635,
+      "decisive": 15522,
+      "ties": 113,
+      "wins": 7713,
+      "losses": 7809,
+      "win_rate": 0.49690761499806724,
+      "wilson95": [
+        0.48904367910421953,
+        0.5047730811496693
+      ],
+      "ev_per_trade": -0.1048033258714423,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "timeframe 15m, horizonte 1, limiar congelado",
+      "trades": 5311,
+      "decisive": 5282,
+      "ties": 29,
+      "wins": 2629,
+      "losses": 2653,
+      "win_rate": 0.49772813328284743,
+      "wilson95": [
+        0.4842508192461531,
+        0.5112087494550704
+      ],
+      "ev_per_trade": -0.10352099416305782,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "1m, expiração 3, limiar 0.55",
+      "trades": 3505,
+      "decisive": 3468,
+      "ties": 37,
+      "wins": 1675,
+      "losses": 1793,
+      "win_rate": 0.48298731257208766,
+      "wilson95": [
+        0.46638399825982885,
+        0.499628274650789
+      ],
+      "ev_per_trade": -0.12924393723252497,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "1m, expiração 5, limiar 0.55",
+      "trades": 4188,
+      "decisive": 4142,
+      "ties": 46,
+      "wins": 2044,
+      "losses": 2098,
+      "win_rate": 0.49348140994688555,
+      "wilson95": [
+        0.4782688439624485,
+        0.50870605593752
+      ],
+      "ev_per_trade": -0.11050620821394462,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    }
+  ],
+  "candidates_holdout": [
+    {
+      "name": "limiar congelado, 1m, horizonte 1, dez ativos",
+      "dev_decisive": 10156,
+      "dev_win_rate": 0.5000984639621898,
+      "dev_ev80": -0.09699579027937237,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.52, 1m, horizonte 1",
+      "dev_decisive": 33757,
+      "dev_win_rate": 0.4980596616997956,
+      "dev_ev80": -0.10143135034695004,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.55, 1m, horizonte 1",
+      "dev_decisive": 4687,
+      "dev_win_rate": 0.49861318540644334,
+      "dev_ev80": -0.10073390647934578,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.58, 1m, horizonte 1",
+      "dev_decisive": 803,
+      "dev_win_rate": 0.48443337484433374,
+      "dev_ev80": -0.12675709001233046,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.60, 1m, horizonte 1",
+      "dev_decisive": 0,
+      "dev_win_rate": null,
+      "dev_ev80": null,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "limiar global 0.65, 1m, horizonte 1",
+      "dev_decisive": 0,
+      "dev_win_rate": null,
+      "dev_ev80": null,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "três ativos de maior EV no desenvolvimento, 1m",
+      "dev_decisive": 5360,
+      "dev_win_rate": 0.5087686567164179,
+      "dev_ev80": -0.08108496497215735,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "ativos com Wilson inferior > 50% no desenvolvimento",
+      "dev_decisive": 0,
+      "dev_win_rate": null,
+      "dev_ev80": null,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "só o bloco horário 12-17h SP",
+      "dev_decisive": 1269,
+      "dev_win_rate": 0.5098502758077226,
+      "dev_ev80": -0.07993874425727412,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "timeframe 5m, horizonte 1, limiar congelado",
+      "dev_decisive": 15522,
+      "dev_win_rate": 0.49690761499806724,
+      "dev_ev80": -0.1048033258714423,
+      "trades": 173,
+      "decisive": 173,
+      "ties": 0,
+      "wins": 89,
+      "losses": 84,
+      "win_rate": 0.5144508670520231,
+      "wilson95": [
+        0.4404741037896836,
+        0.5877998090887986
+      ],
+      "ev_per_trade": -0.07398843930635839,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "timeframe 15m, horizonte 1, limiar congelado",
+      "dev_decisive": 5282,
+      "dev_win_rate": 0.49772813328284743,
+      "dev_ev80": -0.10352099416305782,
+      "trades": 914,
+      "decisive": 912,
+      "ties": 2,
+      "wins": 449,
+      "losses": 463,
+      "win_rate": 0.4923245614035088,
+      "wilson95": [
+        0.4599782364519516,
+        0.5247352749695258
+      ],
+      "ev_per_trade": -0.11356673960612693,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "1m, expiração 3, limiar 0.55",
+      "dev_decisive": 3468,
+      "dev_win_rate": 0.48298731257208766,
+      "dev_ev80": -0.12924393723252497,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    },
+    {
+      "name": "1m, expiração 5, limiar 0.55",
+      "dev_decisive": 4142,
+      "dev_win_rate": 0.49348140994688555,
+      "dev_ev80": -0.11050620821394462,
+      "trades": 0,
+      "decisive": 0,
+      "ties": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": null,
+      "wilson95": null,
+      "ev_per_trade": null,
+      "break_even": 0.5555555555555556,
+      "payout": 0.8
+    }
+  ],
+  "recommendation": "Não mudaria o modo ao vivo. No holdout congelado a política publicada abre 0 operações: p(alta) fica dentro da faixa de AGUARDAR, o saldo permanece em US$ 20, a chance de chegar a US$ 120 é 0% e a chance de ruína é 0% porque nada é arriscado. Antes do corte a mesma regra abriu 10156 operações com acerto 50.01% (Wilson 49.04% a 50.98%) e EV de -0.097 US$ no payout suposto de 80%, abaixo do break-even de 55,56%. O melhor filtro do desenvolvimento também fica abaixo dessa linha e não se confirma no holdout. US$ 120 exigiria um acerto acima do break-even. Martingale, Kelly e stake maior continuam bloqueados e não criam essa vantagem."
+}
