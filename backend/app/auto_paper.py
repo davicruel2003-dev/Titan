@@ -21,6 +21,37 @@ ASSUMED_PAYOUT_LABEL = "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO"
 UNCERTIFIED_LABEL = "TESTE — NÃO CERTIFICADO"
 CERTIFIED_LABEL = "SINAL CERTIFICADO"
 DIRECTIONAL = frozenset({"COMPRA", "VENDA"})
+PORTFOLIO_MODE_3 = "3_ATIVOS"
+PORTFOLIO_MODE_10 = "10_ATIVOS"
+PORTFOLIO_MODES = (PORTFOLIO_MODE_3, PORTFOLIO_MODE_10)
+DEFAULT_PORTFOLIO_MODE = PORTFOLIO_MODE_10
+STRICT_CAP_MULTIPLIER = 5
+
+
+def bankroll_asset_cap(balance: float, min_stake: float = FIXED_STAKE) -> int:
+    """Calcula o máximo de ativos simultâneos permitido pela banca sob strict_cap (5x stake por ativo), teto 10."""
+    bal = max(0.0, float(balance))
+    stake = max(FIXED_STAKE, float(min_stake))
+    affordable = int(bal // stake)
+    if affordable <= 0:
+        return 0
+    strict_slots = max(1, min(10, int(bal // (stake * STRICT_CAP_MULTIPLIER))))
+    return min(10, affordable, strict_slots)
+
+
+def max_assets_for_mode(portfolio_mode: str, balance: float, min_stake: float = FIXED_STAKE) -> int:
+    mode = str(portfolio_mode or DEFAULT_PORTFOLIO_MODE).strip().upper()
+    cap = bankroll_asset_cap(balance, min_stake=min_stake)
+    if mode == PORTFOLIO_MODE_3:
+        return min(3, cap)
+    return cap
+
+
+def portfolio_mode_label(portfolio_mode: str) -> str:
+    mode = str(portfolio_mode or DEFAULT_PORTFOLIO_MODE).strip().upper()
+    if mode == PORTFOLIO_MODE_3:
+        return "3 ativos (fixo)"
+    return "10 ativos (conforme banca)"
 
 
 def _side(value: str | None) -> str:
@@ -46,6 +77,30 @@ class AutoPaper:
         self.store = store
         self.store.ensure_auto()
 
+    def portfolio_mode(self) -> str:
+        return self.store.auto_portfolio_mode()
+
+    def set_portfolio_mode(self, mode: str) -> dict:
+        normalized = str(mode or "").strip().upper()
+        if normalized not in PORTFOLIO_MODES:
+            raise ValueError("portfolio_mode inválido; use '3_ATIVOS' ou '10_ATIVOS'")
+        self.store.set_auto_portfolio_mode(normalized)
+        account = self.store.auto_account()
+        self.store.audit(
+            "auto_portfolio_mode",
+            {
+                "portfolio_mode": normalized,
+                "max_assets_allowed": max_assets_for_mode(normalized, float(account["balance"]), FIXED_STAKE),
+                "paper_only": True,
+                "real_orders": REAL_ORDERS,
+            },
+        )
+        return self.state()
+
+    def max_assets_allowed(self, balance: float | None = None) -> int:
+        bal = float(self.store.auto_account()["balance"]) if balance is None else float(balance)
+        return max_assets_for_mode(self.portfolio_mode(), bal, FIXED_STAKE)
+
     def set_enabled(self, enabled: bool) -> dict:
         self.store.set_auto_enabled(bool(enabled))
         self.store.audit(
@@ -53,6 +108,7 @@ class AutoPaper:
             {
                 "enabled": bool(enabled),
                 "status": "ON" if enabled else "OFF",
+                "portfolio_mode": self.portfolio_mode(),
                 "paper_only": True,
                 "live_execution": LIVE_EXECUTION,
                 "real_orders": REAL_ORDERS,
@@ -63,11 +119,24 @@ class AutoPaper:
     def state(self) -> dict:
         enabled = self.store.auto_enabled()
         account = self.store.auto_account()
+        mode = self.portfolio_mode()
+        balance = float(account["balance"])
+        b_cap = bankroll_asset_cap(balance, FIXED_STAKE)
+        m_allowed = max_assets_for_mode(mode, balance, FIXED_STAKE)
+        open_trades = self.store.open_auto_trades()
         return {
             "enabled": enabled,
             "status": "ON" if enabled else "OFF",
+            "portfolio_mode": mode,
+            "portfolio_mode_label": portfolio_mode_label(mode),
+            "max_assets_allowed": m_allowed,
+            "bankroll_asset_cap": b_cap,
+            "active_assets_count": len(open_trades),
+            "strict_cap_multiplier": STRICT_CAP_MULTIPLIER,
+            "min_stake": FIXED_STAKE,
+            "unlocked_paper_mode": True,
             "account": account,
-            "open_trades": self.store.open_auto_trades(),
+            "open_trades": open_trades,
             "trades": self.store.auto_trades(80),
             "stake": FIXED_STAKE,
             "start_balance": START_BALANCE,
@@ -81,7 +150,7 @@ class AutoPaper:
             "paper_only": True,
             "real_orders": REAL_ORDERS,
             "live_execution": LIVE_EXECUTION,
-            "note": "PAPER automático nos 10 ativos. Stake fixa de US$ 1. O payout de 80% é suposto e não autenticado. A meta de US$ 1.000 continua bloqueada.",
+            "note": f"PAPER automático ({portfolio_mode_label(mode)}, teto atual {m_allowed} ativo(s)). Stake fixa de US$ 1. O payout de 80% é suposto e não autenticado. A meta de US$ 1.000 continua bloqueada.",
         }
 
     def on_candle(
@@ -99,6 +168,7 @@ class AutoPaper:
         horizon: int = 1,
         complete: bool = True,
         has_live_probability: bool = True,
+        market_closed: bool = False,
     ) -> dict:
         settled = self._settle_due(symbol, entry_close, now_ms, interval)
         opened = self._maybe_open(
@@ -114,6 +184,7 @@ class AutoPaper:
             horizon=horizon,
             complete=complete,
             has_live_probability=has_live_probability,
+            market_closed=market_closed,
         )
         return {"settled": settled, "opened": opened}
 
@@ -132,11 +203,15 @@ class AutoPaper:
         horizon: int,
         complete: bool,
         has_live_probability: bool,
+        market_closed: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
         if symbol not in ASSETS:
             return {"opened": False, "reason": "ativo fora da lista"}
+        if market_closed:
+            self.store.audit("auto_skip", {"symbol": symbol, "reason": "mercado fechado"})
+            return {"opened": False, "reason": "mercado fechado"}
         if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
@@ -165,8 +240,22 @@ class AutoPaper:
             account["status"] = "PAUSA_CAPITAL"
             self.store.save_auto_account(account)
             return {"opened": False, "reason": "saldo paper abaixo da stake fixa"}
-        if any(trade["symbol"] == symbol for trade in self.store.open_auto_trades()):
+        open_trades = self.store.open_auto_trades()
+        if any(trade["symbol"] == symbol for trade in open_trades):
             return {"opened": False, "reason": "já existe paper aberto neste ativo"}
+        cap = max_assets_for_mode(self.portfolio_mode(), float(account["balance"]), FIXED_STAKE)
+        if len(open_trades) >= cap:
+            self.store.audit(
+                "auto_skip",
+                {
+                    "symbol": symbol,
+                    "reason": "limite da carteira atingido",
+                    "portfolio_mode": self.portfolio_mode(),
+                    "max_assets_allowed": cap,
+                    "active_assets_count": len(open_trades),
+                },
+            )
+            return {"opened": False, "reason": f"limite da carteira ({cap} ativos) atingido"}
         paper_before = float(self.store.account()["balance"])
         experimental_before = float(self.store.experimental_account()["balance"])
         trade_id = self.store.add_auto_trade(

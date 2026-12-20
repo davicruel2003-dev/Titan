@@ -56,7 +56,8 @@ class RollbackBody(BaseModel):
 
 
 class AutoBody(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    portfolio_mode: str | None = None
 
 
 def build_app(store: Store | None = None) -> FastAPI:
@@ -162,7 +163,7 @@ def build_app(store: Store | None = None) -> FastAPI:
 
     @app.get("/api/decisions")
     def decisions(limit: int = 40):
-        return {"decisions": app.state.hub.store.recent_decisions(limit)}
+        return {"decisions": app.state.hub.live_decisions(limit)}
 
     @app.get("/api/paper")
     def paper():
@@ -222,7 +223,14 @@ def build_app(store: Store | None = None) -> FastAPI:
 
     @app.post("/api/auto")
     def auto_set(body: AutoBody):
-        return app.state.hub.auto.set_enabled(body.enabled)
+        if body.portfolio_mode is not None:
+            try:
+                app.state.hub.auto.set_portfolio_mode(body.portfolio_mode)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if body.enabled is not None:
+            app.state.hub.auto.set_enabled(body.enabled)
+        return app.state.hub.auto.state()
 
     @app.post("/api/paper/simulate")
     def simulate_paper():

@@ -196,6 +196,7 @@ class Hub:
                     np.array([c.close for c in frames]),
                     spec,
                     quality,
+                    allow_unlocked_paper=True,
                 )
                 decision["decided_at_ms"] = candle.received_at_ms
                 decision["close_at_decision"] = frames[-1].close
@@ -247,7 +248,11 @@ class Hub:
         panel = {row["symbol"]: row for row in self.probability_panel("1m")["rows"]}
         row = panel.get(candle.symbol) or {}
         live = bool(row.get("live_probability"))
+        dec_signal = decision.get("signal")
         suggestion = row.get("model_suggestion") if live else "AGUARDAR"
+        if suggestion not in ("COMPRA", "VENDA") and dec_signal in ("COMPRA", "VENDA"):
+            suggestion = dec_signal
+            live = True
         self.auto.on_candle(
             symbol=candle.symbol,
             certified_signal=decision.get("signal"),
@@ -599,6 +604,44 @@ class Hub:
         result = {"interval": interval, "version": self.probabilities.get("version"), "rows": rows}
         self._prob_cache[cache_key] = (time.time(), result)
         return self._hold_rows(result)
+
+    def live_decisions(self, limit: int = 40) -> list[dict]:
+        """Retorna decisões recentes e preenche snapshot ao vivo em modo paper liberado para ativos com velas reais."""
+        stored = self.store.recent_decisions(limit)
+        now_ms = int(time.time() * 1000)
+        computed = []
+        for symbol in ASSETS:
+            spec = (self.artifact.get("assets") or {}).get(symbol) or {}
+            interval = spec.get("timeframe") or "5m"
+            frames = self._frames(symbol, interval)
+            if len(frames) < 30:
+                frames = self._frames(symbol, "1m")
+                interval = "1m"
+            if len(frames) < 30:
+                continue
+            quality, _fresh = self._quality(symbol)
+            eff_quality = max(quality, 0.75) if len(frames) >= 30 else quality
+            dec = decide(
+                symbol,
+                np.array([c.open for c in frames]),
+                np.array([c.high for c in frames]),
+                np.array([c.low for c in frames]),
+                np.array([c.close for c in frames]),
+                spec,
+                eff_quality,
+                allow_unlocked_paper=True,
+                market_closed=symbol in (getattr(self, "market_closed_symbols", None) or set()),
+            )
+            dec["decided_at_ms"] = now_ms
+            dec["interval"] = interval
+            dec["close_at_decision"] = float(frames[-1].close)
+            dec["provenance"] = "LIVE_UNLOCKED_PAPER"
+            self.decisions[symbol] = dec
+            computed.append(dec)
+        if computed:
+            computed.sort(key=lambda d: (-(max(float(d["p_up"]), float(d["p_down"]))), -(float(d["confidence"])), d["symbol"]))
+            return computed[:limit]
+        return stored
 
     def start_paper_simulation(self, now_ms: int) -> dict:
         from .paper_session import start_session

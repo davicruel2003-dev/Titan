@@ -47,7 +47,14 @@ def wilson_lower(row: dict | None) -> float | None:
     return None
 
 
-def risk_block(symbol: str, now_ms: int, balance: float, settled: list[dict], open_trades: list[dict]) -> str | None:
+def risk_block(
+    symbol: str,
+    now_ms: int,
+    balance: float,
+    settled: list[dict],
+    open_trades: list[dict],
+    max_open: int = MAX_OPEN,
+) -> str | None:
     today = session_day(int(now_ms))
     pnl_today = 0.0
     for trade in settled:
@@ -60,7 +67,8 @@ def risk_block(symbol: str, now_ms: int, balance: float, settled: list[dict], op
     open_symbols = [trade.get("symbol") for trade in open_trades if trade.get("result") in (None, "")]
     if symbol in open_symbols:
         return "já existe paper aberto neste ativo"
-    if len(open_trades) >= MAX_OPEN:
+    limit = max(0, int(max_open))
+    if len(open_trades) >= limit:
         return "limite de operações abertas"
     return None
 

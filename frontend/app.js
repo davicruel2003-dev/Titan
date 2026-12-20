@@ -831,6 +831,11 @@ function autoBook() {
   return state.payload?.auto || {
     status: "OFF",
     enabled: false,
+    portfolio_mode: "10_ATIVOS",
+    portfolio_mode_label: "10 ativos (conforme banca)",
+    max_assets_allowed: 4,
+    bankroll_asset_cap: 4,
+    active_assets_count: 0,
     account: { balance: 20 },
     open_trades: [],
     trades: [],
@@ -852,6 +857,15 @@ async function setAuto(enabled) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
+  });
+  await refresh();
+}
+
+async function setPortfolioMode(portfolio_mode) {
+  await api("/api/auto", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ portfolio_mode }),
   });
   await refresh();
 }
@@ -979,7 +993,12 @@ function operarTemplate() {
         <span class="muted">paper · Banca XGlobal <b id="banca-read">${bancaText()}</b> informado manualmente</span>
       </div>
     </div>
-    <button type="button" class="btn ${auto.enabled ? "auto-on" : "auto-off"}" id="auto-toggle">Operar ${auto.status}</button>
+    <button type="button" class="btn ${auto.enabled ? "auto-on" : "auto-off"}" id="auto-toggle" aria-pressed="${auto.enabled ? "true" : "false"}">Operar ${auto.status} · ${auto.enabled ? "LIGADO" : "DESLIGADO"}</button>
+    <div class="portfolio-modes" id="portfolio-modes" role="group" aria-label="Modo de carteira">
+      <button type="button" data-portfolio="3_ATIVOS" class="${auto.portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
+      <button type="button" data-portfolio="10_ATIVOS" class="${auto.portfolio_mode !== "3_ATIVOS" ? "on" : ""}">10 ativos</button>
+    </div>
+    <p class="muted portfolio-note" id="portfolio-note"></p>
     <div class="assets" id="assets">${ASSETS.map((symbol) => `<button type="button" data-symbol="${symbol}" class="${symbol === state.symbol ? "on" : ""}">${shortAsset(symbol)}</button>`).join("")}</div>
     <div class="chart-wrap" id="chart-wrap">
       <div id="live-chart"></div>
@@ -1061,10 +1080,15 @@ function patchOperar() {
   set("paper-read", money(auto.account.balance));
   set("paper-read-2", money(auto.account.balance));
   set("banca-read", bancaText());
-  set("auto-status", auto.status);
+  set("auto-status", auto.enabled ? "LIGADO (ON)" : "DESLIGADO (OFF)");
   set("signal-symbol", state.symbol);
   set("signal-word", guess.suggestion);
-  set("signal-probs", `P(alta) ${row.p_up == null ? "—" : (row.p_up * 100).toFixed(1) + "%"} · P(baixa) ${row.p_down == null ? "—" : (row.p_down * 100).toFixed(1) + "%"}`);
+  const liveDec = state.payload?.decisions?.[state.symbol];
+  const pUpVal = row.p_up != null ? row.p_up : (liveDec?.p_up ?? null);
+  const pDownVal = row.p_down != null ? row.p_down : (liveDec?.p_down ?? (pUpVal != null ? 1 - pUpVal : null));
+  const confText = liveDec?.confidence != null ? ` · Confiança ${(liveDec.confidence * 100).toFixed(0)}%` : "";
+  const consText = liveDec?.consensus != null ? ` · Consenso ${(liveDec.consensus * 100).toFixed(0)}%` : "";
+  set("signal-probs", `P(alta) ${pUpVal == null ? "—" : (pUpVal * 100).toFixed(1) + "%"} · P(baixa) ${pDownVal == null ? "—" : (pDownVal * 100).toFixed(1) + "%"}${confText}${consText}`);
   set("signal-seal", row.seal || "NÃO CERTIFICADO — probabilidade estimada");
   set("signal-ev", evText(row));
   set("signal-reason", guess.reason || "");
@@ -1076,9 +1100,22 @@ function patchOperar() {
   if (badge) badge.className = `pill ${word}`;
   const toggle = $("auto-toggle");
   if (toggle) {
-    toggle.textContent = `Operar ${auto.status}`;
+    toggle.textContent = `Operar ${auto.status} · ${auto.enabled ? "LIGADO" : "DESLIGADO"}`;
     toggle.className = `btn ${auto.enabled ? "auto-on" : "auto-off"}`;
+    toggle.setAttribute("aria-pressed", auto.enabled ? "true" : "false");
   }
+  const activeMode = auto.portfolio_mode === "3_ATIVOS" ? "3_ATIVOS" : "10_ATIVOS";
+  document.querySelectorAll("#portfolio-modes button").forEach((button) => {
+    button.classList.toggle("on", button.dataset.portfolio === activeMode);
+  });
+  const maxAllowed = auto.max_assets_allowed ?? (activeMode === "3_ATIVOS" ? 3 : 4);
+  const inUse = auto.active_assets_count ?? (auto.open_trades || []).length;
+  set(
+    "portfolio-note",
+    activeMode === "3_ATIVOS"
+      ? `Até 3 ativos fixos (em uso: ${inUse}/${maxAllowed})`
+      : `Até 10 ativos conforme banca (atual: ${maxAllowed}/10 · em uso: ${inUse})`
+  );
   const opened = auto.open_trades || [];
   const recent = (auto.trades || []).slice(0, 8);
   const openList = $("open-list");
@@ -1139,9 +1176,11 @@ function bindOperar() {
       await refresh();
       return;
     }
+    const portfolio = event.target.closest("[data-portfolio]")?.dataset.portfolio;
+    if (portfolio) { await setPortfolioMode(portfolio); return; }
     const mode = event.target.closest("[data-mode]")?.dataset.mode;
     if (mode) { state.mode = mode; patchOperar(); return; }
-    if (event.target.id === "auto-toggle") { await setAuto(!autoBook().enabled); return; }
+    if (event.target.closest("#auto-toggle")) { await setAuto(!autoBook().enabled); return; }
     if (event.target.id === "do-trade") {
       const guess = localSuggestion(rowFor(state.symbol));
       if (guess.suggestion !== "AGUARDAR") await place(guess.suggestion, false);

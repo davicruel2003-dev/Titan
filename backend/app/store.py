@@ -593,6 +593,9 @@ class Store:
             columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(auto_trades)")}
             if "exit_close" not in columns:
                 self._conn.execute("ALTER TABLE auto_trades ADD COLUMN exit_close REAL")
+            mode_columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(auto_mode)")}
+            if "portfolio_mode" not in mode_columns:
+                self._conn.execute("ALTER TABLE auto_mode ADD COLUMN portfolio_mode TEXT NOT NULL DEFAULT '10_ATIVOS'")
             self._conn.commit()
 
     def _operar_flag(self) -> Path:
@@ -619,6 +622,22 @@ class Store:
             self._conn.execute("UPDATE auto_mode SET enabled=? WHERE id=1", (1 if enabled else 0,))
             self._conn.commit()
         self._remember_operar(bool(enabled))
+
+    def auto_portfolio_mode(self) -> str:
+        self.ensure_auto()
+        with self._lock:
+            row = self._conn.execute("SELECT portfolio_mode FROM auto_mode WHERE id=1").fetchone()
+        raw = str(row["portfolio_mode"] if row and row["portfolio_mode"] else "10_ATIVOS").strip().upper()
+        return raw if raw in ("3_ATIVOS", "10_ATIVOS") else "10_ATIVOS"
+
+    def set_auto_portfolio_mode(self, mode: str) -> None:
+        normalized = str(mode or "").strip().upper()
+        if normalized not in ("3_ATIVOS", "10_ATIVOS"):
+            raise ValueError("portfolio_mode inválido; use '3_ATIVOS' ou '10_ATIVOS'")
+        self.ensure_auto()
+        with self._lock:
+            self._conn.execute("UPDATE auto_mode SET portfolio_mode=? WHERE id=1", (normalized,))
+            self._conn.commit()
 
     def auto_account(self) -> dict:
         self.ensure_auto()

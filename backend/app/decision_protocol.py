@@ -162,7 +162,10 @@ def run_protocol(snapshot: dict) -> dict:
 
     fresh = snapshot.get("fresh", True)
     price = snapshot.get("price")
-    if not snapshot.get("enabled", True):
+    market_closed = bool(snapshot.get("market_closed", False))
+    if market_closed:
+        veto = veto or "mercado fechado"
+    elif not snapshot.get("enabled", True):
         veto = veto or "Operar desligado"
     elif not fresh:
         veto = veto or "feed atrasado"
@@ -204,6 +207,7 @@ def run_protocol(snapshot: dict) -> dict:
         float(snapshot.get("balance") or 0),
         snapshot.get("settled") or [],
         snapshot.get("open_trades") or [],
+        max_open=int(snapshot["max_open"]) if snapshot.get("max_open") is not None else 3,
     )
     if risk == "stop diário 3%":
         veto = risk
@@ -211,12 +215,18 @@ def run_protocol(snapshot: dict) -> dict:
         veto = veto or risk
     stages.append(_stage("g", "risco", risk is None, risk or "ok"))
 
+    unlocked_paper = bool(snapshot.get("unlocked_paper", False))
     edge = expectancy(wilson_lb)
     margin = float(pause_info.get("margin") or 0.0)
     expectancy_fail = edge is None or edge <= max(0.0, margin)
-    if expectancy_fail:
-        veto = veto or ("E<=0" if edge is not None else "sem limite de Wilson")
-    stages.append(_stage("h", "expectativa", not expectancy_fail, "sem limite de Wilson" if edge is None else f"E={edge:.2f}"))
+    if unlocked_paper and expectancy_fail and model_side is not None:
+        expectancy_fail = False
+        exp_detail = "Modo Operação Liberada (Paper — sem trava de certificação)"
+    else:
+        if expectancy_fail:
+            veto = veto or ("E<=0" if edge is not None else "sem limite de Wilson")
+        exp_detail = "sem limite de Wilson" if edge is None else f"E={edge:.2f}"
+    stages.append(_stage("h", "expectativa", not expectancy_fail, exp_detail))
 
     expiry = _expiry(snapshot.get("probs"), side or model_side)
     verdict = "AGUARDAR" if veto or side is None or model_side is None else side

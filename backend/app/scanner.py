@@ -149,10 +149,23 @@ class Scanner:
                 loss_context[sample["symbol"]] = sample["context_key"]
         hub._loss_context = loss_context
         panels = {interval: hub.probability_panel(interval) for interval in EXPIRIES}
+        max_allowed = hub.auto.max_assets_allowed()
+        evaluated = [
+            self._evaluate_one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols, max_allowed)
+            for symbol in ASSETS
+        ]
+        evaluated.sort(
+            key=lambda item: (
+                1 if item["market_closed"] else 0,
+                -(item["rank_prob"] if item["rank_prob"] is not None else -1.0),
+                -(item["confidence"] if item["confidence"] is not None else -1.0),
+                -(item["ev"] if item["ev"] is not None else -999.0),
+                item["symbol"],
+            )
+        )
         ranked = []
-        for symbol in ASSETS:
-            ranked.append(self._one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols))
-        ranked.sort(key=lambda row: (-(row["estimated_ev"] if row["estimated_ev"] is not None else -999), row["symbol"]))
+        for item in evaluated:
+            ranked.append(self._finalize_one(hub, item, now_ms, enabled))
         for index, row in enumerate(ranked, start=1):
             row["rank"] = index
         opened = any(row["state"] == "OPERANDO" for row in ranked)
@@ -163,9 +176,15 @@ class Scanner:
             global_state = "OPERANDO"
         if enabled and not opened and not paused:
             global_state = "ESPERANDO"
+        auto_snapshot = hub.auto.state()
         self.last = {
             "global_state": global_state,
             "enabled": enabled,
+            "portfolio_mode": auto_snapshot["portfolio_mode"],
+            "portfolio_mode_label": auto_snapshot["portfolio_mode_label"],
+            "max_assets_allowed": auto_snapshot["max_assets_allowed"],
+            "bankroll_asset_cap": auto_snapshot["bankroll_asset_cap"],
+            "active_assets_count": auto_snapshot["active_assets_count"],
             "stake": FIXED_STAKE,
             "pause_after_losses": PAUSE_LOSSES,
             "pause_ms": PAUSE_MS,
@@ -211,15 +230,31 @@ class Scanner:
                 }
             )
 
-    def _one(self, hub, symbol: str, now_ms: int, enabled: bool, panels: dict, trades: list[dict], has_open: bool) -> dict:
+    def _evaluate_one(
+        self,
+        hub,
+        symbol: str,
+        now_ms: int,
+        enabled: bool,
+        panels: dict,
+        trades: list[dict],
+        has_open: bool,
+        max_open: int,
+    ) -> dict:
         probs: dict[str, float | None] = {}
         threshold = 0.55
+        market_closed = False
         for interval, panel in panels.items():
             found = next((row for row in panel.get("rows") or [] if row.get("symbol") == symbol), {})
+            if found.get("marketClosed") or found.get("market_closed"):
+                market_closed = True
             raw = found.get("p_up")
             probs[interval] = None if raw is None else float(raw)
             if interval == "1m" and found.get("threshold") is not None:
                 threshold = float(found["threshold"])
+        closed_set = getattr(hub, "market_closed_symbols", None) or set()
+        if symbol in closed_set:
+            market_closed = True
         closes = {}
         price = None
         for interval in ("1m", "5m", "15m"):
@@ -253,12 +288,46 @@ class Scanner:
             "settled": trades,
             "open_trades": hub.auto.store.open_auto_trades(),
             "balance": float(hub.auto.store.auto_account().get("balance") or 0),
+            "max_open": max_open,
+            "market_closed": market_closed,
+            "unlocked_paper": bool(enabled),
             "blocked_keys": evo.blocked_keys() if evo is not None else set(),
             "loss_context_key": (getattr(hub, "_loss_context", {}) or {}).get(symbol),
         })
         if not hasattr(hub, "_tool_context"):
             hub._tool_context = {}
         hub._tool_context[symbol] = {"context_key": decision["trace"].get("context_key")}
+        p_up_1m = probs.get("1m")
+        rank_prob = None if p_up_1m is None else max(float(p_up_1m), 1.0 - float(p_up_1m))
+        consensus = decision.get("consensus")
+        confidence = None if rank_prob is None else abs(rank_prob - 0.5) * 2.0 * float(consensus or 0.0)
+        return {
+            "symbol": symbol,
+            "probs": probs,
+            "threshold": threshold,
+            "price": price,
+            "fresh": fresh,
+            "paused": paused,
+            "has_open": has_open,
+            "market_closed": market_closed,
+            "trades": trades,
+            "decision": decision,
+            "rank_prob": rank_prob,
+            "confidence": confidence,
+            "ev": decision["trace"].get("expectancy"),
+        }
+
+    def _finalize_one(self, hub, item: dict, now_ms: int, enabled: bool) -> dict:
+        symbol = item["symbol"]
+        probs = item["probs"]
+        threshold = item["threshold"]
+        price = item["price"]
+        fresh = item["fresh"]
+        paused = item["paused"]
+        has_open = item["has_open"]
+        market_closed = item["market_closed"]
+        trades = item["trades"]
+        decision = item["decision"]
         direction = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
         reason = decision["reason"]
         expiry = decision["expiry"]
@@ -266,21 +335,26 @@ class Scanner:
         pause_info = decision["pause"]
         resume_note = pause_info["reason"] if pause_info.get("resumed") and paused is None else None
         trace = decision["trace"]
+        risk_stage = next((s.get("detail") for s in (trace.get("stages") or []) if s.get("id") == "g"), None)
         state = "ESPERANDO"
-        if has_open:
+        if market_closed:
+            state = "FECHADO"
+            reason = "mercado fechado"
+            direction = None
+        elif has_open:
             state = "OPERANDO"
             reason = reason or "paper de US$ 1 aberto"
         elif paused is not None:
             state = "PAUSADO"
             reason = PAUSE_REASON
             direction = None
-        elif pause_info.get("paused") and risk != "stop diário 3%":
+        elif pause_info.get("paused") and risk_stage != "stop diário 3%":
             state = "PAUSADO"
             reason = pause_info["reason"]
             direction = None
         action = "SKIP"
         trade_id = None
-        if enabled and direction and state != "OPERANDO" and state != "PAUSADO" and price is not None and fresh:
+        if enabled and direction and state not in ("OPERANDO", "PAUSADO", "FECHADO") and price is not None and fresh:
             opened = hub.auto._maybe_open(
                 symbol=symbol,
                 certified_signal="AGUARDAR",
@@ -294,6 +368,7 @@ class Scanner:
                 horizon=1,
                 complete=True,
                 has_live_probability=True,
+                market_closed=market_closed,
             )
             if opened.get("opened"):
                 state = "OPERANDO"
@@ -318,11 +393,16 @@ class Scanner:
             trade_id,
             trace,
         )
+        p_up_1m = probs.get("1m")
         return {
             "symbol": symbol,
             "state": state,
             "reason": reason,
-            "p_up": probs.get("1m"),
+            "marketClosed": market_closed,
+            "p_up": p_up_1m,
+            "p_down": None if p_up_1m is None else 1.0 - float(p_up_1m),
+            "probability": item["rank_prob"],
+            "confidence": item["confidence"],
             "p_up_by_expiry": probs,
             "best_expiry": expiry,
             "estimated_ev": ev,
