@@ -1461,8 +1461,19 @@ function assertivenessOf(row) {
   return null;
 }
 
-function bestAssertiveAsset() {
+function assetRows() {
   const ranked = state.payload?.scanner?.ranked || [];
+  if (ranked.length) return ranked;
+  // Operar desligado: a varredura ainda não tem ranking; usa as probabilidades reais de /api/state.
+  return (state.payload?.probabilities?.rows || []).map((row) => ({
+    ...row,
+    p_down: row.p_down ?? (row.p_up == null ? null : 1 - Number(row.p_up)),
+    confidence: null,
+  }));
+}
+
+function bestAssertiveAsset() {
+  const ranked = assetRows();
   let pool = ranked.filter((row) => !isClosedRow(row) && !row.pause?.paused);
   if (!pool.length) pool = ranked.filter((row) => !isClosedRow(row));
   let best = null;
@@ -1492,7 +1503,7 @@ function pctText(value) {
 function paintTicker() {
   const host = $("desk-ticker");
   if (!host) return;
-  const ranked = state.payload?.scanner?.ranked || [];
+  const ranked = assetRows();
   const open = new Set((autoBook().open_trades || []).map((trade) => trade.symbol));
   const best = bestAssertiveAsset();
   const html = ASSETS.map((symbol) => {
@@ -1583,7 +1594,7 @@ function paintBestBadge() {
   const badge = $("best-asset-badge");
   if (!badge) return;
   const best = bestAssertiveAsset();
-  const ranked = state.payload?.scanner?.ranked || [];
+  const ranked = assetRows();
   if (state.manualAsset) {
     const row = ranked.find((item) => item.symbol === state.symbol);
     const metric = assertivenessOf(row);
@@ -1729,7 +1740,7 @@ function patchDesk() {
   paintOperarState();
   paintTicker();
   paintEquityCard();
-  paintSignalGauge(row);
+  paintSignalGauge(row || assetRows().find((item) => item.symbol === state.symbol));
   paintBestBadge();
   const sim = $("go-sim");
   if (sim) sim.classList.toggle("hidden", state.view !== "simular");
