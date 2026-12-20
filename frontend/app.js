@@ -2195,7 +2195,7 @@ function paintOperarState() {
     const inUse = auto.active_assets_count ?? (auto.open_trades || []).length;
     const sniperExp = auto.sniper_selected_expiry ? `prazo ${auto.sniper_selected_expiry}` : "5m/15m/30m";
     setTextStable(note, activeMode === "SNIPER"
-      ? `SNIPER · 1 ativo máx · ${sniperExp} · alta precisão · em uso ${inUse}/1`
+      ? `SNIPER · 1 ativo · ${sniperExp} · em uso ${inUse}/1`
       : (activeMode === "3_ATIVOS"
         ? `Modo: 3 ativos (fixo) · em uso ${inUse}/${maxAllowed}`
         : `Modo: 10 ativos (${maxAllowed}/10 pela banca) · em uso ${inUse}`));
