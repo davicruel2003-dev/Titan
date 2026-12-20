@@ -282,3 +282,29 @@ def test_api_auto_portfolio_modes_and_live_decisions(tmp_path, monkeypatch):
         assert "3 ativos" in script
         assert "10 ativos" in script
         assert "setPortfolioMode" in script
+
+
+def test_main_desk_operar_colors_and_portfolio_controls(tmp_path, monkeypatch):
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    app = build_app(Store(tmp_path / "desk_ui.db"))
+    headers = _auth_headers()
+    with TestClient(app) as client:
+        page = client.get("/", headers=headers).text
+        assert "/static/app.js?v=" in page and "/static/app.css?v=" in page
+        assert "20261220b" in page
+        assert 'id="dock"' in page and 'data-go="operar"' in page
+        script = client.get("/static/app.js", headers=headers).text
+        css = client.get("/static/app.css", headers=headers).text
+        # Tela principal (desk/Radar): botões 3 ativos / 10 ativos
+        assert 'id="desk-portfolio-modes"' in script
+        assert 'id="desk-portfolio-note"' in script
+        assert "Modo: 3 ativos (fixo)" in script
+        assert "pela banca" in script
+        assert 'closest("[data-portfolio]")' in script
+        # Botão OPERAR de baixo e #auto-toggle: verde ON / vermelho OFF, nunca azul
+        assert "paintOperarState" in script
+        assert "OPERAR · ON" in script and "OPERAR · OFF" in script
+        assert '.dock button[data-go="operar"].op-on' in css
+        assert '.dock button[data-go="operar"].op-off' in css
+        assert "#16a34a" in css and "#dc2626" in css
+        assert client.get("/api/auto", headers=headers).json()["enabled"] is False

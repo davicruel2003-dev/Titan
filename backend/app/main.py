@@ -97,9 +97,11 @@ def build_app(store: Store | None = None) -> FastAPI:
         version = app_commit()
         html = (FRONTEND / "index.html").read_text(encoding="utf-8")
         html = html.replace('href="/manifest.webmanifest"', f'href="/manifest.webmanifest?v={version}"')
-        html = html.replace('href="/static/app.css"', f'href="/static/app.css?v={version}"')
+        html = html.replace('href="/static/app.css?v=20261220b"', 'href="/static/app.css"')
+        html = html.replace('href="/static/app.css"', f'href="/static/app.css?v={version}&b=20261220b"')
         html = html.replace('src="/static/lightweight-charts.js"', f'src="/static/lightweight-charts.js?v={version}"')
-        html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={version}"')
+        html = html.replace('src="/static/app.js?v=20261220b"', 'src="/static/app.js"')
+        html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={version}&b=20261220b"')
         html = html.replace("<head>", f'<head>\n  <meta name="titan-version" content="{version}" />', 1)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 

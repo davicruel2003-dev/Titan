@@ -1433,7 +1433,12 @@ function deskHtml() {
     <header class="desk-head">
       <div>
         <div class="brand-lock"><span class="logo">T</span><div><b>TITAN</b> <em>Vision AI</em><div class="k"><span class="live-dot"></span><span id="desk-clock">${deskClock()}</span> · <span id="desk-session">—</span> · XGlobal OTC · PAPER</div></div></div>
-        <button type="button" class="btn ghost mode-toggle" id="auto-toggle">Operar ${autoBook().status}</button>
+        <button type="button" class="btn ghost mode-toggle ${autoBook().enabled ? "op-on" : "op-off"}" id="auto-toggle" aria-pressed="${autoBook().enabled ? "true" : "false"}">Operar ${autoBook().enabled ? "ON" : "OFF"}</button>
+        <div class="portfolio-modes desk-portfolio" id="desk-portfolio-modes" role="group" aria-label="Modo de carteira">
+          <button type="button" data-portfolio="3_ATIVOS" class="${autoBook().portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
+          <button type="button" data-portfolio="10_ATIVOS" class="${autoBook().portfolio_mode !== "3_ATIVOS" ? "on" : ""}">10 ativos</button>
+        </div>
+        <div class="k portfolio-note" id="desk-portfolio-note"></div>
         <button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button>
       </div>
       <div class="saldo"><div class="k">SALDO</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
@@ -1534,11 +1539,7 @@ function patchDesk() {
   const best = (auto.trades || []).reduce((top, trade) => (trade.pnl != null && (top == null || trade.pnl > top) ? trade.pnl : top), null);
   set("st-best", best == null ? "—" : deskMoney(best));
   set("st-grow", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}×` : "—");
-  const toggle = $("auto-toggle");
-  if (toggle) {
-    toggle.textContent = `Operar ${auto.status}`;
-    toggle.classList.toggle("hidden", state.view !== "operar");
-  }
+  paintOperarState();
   const sim = $("go-sim");
   if (sim) sim.classList.toggle("hidden", state.view !== "simular");
   paintWheelArc((auto.trades || []).map((trade) => trade.result).filter((result) => result === "WIN" || result === "LOSS").slice(0, 24));
@@ -1658,11 +1659,47 @@ function bindDesk() {
       openTrace(found?.trace, logRow.dataset.symbol);
       return;
     }
+    const portfolio = event.target.closest("[data-portfolio]")?.dataset.portfolio;
+    if (portfolio) { await setPortfolioMode(portfolio); return; }
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
     if (symbol) { await chooseSymbol(symbol); return; }
-    if (event.target.id === "auto-toggle") { await setAuto(!autoBook().enabled); return; }
+    if (event.target.closest("#auto-toggle")) { await setAuto(!autoBook().enabled); return; }
     if (event.target.id === "go-sim") { await startSim(); }
   });
+}
+
+function paintOperarState() {
+  const auto = autoBook();
+  const on = auto.enabled === true;
+  const toggle = document.querySelector("#desk #auto-toggle");
+  if (toggle) {
+    toggle.textContent = `Operar ${on ? "ON" : "OFF"}`;
+    toggle.classList.toggle("op-on", on);
+    toggle.classList.toggle("op-off", !on);
+    toggle.classList.toggle("hidden", state.view !== "operar");
+    toggle.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  const activeMode = auto.portfolio_mode === "3_ATIVOS" ? "3_ATIVOS" : "10_ATIVOS";
+  document.querySelectorAll("#desk-portfolio-modes").forEach((group) => {
+    group.classList.toggle("hidden", state.view !== "operar");
+    group.querySelectorAll("button").forEach((button) => button.classList.toggle("on", button.dataset.portfolio === activeMode));
+  });
+  const note = $("desk-portfolio-note");
+  if (note) {
+    const maxAllowed = auto.max_assets_allowed ?? (activeMode === "3_ATIVOS" ? 3 : 4);
+    const inUse = auto.active_assets_count ?? (auto.open_trades || []).length;
+    note.textContent = activeMode === "3_ATIVOS"
+      ? `Modo: 3 ativos (fixo) · em uso ${inUse}/${maxAllowed}`
+      : `Modo: 10 ativos (${maxAllowed}/10 pela banca) · em uso ${inUse}`;
+    note.classList.toggle("hidden", state.view !== "operar");
+  }
+  const dockOperar = document.querySelector('#dock button[data-go="operar"]');
+  if (dockOperar) {
+    dockOperar.classList.toggle("op-on", on);
+    dockOperar.classList.toggle("op-off", !on);
+    dockOperar.textContent = on ? "OPERAR · ON" : "OPERAR · OFF";
+    dockOperar.setAttribute("aria-label", on ? "OPERAR ligado" : "OPERAR desligado");
+  }
 }
 
 function renderDesk() {
@@ -1682,6 +1719,7 @@ function render() {
     $("view-" + name).classList.toggle("hidden", name !== state.view);
   });
   document.querySelectorAll("#dock button").forEach((button) => button.classList.toggle("on", button.dataset.go === state.view));
+  paintOperarState();
   if (deskOn) renderDesk();
   if (state.view === "inicio") renderInicio();
   if (state.view === "historico") renderHistorico();

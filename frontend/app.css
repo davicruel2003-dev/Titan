@@ -167,6 +167,13 @@ canvas.chart { width: 100%; height: 168px; background: #000000; border-radius: 1
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
 }
 .dock button.on { background: #1E6BFF; color: #ffffff; font-weight: 700; }
+.dock button[data-go="operar"].op-on, .dock button[data-go="operar"].op-on.on { background: #16a34a; color: #ffffff; font-weight: 800; }
+.dock button[data-go="operar"].op-off, .dock button[data-go="operar"].op-off.on { background: #dc2626; color: #ffffff; font-weight: 800; }
+#desk #auto-toggle.op-on { background: #16a34a; color: #ffffff; border: 1px solid #16a34a; font-weight: 800; }
+#desk #auto-toggle.op-off { background: #dc2626; color: #ffffff; border: 1px solid #dc2626; font-weight: 800; }
+.desk-portfolio { grid-template-columns: 1fr 1fr; margin-top: 6px; min-width: 190px; }
+.desk-portfolio button { min-height: 44px; font-size: 13px; }
+#desk-portfolio-note { margin-top: 4px; }
 .sheet-card { background: #000000; border: 1px solid #1a1a1a; }
 .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.72); display: flex; align-items: flex-end; justify-content: center; z-index: 6; }
 .sheet-card { width: min(430px, 100%); background: #000000; border: 1px solid #1a1a1a; border-radius: 18px 18px 0 0; padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); max-height: 80dvh; overflow: auto; }
