@@ -1110,8 +1110,9 @@ function operarTemplate() {
     </div>
     <button type="button" class="btn ${auto.enabled ? "auto-on" : "auto-off"}" id="auto-toggle" aria-pressed="${auto.enabled ? "true" : "false"}">Operar ${auto.status} · ${auto.enabled ? "LIGADO" : "DESLIGADO"}</button>
     <div class="portfolio-modes" id="portfolio-modes" role="group" aria-label="Modo de carteira">
-      <button type="button" data-portfolio="3_ATIVOS" class="${auto.portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
-      <button type="button" data-portfolio="10_ATIVOS" class="${auto.portfolio_mode !== "3_ATIVOS" ? "on" : ""}">10 ativos</button>
+      <button type="button" data-portfolio="SNIPER" data-mode="SNIPER" class="mode-sniper ${auto.portfolio_mode === "SNIPER" ? "on" : ""}"><svg class="sniper-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><path d="M8 1v2.6M8 12.4V15M1 8h2.6M12.4 8H15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>SNIPER</button>
+      <button type="button" data-portfolio="3_ATIVOS" data-mode="3_ATIVOS" class="${auto.portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
+      <button type="button" data-portfolio="10_ATIVOS" data-mode="10_ATIVOS" class="${auto.portfolio_mode !== "3_ATIVOS" && auto.portfolio_mode !== "SNIPER" ? "on" : ""}">10 ativos</button>
     </div>
     <p class="muted portfolio-note" id="portfolio-note"></p>
     <div class="assets" id="assets">${ASSETS.map((symbol) => `<button type="button" data-symbol="${symbol}" class="${symbol === state.symbol ? "on" : ""}">${shortAsset(symbol)}</button>`).join("")}</div>
@@ -1219,17 +1220,20 @@ function patchOperar() {
     toggle.className = `btn ${auto.enabled ? "auto-on" : "auto-off"}`;
     toggle.setAttribute("aria-pressed", auto.enabled ? "true" : "false");
   }
-  const activeMode = auto.portfolio_mode === "3_ATIVOS" ? "3_ATIVOS" : "10_ATIVOS";
+  const activeMode = auto.portfolio_mode === "SNIPER" ? "SNIPER" : (auto.portfolio_mode === "3_ATIVOS" ? "3_ATIVOS" : "10_ATIVOS");
   document.querySelectorAll("#portfolio-modes button").forEach((button) => {
     button.classList.toggle("on", button.dataset.portfolio === activeMode);
   });
-  const maxAllowed = auto.max_assets_allowed ?? (activeMode === "3_ATIVOS" ? 3 : 4);
+  const maxAllowed = auto.max_assets_allowed ?? (activeMode === "SNIPER" ? 1 : (activeMode === "3_ATIVOS" ? 3 : 4));
   const inUse = auto.active_assets_count ?? (auto.open_trades || []).length;
+  const sniperExp = auto.sniper_selected_expiry || "5m/15m/30m";
   set(
     "portfolio-note",
-    activeMode === "3_ATIVOS"
-      ? `Até 3 ativos fixos (em uso: ${inUse}/${maxAllowed})`
-      : `Até 10 ativos conforme banca (atual: ${maxAllowed}/10 · em uso: ${inUse})`
+    activeMode === "SNIPER"
+      ? `SNIPER · 1 ativo máx · prazo ${sniperExp} · alta precisão (em uso: ${inUse}/1)`
+      : (activeMode === "3_ATIVOS"
+        ? `Até 3 ativos fixos (em uso: ${inUse}/${maxAllowed})`
+        : `Até 10 ativos conforme banca (atual: ${maxAllowed}/10 · em uso: ${inUse})`)
   );
   const opened = auto.open_trades || [];
   const recent = (auto.trades || []).slice(0, 8);
@@ -1882,15 +1886,16 @@ function paintBottomStrip() {
   const bal = Number(auto.account?.balance);
   const pnl = Number.isFinite(bal) ? bal - EQUITY_BASE : 0;
   const openCount = (auto.open_trades || []).length;
-  const maxAllowed = Number(auto.max_assets_allowed) || (auto.portfolio_mode === "3_ATIVOS" ? 3 : 4);
+  const maxAllowed = Number(auto.max_assets_allowed) || (auto.portfolio_mode === "SNIPER" ? 1 : (auto.portfolio_mode === "3_ATIVOS" ? 3 : 4));
   const wins = Number(auto.account?.wins) || 0;
   const losses = Number(auto.account?.losses) || 0;
   const total = wins + losses;
   const hit = total ? ((wins / total) * 100).toFixed(1) + "%" : "—";
   let items = [];
   if (tab === "risk") {
+    const modeShort = auto.portfolio_mode === "SNIPER" ? "SNIPER (1)" : (auto.portfolio_mode === "3_ATIVOS" ? "3 ativos" : "10 ativos");
     items = [
-      ["Modo", auto.portfolio_mode === "3_ATIVOS" ? "3 ativos" : "10 ativos", ""],
+      ["Modo", modeShort, auto.portfolio_mode === "SNIPER" ? "up" : ""],
       ["Limite", openCount + "/" + maxAllowed, ""],
       ["Martingale", "1.0× BLOQ", "up"],
       ["Stake mín.", "$1.00", ""],
@@ -1916,7 +1921,7 @@ function paintBottomStrip() {
       ["Vetados", String(bloq), bloq > 0 ? "down" : ""],
       ["Feed", state.streamUp ? "LIVE" : "POLL", "up"],
       ["Ativo foco", shortAsset(state.symbol), ""],
-      ["Expiração", "1m OTC", ""],
+      ["Expiração", auto.portfolio_mode === "SNIPER" ? ((auto.sniper_selected_expiry || "5m/15m/30m") + " SNIPER") : "1m OTC", ""],
     ];
   } else {
     items = [
@@ -1945,8 +1950,9 @@ function deskHtml() {
     + '<div class="v2-alert-left"><div class="v2-alert-head"><b id="alert-headline">' + (on ? "TITAN · Operando ao vivo" : "TITAN · Modo standby") + '</b> <span id="alert-accent" class="up">$20.00</span></div>'
     + '<div class="v2-alert-sub" id="desk-portfolio-note">Modo: 10 ativos (4/10 pela banca) · em uso 0</div></div>'
     + '<div class="portfolio-modes desk-portfolio" id="desk-portfolio-modes" role="group" aria-label="Modo de carteira">'
-    + '<button type="button" data-portfolio="3_ATIVOS" class="' + (auto.portfolio_mode === "3_ATIVOS" ? "on" : "") + '">3 ativos</button>'
-    + '<button type="button" data-portfolio="10_ATIVOS" class="' + (auto.portfolio_mode !== "3_ATIVOS" ? "on" : "") + '">10 ativos</button></div></div>'
+    + '<button type="button" data-portfolio="SNIPER" data-mode="SNIPER" class="mode-sniper ' + (auto.portfolio_mode === "SNIPER" ? "on" : "") + '"><svg class="sniper-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><path d="M8 1v2.6M8 12.4V15M1 8h2.6M12.4 8H15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>SNIPER</button>'
+    + '<button type="button" data-portfolio="3_ATIVOS" data-mode="3_ATIVOS" class="' + (auto.portfolio_mode === "3_ATIVOS" ? "on" : "") + '">3 ativos</button>'
+    + '<button type="button" data-portfolio="10_ATIVOS" data-mode="10_ATIVOS" class="' + (auto.portfolio_mode !== "3_ATIVOS" && auto.portfolio_mode !== "SNIPER" ? "on" : "") + '">10 ativos</button></div></div>'
     + '<div class="asset-ticker" id="desk-ticker" role="list" aria-label="Ativos OTC monitorados"></div>'
     + '<section class="v2-card v2-chart-card">'
     + '<div class="v2-chart-head"><div class="v2-chart-id"><span class="v2-sym-badge" id="chart-sym-badge">B</span><b id="chart-name">' + state.symbol + '</b><span class="v2-chart-px" id="chart-price">—</span><span class="v2-tf-tag">1m</span><span class="pill late" id="chart-live">titan scanning</span></div>'
@@ -2178,18 +2184,21 @@ function paintOperarState() {
     toggle.classList.toggle("hidden", state.view !== "operar");
     toggle.setAttribute("aria-pressed", on ? "true" : "false");
   }
-  const activeMode = auto.portfolio_mode === "3_ATIVOS" ? "3_ATIVOS" : "10_ATIVOS";
+  const activeMode = auto.portfolio_mode === "SNIPER" ? "SNIPER" : (auto.portfolio_mode === "3_ATIVOS" ? "3_ATIVOS" : "10_ATIVOS");
   document.querySelectorAll("#desk-portfolio-modes").forEach((group) => {
     group.classList.toggle("hidden", state.view !== "operar");
     group.querySelectorAll("button").forEach((button) => button.classList.toggle("on", button.dataset.portfolio === activeMode));
   });
   const note = $("desk-portfolio-note");
   if (note) {
-    const maxAllowed = auto.max_assets_allowed ?? (activeMode === "3_ATIVOS" ? 3 : 4);
+    const maxAllowed = auto.max_assets_allowed ?? (activeMode === "SNIPER" ? 1 : (activeMode === "3_ATIVOS" ? 3 : 4));
     const inUse = auto.active_assets_count ?? (auto.open_trades || []).length;
-    setTextStable(note, activeMode === "3_ATIVOS"
-      ? `Modo: 3 ativos (fixo) · em uso ${inUse}/${maxAllowed}`
-      : `Modo: 10 ativos (${maxAllowed}/10 pela banca) · em uso ${inUse}`);
+    const sniperExp = auto.sniper_selected_expiry ? `prazo ${auto.sniper_selected_expiry}` : "5m/15m/30m";
+    setTextStable(note, activeMode === "SNIPER"
+      ? `SNIPER · 1 ativo máx · ${sniperExp} · alta precisão · em uso ${inUse}/1`
+      : (activeMode === "3_ATIVOS"
+        ? `Modo: 3 ativos (fixo) · em uso ${inUse}/${maxAllowed}`
+        : `Modo: 10 ativos (${maxAllowed}/10 pela banca) · em uso ${inUse}`));
     note.classList.toggle("hidden", state.view !== "operar");
   }
   const dockOperar = document.querySelector('#dock button[data-go="operar"]');

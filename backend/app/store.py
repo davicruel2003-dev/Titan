@@ -653,12 +653,12 @@ class Store:
         with self._lock:
             row = self._conn.execute("SELECT portfolio_mode FROM auto_mode WHERE id=1").fetchone()
         raw = str(row["portfolio_mode"] if row and row["portfolio_mode"] else "10_ATIVOS").strip().upper()
-        return raw if raw in ("3_ATIVOS", "10_ATIVOS") else "10_ATIVOS"
+        return raw if raw in ("SNIPER", "3_ATIVOS", "10_ATIVOS") else "10_ATIVOS"
 
     def set_auto_portfolio_mode(self, mode: str) -> None:
         normalized = str(mode or "").strip().upper()
-        if normalized not in ("3_ATIVOS", "10_ATIVOS"):
-            raise ValueError("portfolio_mode inválido; use '3_ATIVOS' ou '10_ATIVOS'")
+        if normalized not in ("SNIPER", "3_ATIVOS", "10_ATIVOS"):
+            raise ValueError("portfolio_mode inválido; use 'SNIPER', '3_ATIVOS' ou '10_ATIVOS'")
         self.ensure_auto()
         with self._lock:
             self._conn.execute("UPDATE auto_mode SET portfolio_mode=? WHERE id=1", (normalized,))

@@ -362,17 +362,30 @@ html, body {
 .v2-alert-sub { font-family: var(--mono); font-size: 10px; color: #8B95A5; margin-top: 2px; }
 
 .portfolio-modes, .desk-portfolio {
-  display: inline-flex; gap: 5px; background: rgba(11, 14, 20, 0.72);
-  padding: 3px; border-radius: 999px; border: 1px solid #2A2F40;
+  display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px;
+  background: rgba(11, 14, 20, 0.72); padding: 3px; border-radius: 999px;
+  border: 1px solid #2A2F40; max-width: 100%;
 }
 .portfolio-modes button, .desk-portfolio button {
-  min-height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid transparent;
-  background: transparent; color: #8B95A5; font-family: var(--mono); font-size: 11px; font-weight: 700;
-  cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 29px; padding: 0 9px; border-radius: 999px; border: 1px solid transparent;
+  background: transparent; color: #8B95A5; font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+  cursor: pointer; white-space: nowrap; flex-shrink: 0;
+}
+.portfolio-modes button .sniper-ico, .desk-portfolio button .sniper-ico {
+  width: 12px; height: 12px; flex-shrink: 0;
+}
+.portfolio-modes button.mode-sniper, .desk-portfolio button.mode-sniper {
+  color: #fbbf24; border-color: rgba(251, 191, 36, 0.28);
 }
 .portfolio-modes button.on, .desk-portfolio button.on {
   background: rgba(0, 229, 255, 0.16); border-color: #00E5FF; color: #00E5FF;
   box-shadow: 0 0 12px rgba(0, 229, 255, 0.35);
+}
+.portfolio-modes button.mode-sniper.on, .desk-portfolio button.mode-sniper.on {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(245, 158, 11, 0.16));
+  border-color: #fbbf24; color: #fde68a;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.45);
 }
 
 /* BAND 1C: Horizontal Asset Ticker with Mini Sparklines */

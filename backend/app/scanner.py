@@ -8,6 +8,8 @@ from .auto_paper import (
     ASSUMED_PAYOUT_LABEL,
     ASSUMED_PAYOUT_RATE,
     FIXED_STAKE,
+    PORTFOLIO_MODE_SNIPER,
+    SNIPER_EXPIRIES,
     UNCERTIFIED_LABEL,
 )
 from .chart_tools import usefulness
@@ -18,16 +20,20 @@ from .meta_labeling import (
     STATISTICAL_SEAL,
     evaluate_certification_lock,
     evaluate_meta_label,
+    evaluate_sniper_gate,
+    select_sniper_expiry,
 )
 from .probability import expected_value
 from .safety import ASSETS, REAL_ORDERS
 
 PAUSE_LOSSES = 3
+SNIPER_PAUSE_LOSSES = 1
 PAUSE_MS = 15 * 60 * 1000
 STALE_MS = 5_000
 EXPIRIES = ("1m", "5m", "15m", "30m")
 FEED_REASON = "feed atrasado"
 PAUSE_REASON = "pausa após 3 perdas seguidas"
+SNIPER_PAUSE_REASON = "SNIPER: pausa imediata após 1 loss (15 min)"
 TREND_REASON = "tendência indefinida"
 PROB_REASON = "probabilidade abaixo do limite"
 PRICE_REASON = "sem preço real"
@@ -78,7 +84,7 @@ def trend_alignment(closes_by_interval: dict[str, list[float]]) -> str:
     return "FLAT"
 
 
-def pause_until(trades: list[dict], symbol: str, now_ms: int) -> int | None:
+def pause_until(trades: list[dict], symbol: str, now_ms: int, pause_losses: int = PAUSE_LOSSES) -> int | None:
     settled = [
         trade for trade in trades
         if trade.get("symbol") == symbol and trade.get("result") in ("WIN", "LOSS", "EMPATE") and trade.get("closed_at_ms")
@@ -92,7 +98,8 @@ def pause_until(trades: list[dict], symbol: str, now_ms: int) -> int | None:
         streak += 1
         if latest_loss is None:
             latest_loss = int(trade["closed_at_ms"])
-    if streak >= PAUSE_LOSSES and latest_loss is not None:
+    limit = max(1, int(pause_losses))
+    if streak >= limit and latest_loss is not None:
         until = latest_loss + PAUSE_MS
         if now_ms < until:
             return until
@@ -160,9 +167,11 @@ class Scanner:
                 loss_context[sample["symbol"]] = sample["context_key"]
         hub._loss_context = loss_context
         panels = {interval: hub.probability_panel(interval) for interval in EXPIRIES}
+        portfolio_mode = hub.auto.portfolio_mode()
+        is_sniper = portfolio_mode == PORTFOLIO_MODE_SNIPER
         max_allowed = hub.auto.max_assets_allowed()
         evaluated = [
-            self._evaluate_one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols, max_allowed)
+            self._evaluate_one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols, max_allowed, is_sniper=is_sniper)
             for symbol in ASSETS
         ]
         evaluated.sort(
@@ -174,13 +183,18 @@ class Scanner:
                 item["symbol"],
             )
         )
+        top_open_symbol = next((it["symbol"] for it in evaluated if not it["market_closed"]), None)
         ranked = []
         meta_snapshot = {}
         cert_snapshot = {}
+        sniper_selected_expiry = None
         for item in evaluated:
-            row = self._finalize_one(hub, item, now_ms, enabled)
+            is_top_asset = (item["symbol"] == top_open_symbol)
+            row = self._finalize_one(hub, item, now_ms, enabled, is_sniper=is_sniper, is_top_asset=is_top_asset)
             ranked.append(row)
             sym = row["symbol"]
+            if is_sniper and is_top_asset:
+                sniper_selected_expiry = row.get("sniper_selected_expiry")
             meta_snapshot[sym] = {
                 "meta_decision": row.get("meta_decision"),
                 "meta_label_score": row.get("meta_label_score"),
@@ -192,9 +206,14 @@ class Scanner:
                 "statistical_seal": STATISTICAL_SEAL,
             }
             if row.get("cert_lock") is not None:
-                exp_tf = row.get("best_expiry") or "1m"
+                exp_tf = row.get("best_expiry") or ("5m" if is_sniper else "1m")
                 cert_snapshot[f"{sym}:{exp_tf}"] = row["cert_lock"]
-        hub.auto.update_filter_snapshots(meta_snapshot=meta_snapshot, cert_snapshot=cert_snapshot)
+        hub.auto.update_filter_snapshots(
+            meta_snapshot=meta_snapshot,
+            cert_snapshot=cert_snapshot,
+            sniper_selected_expiry=sniper_selected_expiry if is_sniper else None,
+            sniper_focus_symbol=top_open_symbol if is_sniper else None,
+        )
         for index, row in enumerate(ranked, start=1):
             row["rank"] = index
         opened = any(row["state"] == "OPERANDO" for row in ranked)
@@ -212,6 +231,9 @@ class Scanner:
             "portfolio_mode": auto_snapshot["portfolio_mode"],
             "portfolio_mode_label": auto_snapshot["portfolio_mode_label"],
             "max_assets_allowed": auto_snapshot["max_assets_allowed"],
+            "sniper_selected_expiry": auto_snapshot.get("sniper_selected_expiry"),
+            "sniper_focus_symbol": auto_snapshot.get("sniper_focus_symbol"),
+            "sniper_expiries": list(SNIPER_EXPIRIES),
             "bankroll_asset_cap": auto_snapshot["bankroll_asset_cap"],
             "active_assets_count": auto_snapshot["active_assets_count"],
             "stake": FIXED_STAKE,
@@ -269,6 +291,7 @@ class Scanner:
         trades: list[dict],
         has_open: bool,
         max_open: int,
+        is_sniper: bool = False,
     ) -> dict:
         probs: dict[str, float | None] = {}
         threshold = 0.55
@@ -287,10 +310,11 @@ class Scanner:
         closes = {}
         frames_by_tf = {}
         price = None
-        for interval in ("1m", "5m", "15m"):
+        for interval in ("1m", "5m", "15m", "30m"):
             frames = hub._frames(symbol, interval)
             frames_by_tf[interval] = frames
-            closes[interval] = [float(candle.close) for candle in frames]
+            if interval in ("1m", "5m", "15m"):
+                closes[interval] = [float(candle.close) for candle in frames]
             if interval == "1m" and frames:
                 price = float(frames[-1].close)
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
@@ -299,7 +323,7 @@ class Scanner:
         if price is not None:
             settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
-        paused = pause_until(trades, symbol, int(now_ms))
+        paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
         row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
         tool_rows = [
@@ -335,23 +359,38 @@ class Scanner:
         consensus = decision.get("consensus")
         confidence = None if rank_prob is None else abs(rank_prob - 0.5) * 2.0 * float(consensus or 0.0)
         candidate_dir = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
-        chosen_exp = decision.get("expiry") or "1m"
+        sniper_expiry_eval = None
+        if is_sniper:
+            sniper_expiry_eval = select_sniper_expiry(
+                symbol=symbol,
+                direction=candidate_dir,
+                frames_by_tf=frames_by_tf,
+                probs=probs,
+            )
+            chosen_exp = sniper_expiry_eval.get("selected_expiry") or "5m"
+            primary_meta_tf = chosen_exp if len(frames_by_tf.get(chosen_exp) or []) >= 25 else "1m"
+            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else p_up_1m
+            cert_lock = sniper_expiry_eval.get("selected_cert_lock")
+        else:
+            chosen_exp = decision.get("expiry") or "1m"
+            primary_meta_tf = chosen_exp if chosen_exp in frames_by_tf else "1m"
+            meta_prob = p_up_1m
+            cert_frames = frames_by_tf.get(chosen_exp) or hub._frames(symbol, chosen_exp) or frames_by_tf.get("1m") or []
+            cert_lock = evaluate_certification_lock(
+                symbol=symbol,
+                timeframe=chosen_exp,
+                frames=cert_frames,
+            )
         meta_gate = evaluate_meta_label(
             symbol=symbol,
             direction=candidate_dir,
             frames_by_tf=frames_by_tf,
-            primary_interval=chosen_exp if chosen_exp in frames_by_tf else "1m",
+            primary_interval=primary_meta_tf,
             settled_trades=trades,
             now_ms=int(now_ms),
-            primary_prob=p_up_1m,
+            primary_prob=meta_prob,
             consensus=consensus,
             forming=forming if isinstance(forming, dict) else None,
-        )
-        cert_frames = frames_by_tf.get(chosen_exp) or hub._frames(symbol, chosen_exp) or frames_by_tf.get("1m") or []
-        cert_lock = evaluate_certification_lock(
-            symbol=symbol,
-            timeframe=chosen_exp,
-            frames=cert_frames,
         )
         return {
             "symbol": symbol,
@@ -369,9 +408,19 @@ class Scanner:
             "ev": decision["trace"].get("expectancy"),
             "meta_gate": meta_gate,
             "cert_lock": cert_lock,
+            "frames_by_tf": frames_by_tf,
+            "sniper_expiry_eval": sniper_expiry_eval,
         }
 
-    def _finalize_one(self, hub, item: dict, now_ms: int, enabled: bool) -> dict:
+    def _finalize_one(
+        self,
+        hub,
+        item: dict,
+        now_ms: int,
+        enabled: bool,
+        is_sniper: bool = False,
+        is_top_asset: bool = False,
+    ) -> dict:
         symbol = item["symbol"]
         probs = item["probs"]
         threshold = item["threshold"]
@@ -387,6 +436,22 @@ class Scanner:
         direction = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
         reason = decision["reason"]
         expiry = decision["expiry"]
+        sniper_gate = None
+        sniper_selected_expiry = None
+        if is_sniper:
+            sniper_gate = evaluate_sniper_gate(
+                symbol=symbol,
+                direction=direction,
+                frames_by_tf=item.get("frames_by_tf") or {},
+                probs=probs,
+                consensus=decision.get("consensus"),
+                meta_gate=meta_gate,
+                sniper_expiry_eval=item.get("sniper_expiry_eval"),
+                is_top_asset=is_top_asset,
+                market_closed=market_closed,
+            )
+            sniper_selected_expiry = sniper_gate.get("selected_expiry")
+            expiry = sniper_selected_expiry
         ev = decision["trace"].get("expectancy")
         pause_info = decision["pause"]
         resume_note = pause_info["reason"] if pause_info.get("resumed") and paused is None else None
@@ -402,7 +467,7 @@ class Scanner:
             reason = reason or "paper de US$ 1 aberto"
         elif paused is not None:
             state = "PAUSADO"
-            reason = PAUSE_REASON
+            reason = SNIPER_PAUSE_REASON if is_sniper else PAUSE_REASON
             direction = None
         elif pause_info.get("paused") and risk_stage != "stop diário 3%":
             state = "PAUSADO"
@@ -430,6 +495,7 @@ class Scanner:
             )
         if enabled and direction and state not in ("OPERANDO", "PAUSADO", "FECHADO") and price is not None and fresh:
             cand_dir = direction
+            open_interval = (sniper_selected_expiry or "5m") if is_sniper else (expiry or "1m")
             opened = hub.auto._maybe_open(
                 symbol=symbol,
                 certified_signal="AGUARDAR",
@@ -439,13 +505,14 @@ class Scanner:
                 source="LIVE_WS",
                 entry_close=price,
                 now_ms=int(now_ms),
-                interval=expiry or "1m",
+                interval=open_interval,
                 horizon=1,
                 complete=True,
                 has_live_probability=True,
                 market_closed=market_closed,
                 meta_gate=meta_gate,
                 cert_lock=cert_lock,
+                sniper_gate=sniper_gate,
             )
             if opened.get("opened"):
                 state = "OPERANDO"
@@ -472,12 +539,12 @@ class Scanner:
             else:
                 reason = opened.get("reason") or reason
                 veto_stage = opened.get("veto_stage")
-                if veto_stage in ("VETOED_META", "VETOED_CERT"):
+                if veto_stage in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER"):
                     record_filter_observation(
                         hub.store,
                         decided_at_ms=int(now_ms),
                         symbol=symbol,
-                        timeframe=expiry or "1m",
+                        timeframe=open_interval,
                         direction=cand_dir,
                         stage=veto_stage,
                         veto_reason=reason,
@@ -521,6 +588,8 @@ class Scanner:
             "cert_lock": cert_lock,
             "volatility_filter": meta_gate.get("volatility_filter"),
             "impulse_timing": meta_gate.get("impulse_timing"),
+            "sniper_gate": sniper_gate,
+            "sniper_selected_expiry": sniper_selected_expiry,
             "statistical_seal": STATISTICAL_SEAL,
             "p_up": p_up_1m,
             "p_down": None if p_up_1m is None else 1.0 - float(p_up_1m),

@@ -175,6 +175,7 @@ def compute_mtf_confluence(
         return {
             "mtf_score": 0.0,
             "mtf_n_conflict": 0,
+            "mtf_aligned_count": 0,
             "mtf_by_tf": {},
             "tfs_used": [],
             "mtf_state": "WARMUP",
@@ -183,6 +184,7 @@ def compute_mtf_confluence(
     vals = [by_tf[tf] for tf in tfs_used]
     score = float(sum(vals) / len(vals))
     n_conflict = int(sum(1 for v in vals if v < 0))
+    n_aligned = int(sum(1 for v in vals if v > 0))
     if sign == 0:
         state = "NEUTRAL"
     elif score >= 0.5:
@@ -195,6 +197,7 @@ def compute_mtf_confluence(
     return {
         "mtf_score": round(score, 4),
         "mtf_n_conflict": n_conflict,
+        "mtf_aligned_count": n_aligned,
         "mtf_by_tf": {k: round(v, 4) for k, v in by_tf.items()},
         "tfs_used": tfs_used,
         "mtf_state": state,
@@ -845,6 +848,193 @@ def evaluate_impulse_timing(
         "tf5m_aligned": tf5,
     })
     return out
+
+SNIPER_EXPIRIES: tuple[str, ...] = ("5m", "15m", "30m")
+SNIPER_MIN_PROB: float = 0.72
+SNIPER_MIN_META_SCORE: float = 0.68
+SNIPER_MIN_CONSENSUS: float = 0.70
+SNIPER_ALLOWED_IMPULSES: frozenset[str] = frozenset({"FRESH_IMPULSE", "CLEAN_PEAK"})
+
+
+def select_sniper_expiry(
+    *,
+    symbol: str,
+    direction: str | None,
+    frames_by_tf: dict[str, Sequence[Any]],
+    probs: dict[str, float | None] | None = None,
+    payout: float = ASSUMED_PAYOUT_RATE,
+) -> dict[str, Any]:
+    """Seleciona autonomamente o melhor prazo cirúrgico entre 5m, 15m e 30m (NUNCA 1m).
+
+    Avalia expectativa histórica real XGlobal + taxa de acerto + probabilidade direcional
+    em cada horizonte. Se nenhum dos 3 prazos tiver expectativa claramente positiva,
+    retorna selected_expiry=None para o SNIPER aguardar sem pressa.
+    """
+    sign = _side_sign(direction)
+    probs_map = probs or {}
+    candidates: dict[str, dict[str, Any]] = {}
+    approved: list[tuple[tuple[float, float, float], str, dict[str, Any]]] = []
+
+    for tf in SNIPER_EXPIRIES:
+        tf_frames = frames_by_tf.get(tf) or []
+        cert = evaluate_certification_lock(symbol=symbol, timeframe=tf, frames=tf_frames, payout=payout)
+        raw_p = probs_map.get(tf)
+        p_side: float | None = None
+        if raw_p is not None:
+            p_up = float(raw_p)
+            p_side = p_up if sign >= 0 else (1.0 - p_up)
+        ev_live = None if p_side is None else round(p_side * float(payout) - (1.0 - p_side), 6)
+        bt_exp = cert.get("backtest_expectancy")
+        bt_wr = cert.get("backtest_hit_rate")
+        candidates[tf] = {
+            "timeframe": tf,
+            "certified_positive": bool(cert.get("certified_positive")),
+            "backtest_expectancy": bt_exp,
+            "backtest_hit_rate": bt_wr,
+            "backtest_samples": int(cert.get("backtest_samples") or 0),
+            "p_side": None if p_side is None else round(p_side, 4),
+            "ev_live": ev_live,
+            "cert_lock": cert,
+        }
+        if bool(cert.get("certified_positive")) and bt_exp is not None and float(bt_exp) > 0.0:
+            rank_key = (
+                float(bt_exp),
+                float(bt_wr if bt_wr is not None else 0.0),
+                float(p_side if p_side is not None else 0.5),
+            )
+            approved.append((rank_key, tf, cert))
+
+    if approved:
+        approved.sort(key=lambda item: item[0], reverse=True)
+        _, best_tf, best_cert = approved[0]
+        return {
+            "selected_expiry": best_tf,
+            "selected_cert_lock": best_cert,
+            "candidates": candidates,
+            "reason": (
+                f"SNIPER_EXPIRY: {best_tf} escolhido "
+                f"(E={float(best_cert.get('backtest_expectancy') or 0.0):+.4f}, "
+                f"WR={float(best_cert.get('backtest_hit_rate') or 0.0):.1%})"
+            ),
+        }
+
+    # Sem pressa: nenhum dos 3 horizontes (5m/15m/30m) tem expectativa positiva comprovada
+    fallback_cert = candidates["5m"]["cert_lock"]
+    return {
+        "selected_expiry": None,
+        "selected_cert_lock": fallback_cert,
+        "candidates": candidates,
+        "reason": "SNIPER_WAIT: nenhum prazo (5m/15m/30m) com expectativa positiva comprovada — aguardar sem pressa",
+    }
+
+
+def evaluate_sniper_gate(
+    *,
+    symbol: str,
+    direction: str | None,
+    frames_by_tf: dict[str, Sequence[Any]],
+    probs: dict[str, float | None] | None,
+    consensus: float | None,
+    meta_gate: dict[str, Any],
+    sniper_expiry_eval: dict[str, Any] | None = None,
+    is_top_asset: bool = True,
+    market_closed: bool = False,
+    payout: float = ASSUMED_PAYOUT_RATE,
+) -> dict[str, Any]:
+    """Portão cirúrgico do Modo SNIPER: 1 ativo (#1), prazo autônomo 5m/15m/30m, MTF 3/3,
+    impulso limpo (FRESH_IMPULSE/CLEAN_PEAK), convicção ultra-alta e expectativa positiva."""
+    sign = _side_sign(direction)
+    exp_eval = sniper_expiry_eval or select_sniper_expiry(
+        symbol=symbol,
+        direction=direction,
+        frames_by_tf=frames_by_tf,
+        probs=probs,
+        payout=payout,
+    )
+    selected_expiry = exp_eval.get("selected_expiry")
+    selected_cert = exp_eval.get("selected_cert_lock") or {}
+    mtf = meta_gate.get("mtf_confluence") or {}
+    regime = meta_gate.get("regime_details") or {}
+    vol = meta_gate.get("volatility_filter") or {}
+    impulse = meta_gate.get("impulse_timing") or {}
+    meta_score = float(meta_gate.get("meta_label_score") or 0.0)
+
+    probs_map = probs or {}
+    raw_p = probs_map.get(selected_expiry) if selected_expiry else None
+    if raw_p is None:
+        raw_p = probs_map.get("1m")
+    side_prob = None
+    if raw_p is not None and sign != 0:
+        p_up = float(raw_p)
+        side_prob = p_up if sign > 0 else (1.0 - p_up)
+
+    tfs_used = list(mtf.get("tfs_used") or [])
+    mtf_by_tf = mtf.get("mtf_by_tf") or {}
+    mtf_aligned_count = int(mtf.get("mtf_aligned_count") if mtf.get("mtf_aligned_count") is not None else sum(1 for v in mtf_by_tf.values() if float(v) > 0))
+    mtf_n_conflict = int(mtf.get("mtf_n_conflict") or 0)
+    impulse_stage = str(impulse.get("stage") or "NEUTRAL")
+
+    def _res(decision: str, reason: str) -> dict[str, Any]:
+        return {
+            "sniper_decision": decision,
+            "selected_expiry": selected_expiry if selected_expiry in SNIPER_EXPIRIES else None,
+            "reason": reason,
+            "is_top_asset": bool(is_top_asset),
+            "side_prob": None if side_prob is None else round(side_prob, 4),
+            "meta_label_score": round(meta_score, 4),
+            "consensus": None if consensus is None else round(float(consensus), 4),
+            "mtf_aligned_count": mtf_aligned_count,
+            "impulse_stage": impulse_stage,
+            "expiry_candidates": exp_eval.get("candidates") or {},
+            "selected_cert_lock": selected_cert,
+            "statistical_seal": STATISTICAL_SEAL,
+            "payout_seal": PAYOUT_SEAL,
+        }
+
+    if market_closed:
+        return _res("VETO", "SNIPER_WAIT: mercado fechado (trava hard TITAN)")
+    if not is_top_asset:
+        return _res("VETO", "SNIPER_WAIT: foco exclusivo no ativo #1 de maior assertividade")
+    if sign == 0:
+        return _res("HOLD", "SNIPER_WAIT: aguardando direção cirúrgica no ativo #1")
+    if selected_expiry not in SNIPER_EXPIRIES or not bool(selected_cert.get("certified_positive")):
+        return _res("VETO", str(exp_eval.get("reason") or "SNIPER_WAIT: nenhum prazo (5m/15m/30m) aprovado — aguardar"))
+    if bool(vol.get("stretched")):
+        return _res("VETO", f"SNIPER_WAIT: {vol.get('reason') or 'volatilidade/spread esticado — aguardar'}")
+    if bool(regime.get("regime_veto")):
+        return _res("VETO", f"SNIPER_WAIT: {regime.get('reason') or 'regime instável — aguardar'}")
+    if len(tfs_used) < 3 or mtf_n_conflict > 0 or mtf_aligned_count < 3:
+        return _res(
+            "VETO",
+            f"SNIPER_WAIT: exige alinhamento 3/3 (1m+5m+15m), atual {mtf_aligned_count}/3 (conflitos={mtf_n_conflict}) — aguardar",
+        )
+    if impulse_stage not in SNIPER_ALLOWED_IMPULSES:
+        return _res(
+            "VETO",
+            f"SNIPER_WAIT: impulso '{impulse_stage}' não é cirúrgico (exige FRESH_IMPULSE ou CLEAN_PEAK) — aguardar",
+        )
+    if consensus is None or float(consensus) < SNIPER_MIN_CONSENSUS:
+        c_val = 0.0 if consensus is None else float(consensus)
+        return _res(
+            "VETO",
+            f"SNIPER_WAIT: consenso {c_val:.2f} abaixo do corte SNIPER ({SNIPER_MIN_CONSENSUS:.2f}) — aguardar",
+        )
+    if side_prob is None or side_prob < SNIPER_MIN_PROB:
+        p_val = 0.0 if side_prob is None else float(side_prob)
+        return _res(
+            "VETO",
+            f"SNIPER_WAIT: probabilidade {p_val:.2f} abaixo do corte SNIPER ({SNIPER_MIN_PROB:.2f}) — aguardar",
+        )
+    if meta_score < SNIPER_MIN_META_SCORE or meta_gate.get("meta_decision") != "ENTER":
+        return _res(
+            "VETO",
+            f"SNIPER_WAIT: meta-score {meta_score:.2f} abaixo do corte SNIPER ({SNIPER_MIN_META_SCORE:.2f}) — aguardar",
+        )
+    return _res(
+        "ENTER",
+        f"SNIPER_ENTER: {symbol} {direction} {selected_expiry} (MTF 3/3, {impulse_stage}, prob={side_prob:.2f}, meta={meta_score:.2f})",
+    )
+
 
 def governance_snapshot() -> dict[str, Any]:
     return {

@@ -21,9 +21,11 @@ ASSUMED_PAYOUT_LABEL = "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO"
 UNCERTIFIED_LABEL = "TESTE — NÃO CERTIFICADO"
 CERTIFIED_LABEL = "SINAL CERTIFICADO"
 DIRECTIONAL = frozenset({"COMPRA", "VENDA"})
+PORTFOLIO_MODE_SNIPER = "SNIPER"
 PORTFOLIO_MODE_3 = "3_ATIVOS"
 PORTFOLIO_MODE_10 = "10_ATIVOS"
-PORTFOLIO_MODES = (PORTFOLIO_MODE_3, PORTFOLIO_MODE_10)
+PORTFOLIO_MODES = (PORTFOLIO_MODE_SNIPER, PORTFOLIO_MODE_3, PORTFOLIO_MODE_10)
+SNIPER_EXPIRIES = ("5m", "15m", "30m")
 DEFAULT_PORTFOLIO_MODE = PORTFOLIO_MODE_10
 STRICT_CAP_MULTIPLIER = 5
 
@@ -42,6 +44,8 @@ def bankroll_asset_cap(balance: float, min_stake: float = FIXED_STAKE) -> int:
 def max_assets_for_mode(portfolio_mode: str, balance: float, min_stake: float = FIXED_STAKE) -> int:
     mode = str(portfolio_mode or DEFAULT_PORTFOLIO_MODE).strip().upper()
     cap = bankroll_asset_cap(balance, min_stake=min_stake)
+    if mode == PORTFOLIO_MODE_SNIPER:
+        return min(1, cap)
     if mode == PORTFOLIO_MODE_3:
         return min(3, cap)
     return cap
@@ -49,6 +53,8 @@ def max_assets_for_mode(portfolio_mode: str, balance: float, min_stake: float = 
 
 def portfolio_mode_label(portfolio_mode: str) -> str:
     mode = str(portfolio_mode or DEFAULT_PORTFOLIO_MODE).strip().upper()
+    if mode == PORTFOLIO_MODE_SNIPER:
+        return "SNIPER (1 tiro cirúrgico · 5m/15m/30m)"
     if mode == PORTFOLIO_MODE_3:
         return "3 ativos (fixo)"
     return "10 ativos (conforme banca)"
@@ -79,6 +85,8 @@ class AutoPaper:
         self._market_closed_provider = None
         self._latest_meta: dict = {}
         self._latest_cert: dict = {}
+        self._sniper_selected_expiry: str | None = None
+        self._sniper_focus_symbol: str | None = None
 
     def set_market_closed_provider(self, provider) -> None:
         self._market_closed_provider = provider
@@ -93,11 +101,20 @@ class AutoPaper:
                 return False
         return False
 
-    def update_filter_snapshots(self, meta_snapshot: dict | None = None, cert_snapshot: dict | None = None) -> None:
+    def update_filter_snapshots(
+        self,
+        meta_snapshot: dict | None = None,
+        cert_snapshot: dict | None = None,
+        sniper_selected_expiry: str | None = None,
+        sniper_focus_symbol: str | None = None,
+    ) -> None:
         if meta_snapshot is not None:
             self._latest_meta = dict(meta_snapshot)
         if cert_snapshot is not None:
             self._latest_cert = dict(cert_snapshot)
+        if sniper_selected_expiry is not None or sniper_focus_symbol is not None:
+            self._sniper_selected_expiry = sniper_selected_expiry
+            self._sniper_focus_symbol = sniper_focus_symbol
 
     def portfolio_mode(self) -> str:
         return self.store.auto_portfolio_mode()
@@ -105,7 +122,7 @@ class AutoPaper:
     def set_portfolio_mode(self, mode: str) -> dict:
         normalized = str(mode or "").strip().upper()
         if normalized not in PORTFOLIO_MODES:
-            raise ValueError("portfolio_mode inválido; use '3_ATIVOS' ou '10_ATIVOS'")
+            raise ValueError("portfolio_mode inválido; use 'SNIPER', '3_ATIVOS' ou '10_ATIVOS'")
         self.store.set_auto_portfolio_mode(normalized)
         account = self.store.auto_account()
         self.store.audit(
@@ -190,6 +207,9 @@ class AutoPaper:
             "statistical_seal": "INCONCLUSIVO — NÃO CERTIFICADO",
             "meta_labeling": self._latest_meta,
             "certification_lock": self._latest_cert,
+            "sniper_selected_expiry": self._sniper_selected_expiry,
+            "sniper_focus_symbol": self._sniper_focus_symbol,
+            "sniper_expiries": list(SNIPER_EXPIRIES),
             "note": f"PAPER automático ({portfolio_mode_label(mode)}, teto atual {m_allowed} ativo(s)). Stake fixa de US$ 1. O payout de 80% é suposto e não autenticado. A meta de US$ 1.000 continua bloqueada.",
         }
 
@@ -211,6 +231,7 @@ class AutoPaper:
         market_closed: bool = False,
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
+        sniper_gate: dict | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
@@ -231,6 +252,7 @@ class AutoPaper:
             market_closed=market_closed,
             meta_gate=meta_gate,
             cert_lock=cert_lock,
+            sniper_gate=sniper_gate,
         )
         return {"settled": settled, "opened": opened}
 
@@ -252,6 +274,7 @@ class AutoPaper:
         market_closed: bool = False,
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
+        sniper_gate: dict | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
@@ -296,6 +319,31 @@ class AutoPaper:
                 },
             )
             return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_CERT", "cert_lock": cert_lock}
+        if self.portfolio_mode() == PORTFOLIO_MODE_SNIPER:
+            if interval not in SNIPER_EXPIRIES:
+                veto_msg = f"SNIPER_WAIT: prazo '{interval}' bloqueado no Modo SNIPER (use apenas 5m, 15m ou 30m)"
+                self.store.audit(
+                    "auto_skip",
+                    {
+                        "symbol": symbol,
+                        "reason": veto_msg,
+                        "veto_stage": "VETOED_SNIPER",
+                        "interval": interval,
+                    },
+                )
+                return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER"}
+            if sniper_gate is not None and sniper_gate.get("sniper_decision") != "ENTER":
+                veto_msg = str(sniper_gate.get("reason") or "SNIPER_WAIT: setup fora do padrão cirúrgico")
+                self.store.audit(
+                    "auto_skip",
+                    {
+                        "symbol": symbol,
+                        "reason": veto_msg,
+                        "veto_stage": "VETOED_SNIPER",
+                        "selected_expiry": sniper_gate.get("selected_expiry"),
+                    },
+                )
+                return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER", "sniper_gate": sniper_gate}
         if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}

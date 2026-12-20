@@ -163,9 +163,9 @@ def _verdict(before: dict[str, Any], after: dict[str, Any], vetoed: dict[str, An
 
 
 def _group_report(rows: list[dict]) -> dict[str, Any]:
-    directional = [r for r in rows if r.get("stage") in ("ENTERED", "VETOED_META", "VETOED_CERT")]
+    directional = [r for r in rows if r.get("stage") in ("ENTERED", "VETOED_META", "VETOED_CERT", "VETOED_SNIPER")]
     entered = [r for r in directional if r.get("stage") == "ENTERED"]
-    vetoed = [r for r in directional if r.get("stage") in ("VETOED_META", "VETOED_CERT")]
+    vetoed = [r for r in directional if r.get("stage") in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER")]
     before_m = _metrics(directional)
     after_m = _metrics(entered)
     vetoed_m = _metrics(vetoed)
@@ -201,6 +201,7 @@ def build_filter_monitor_report(
     mc_rows = [r for r in rows if r.get("stage") == "VETOED_MARKET_CLOSED"]
     vol_rows = [r for r in rows if "VOL_SPREAD_STRETCHED" in str(r.get("veto_reason") or "")]
     late_rows = [r for r in rows if "IMPULSE_LATE_CHASE" in str(r.get("veto_reason") or "")]
+    sniper_rows = [r for r in rows if r.get("stage") == "VETOED_SNIPER"]
     return {
         "statistical_seal": STATISTICAL_SEAL,
         "payout_seal": ASSUMED_PAYOUT_LABEL,
@@ -230,5 +231,10 @@ def build_filter_monitor_report(
             "count": len(late_rows),
             "shadow": _metrics(late_rows),
             "losses_avoided": int(_metrics(late_rows)["losses"]),
+        },
+        "sniper_blocks": {
+            "count": len(sniper_rows),
+            "shadow": _metrics(sniper_rows),
+            "losses_avoided": int(_metrics(sniper_rows)["losses"]),
         },
     }
