@@ -293,7 +293,7 @@ def test_main_desk_operar_colors_and_portfolio_controls(tmp_path, monkeypatch):
     with TestClient(app) as client:
         page = client.get("/", headers=headers).text
         assert "/static/app.js?v=" in page and "/static/app.css?v=" in page
-        assert "20261220g" in page
+        assert "20261220h" in page
         assert 'id="dock"' in page and 'data-go="operar"' in page
         script = client.get("/static/app.js", headers=headers).text
         css = client.get("/static/app.css", headers=headers).text
@@ -319,7 +319,7 @@ def test_reference_theme_ticker_equity_and_best_asset_focus():
     html = (root / "index.html").read_text(encoding="utf-8")
     for token in ("#0B0E14", "#00E5FF", "#20E5B6", "#B026FF", "#FF3366", "backdrop-filter: blur(14px)", "rgba(24, 28, 39, 0.78)"):
         assert token in css
-    assert "20261220g" in html
+    assert "20261220h" in html
     for marker in ('id="desk-ticker"', 'id="equity-card"', 'id="equity-curve"', 'id="signal-gauge"', 'id="best-asset-badge"'):
         assert marker in script
     # rótulo em português no cartão de saldo

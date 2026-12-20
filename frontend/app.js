@@ -334,12 +334,22 @@ function swingPoints(bars) {
   return { highs, lows };
 }
 
-function extendLine(older, newer, lastTime) {
+function extendLine(older, newer, lastTime, bars) {
   if (!older || !newer || newer.time <= older.time || lastTime < newer.time) return [];
   const slope = (newer.value - older.value) / (newer.time - older.time);
+  let end = newer.value + slope * (lastTime - newer.time);
+  // Keep the projected trend inside the candle price band so it can never stretch the price scale
+  // and squash the candles (a steep slope projected far ahead produced values like 146k on BTC ~116k).
+  if (bars && bars.length) {
+    const hi = Math.max(...bars.map((b) => b.high));
+    const lo = Math.min(...bars.map((b) => b.low));
+    const pad = Math.max((hi - lo) * 0.08, Math.abs(hi) * 1e-6);
+    if (Number.isFinite(hi) && Number.isFinite(lo)) end = Math.min(hi + pad, Math.max(lo - pad, end));
+  }
+  if (!Number.isFinite(end)) return [];
   return [
     { time: older.time, value: older.value },
-    { time: lastTime, value: newer.value + slope * (lastTime - newer.time) },
+    { time: lastTime, value: end },
   ];
 }
 
@@ -394,8 +404,8 @@ function syncOverlays(bars) {
   setLine(overlay.bbLow, tools.bb ? linePoints(bars, bands.lower) : []);
   const swings = swingPoints(bars);
   const lastTime = bars.length ? axisTime(bars[bars.length - 1].open_time_ms) : 0;
-  const highLine = tools.trend && swings.highs.length >= 2 ? extendLine(swings.highs[swings.highs.length - 2], swings.highs[swings.highs.length - 1], lastTime) : [];
-  const lowLine = tools.trend && swings.lows.length >= 2 ? extendLine(swings.lows[swings.lows.length - 2], swings.lows[swings.lows.length - 1], lastTime) : [];
+  const highLine = tools.trend && swings.highs.length >= 2 ? extendLine(swings.highs[swings.highs.length - 2], swings.highs[swings.highs.length - 1], lastTime, bars) : [];
+  const lowLine = tools.trend && swings.lows.length >= 2 ? extendLine(swings.lows[swings.lows.length - 2], swings.lows[swings.lows.length - 1], lastTime, bars) : [];
   setLine(overlay.trendHigh, highLine);
   setLine(overlay.trendLow, lowLine);
   (overlay.levels || []).forEach((line) => { try { liveSeries.removePriceLine(line); } catch (err) { /* linha já removida */ } });
@@ -429,8 +439,8 @@ function mountOverlays() {
     bbMid: line("#5c5c5c", 1),
     bbUp: line("#8d8d8d", 1),
     bbLow: line("#8d8d8d", 1),
-    trendHigh: line("#ffb020", 1),
-    trendLow: line("#7eb6ff", 1),
+    trendHigh: liveChart.addLineSeries({ color: "#ffb020", lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null }),
+    trendLow: liveChart.addLineSeries({ color: "#7eb6ff", lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null }),
     levels: [],
   };
   const sub = (id) => {
