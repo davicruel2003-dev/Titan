@@ -191,3 +191,89 @@ def test_safety_flags_and_routes_stay_closed(tmp_path, monkeypatch):
         assert "TESTE — NÃO CERTIFICADO" in script
         assert "Depositar" not in page and "Sacar" not in page
         assert "Depositar" not in script and "Sacar" not in script
+
+
+def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    # Open and settle one WIN while ON -> balance 20.80
+    first = _open(auto, symbol="BTCUSDT.OTC", suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
+    assert first["opened"]["opened"] is True
+    win = auto.on_candle(
+        symbol="BTCUSDT.OTC",
+        certified_signal="AGUARDAR",
+        certified=False,
+        suggestion="AGUARDAR",
+        fresh=True,
+        source="LIVE_WS",
+        entry_close=110.0,
+        now_ms=1_700_000_060_000,
+        has_live_probability=True,
+    )
+    assert len(win["settled"]) == 1
+    assert win["settled"][0]["result"] == "WIN"
+    # Open two new trades that are still open when the user toggles OFF
+    o1 = _open(auto, symbol="EURUSD.OTC", suggestion="COMPRA", entry_close=1.1000, now_ms=1_700_000_060_000)
+    o2 = _open(auto, symbol="ADAUSDT.OTC", suggestion="VENDA", entry_close=0.5000, now_ms=1_700_000_060_000)
+    assert o1["opened"]["opened"] is True and o2["opened"]["opened"] is True
+    assert len(store.open_auto_trades()) == 2
+
+    snap_before = dict(store.auto_account())
+    assert snap_before["balance"] == 20.8
+    assert snap_before["wins"] == 1
+    assert snap_before["losses"] == 0
+    assert snap_before["ties"] == 0
+
+    # Turn OFF: pending open paper trades are canceled without touching balance or +/- P&L
+    off_state = auto.set_enabled(False)
+    assert off_state["enabled"] is False
+    assert off_state["status"] == "OFF"
+    assert off_state["open_trades"] == []
+    assert off_state["active_assets_count"] == 0
+    assert off_state["account"] == snap_before
+
+    # Subsequent candles (both favorable and adverse moves) must NEVER move balance or P&L
+    for i, (sym, price) in enumerate([
+        ("EURUSD.OTC", 0.9000),
+        ("EURUSD.OTC", 1.5000),
+        ("ADAUSDT.OTC", 0.9000),
+        ("BTCUSDT.OTC", 50.0),
+    ]):
+        res = auto.on_candle(
+            symbol=sym,
+            certified_signal="COMPRA",
+            certified=True,
+            suggestion="COMPRA",
+            fresh=True,
+            source="LIVE_WS",
+            entry_close=price,
+            now_ms=1_700_000_180_000 + i * 60_000,
+            has_live_probability=True,
+        )
+        assert res["settled"] == []
+        assert res["opened"]["opened"] is False
+        assert store.auto_account() == snap_before
+
+    # Defense-in-depth: even if an unsettled row existed while OFF, _settle_due and on_candle refuse to settle it
+    store.add_auto_trade(
+        {
+            "symbol": "BTCUSDT.OTC",
+            "direction": "COMPRA",
+            "stake": 1.0,
+            "label": UNCERTIFIED_LABEL,
+            "certified": False,
+            "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+            "payout_rate": 0.8,
+            "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+            "opened_at_ms": 1_700_000_000_000,
+            "horizon": 1,
+            "entry_close": 100.0,
+            "interval": "1m",
+            "signal_source": "suggestion",
+        }
+    )
+    assert auto._settle_due("BTCUSDT.OTC", 50.0, 1_700_000_900_000, "1m") == []
+    res_still_off = _open(auto, symbol="BTCUSDT.OTC", entry_close=150.0, now_ms=1_700_000_960_000)
+    assert res_still_off["settled"] == []
+    assert res_still_off["opened"]["opened"] is False
+    assert store.auto_account() == snap_before

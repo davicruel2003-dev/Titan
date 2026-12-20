@@ -102,13 +102,28 @@ class AutoPaper:
         return max_assets_for_mode(self.portfolio_mode(), bal, FIXED_STAKE)
 
     def set_enabled(self, enabled: bool) -> dict:
-        self.store.set_auto_enabled(bool(enabled))
+        flag = bool(enabled)
+        self.store.set_auto_enabled(flag)
+        canceled = []
+        if not flag:
+            canceled = self.store.cancel_open_auto_trades()
+            if canceled:
+                self.store.audit(
+                    "auto_cancel_on_off",
+                    {
+                        "canceled_count": len(canceled),
+                        "canceled_ids": [int(t["id"]) for t in canceled],
+                        "symbols": [t["symbol"] for t in canceled],
+                        "paper_only": True,
+                    },
+                )
         self.store.audit(
             "auto_mode",
             {
-                "enabled": bool(enabled),
-                "status": "ON" if enabled else "OFF",
+                "enabled": flag,
+                "status": "ON" if flag else "OFF",
                 "portfolio_mode": self.portfolio_mode(),
+                "canceled_open_trades": len(canceled),
                 "paper_only": True,
                 "live_execution": LIVE_EXECUTION,
                 "real_orders": REAL_ORDERS,
@@ -170,6 +185,8 @@ class AutoPaper:
         has_live_probability: bool = True,
         market_closed: bool = False,
     ) -> dict:
+        if not self.store.auto_enabled():
+            return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
         settled = self._settle_due(symbol, entry_close, now_ms, interval)
         opened = self._maybe_open(
             symbol=symbol,
@@ -299,7 +316,7 @@ class AutoPaper:
         return {"opened": True, "trade_id": trade_id, "label": label, "stake": FIXED_STAKE, "direction": direction}
 
     def _settle_due(self, symbol: str, exit_close: float | None, now_ms: int, interval: str) -> list[dict]:
-        if exit_close is None:
+        if not self.store.auto_enabled() or exit_close is None:
             return []
         bar = INTERVAL_MS.get(interval, 60_000)
         done = []

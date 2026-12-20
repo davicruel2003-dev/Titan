@@ -700,6 +700,16 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def cancel_open_auto_trades(self) -> list[dict]:
+        self.ensure_auto()
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id").fetchall()
+            canceled = [dict(row) for row in rows]
+            if canceled:
+                self._conn.execute("DELETE FROM auto_trades WHERE result IS NULL")
+                self._conn.commit()
+        return canceled
+
     def settle_auto_trade(
         self,
         trade_id: int,
