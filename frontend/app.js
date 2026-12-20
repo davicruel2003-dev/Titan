@@ -512,6 +512,7 @@ function syncLiveSeries(fit) {
   syncMarkers();
   const empty = $("chart-empty");
   if (empty) empty.classList.toggle("hidden", points.length > 0);
+  scheduleChartOrbTrack();
 }
 
 function mountLiveChart() {
@@ -556,6 +557,7 @@ function mountLiveChart() {
   liveChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
   mountOverlays();
   syncLiveSeries(true);
+  try { liveChart.timeScale().subscribeVisibleLogicalRangeChange(() => scheduleChartOrbTrack()); } catch (err) { /* older chart build */ }
   } catch (err) {
     container.textContent = "Gráfico indisponível neste aparelho.";
   }
@@ -589,6 +591,68 @@ function snapLabel(price) {
   liveLabel.applyOptions({ price });
 }
 
+// ---- GB-59 animation pass: SCAN orb follows the live price Y coordinate ----
+let chartOrbPrevPrice = null;
+let chartOrbRaf = 0;
+
+function currentChartPrice() {
+  if (state.forming && state.forming.symbol === state.symbol && Number.isFinite(state.forming.close)) return state.forming.close;
+  const rows = state.candles || [];
+  const last = rows[rows.length - 1];
+  return last && Number.isFinite(last.close) ? last.close : null;
+}
+
+function trackChartOrb(price) {
+  const orb = $("chart-orb");
+  const stage = orb ? orb.parentElement && orb.parentElement.parentElement : null;
+  if (!orb || !stage || !liveSeries || typeof liveSeries.priceToCoordinate !== "function") return;
+  const px = Number.isFinite(price) ? price : currentChartPrice();
+  if (!Number.isFinite(px)) return;
+  let y = null;
+  try { y = liveSeries.priceToCoordinate(px); } catch (err) { y = null; }
+  if (y == null || !Number.isFinite(y)) { orb.classList.add("off-scale"); return; }
+  orb.classList.remove("off-scale");
+  const h = stage.clientHeight || 230;
+  const yc = Math.max(0, Math.min(h, y));
+  orb.style.top = yc.toFixed(1) + "px";
+  const tip = $("chart-live-tip");
+  const lastBar = state.forming && state.forming.symbol === state.symbol ? state.forming : (state.candles || [])[(state.candles || []).length - 1];
+  let x = null;
+  if (lastBar && liveChart) {
+    try { x = liveChart.timeScale().timeToCoordinate(axisTime(lastBar.open_time_ms)); } catch (err) { x = null; }
+  }
+  if (tip) {
+    tip.style.top = yc.toFixed(1) + "px";
+    if (x != null && Number.isFinite(x)) tip.style.left = x.toFixed(1) + "px";
+    tip.classList.toggle("hidden", x == null || !Number.isFinite(x));
+  }
+  const tether = $("chart-tether-v");
+  if (tether) {
+    const orbX = orb.offsetLeft + orb.offsetWidth / 2;
+    tether.style.left = orbX.toFixed(1) + "px";
+  }
+  if (chartOrbPrevPrice != null && px !== chartOrbPrevPrice) {
+    const node = $("chart-price");
+    if (node) {
+      node.classList.remove("flash-up", "flash-down");
+      void node.offsetWidth;
+      node.classList.add(px > chartOrbPrevPrice ? "flash-up" : "flash-down");
+    }
+    if (tip) {
+      tip.classList.remove("tick-up", "tick-down");
+      void tip.offsetWidth;
+      tip.classList.add(px > chartOrbPrevPrice ? "tick-up" : "tick-down");
+    }
+  }
+  chartOrbPrevPrice = px;
+}
+
+function scheduleChartOrbTrack(price) {
+  if (chartOrbRaf) return;
+  const run = () => { chartOrbRaf = 0; trackChartOrb(price); };
+  chartOrbRaf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : setTimeout(run, 16);
+}
+
 function paintBar(bar) {
   if (!liveSeries) return;
   const point = {
@@ -605,6 +669,7 @@ function paintBar(bar) {
     syncLiveSeries(false);
   }
   drawn = { open_time_ms: bar.open_time_ms, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
+  scheduleChartOrbTrack(bar.close);
 }
 
 function notePaint(tick, paintedAt) {
@@ -1659,10 +1724,12 @@ function paintEquityCard() {
   }).join("");
 
   const step = Math.max(1, Math.ceil((xy.length - 1) / 5));
+  let badgeIdx = 0;
   const badges = xy.filter((_, idx) => idx > 0 && (idx === xy.length - 1 || idx % step === 0)).map((p) => {
+    const delay = (badgeIdx++ * 0.28).toFixed(2);
     const fill = p.kind === "win" ? "#0d2e26" : p.kind === "loss" ? "#331420" : "#1b2236";
     const ring = p.kind === "win" ? "#36f2b3" : p.kind === "loss" ? "#FF3366" : "#818cf8";
-    return '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="6.5" fill="' + fill + '" stroke="' + ring + '" stroke-width="1.5"/>'
+    return '<g class="eq-node" style="animation-delay:' + delay + 's"><circle class="eq-halo" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="6.5" fill="none" stroke="' + ring + '" stroke-width="1.2"/><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="6.5" fill="' + fill + '" stroke="' + ring + '" stroke-width="1.5"/>'
       + '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + 2.8).toFixed(1) + '" text-anchor="middle" fill="' + ring + '" font-size="7.5" font-weight="800" font-family="ui-monospace,monospace">' + p.tag + "</text></g>";
   }).join("");
 
@@ -1676,6 +1743,8 @@ function paintEquityCard() {
     + '<path d="' + area + '" fill="url(#eq-grad)"/>'
     + '<path d="' + line + '" fill="none" stroke="' + stroke + '" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" style="filter:drop-shadow(0 0 5px ' + stroke + ')"/>'
     + badges
+    + '<circle class="eq-tip-halo" cx="' + lastPt.x.toFixed(1) + '" cy="' + lastPt.y.toFixed(1) + '" r="5" fill="none" stroke="' + stroke + '" stroke-width="1.4"/>'
+    + '<circle class="eq-tip" cx="' + lastPt.x.toFixed(1) + '" cy="' + lastPt.y.toFixed(1) + '" r="3.2" fill="' + stroke + '"/>'
     + '<text x="' + floatX.toFixed(1) + '" y="' + floatY.toFixed(1) + '" text-anchor="middle" fill="' + stroke + '" font-size="9" font-weight="800" font-family="ui-monospace,monospace">' + floatLbl + "</text>";
 }
 
@@ -1838,12 +1907,12 @@ function deskHtml() {
     + '<div class="v2-chart-subbar"><div class="best-badge" id="best-asset-badge">MAIOR ASSERTIVIDADE · —</div><span class="v2-consensus-tag">CONSENSO <b id="st-consensus">—</b></span></div>'
     + '<div class="chart-wrap v2-chart-stage"><div id="live-chart"></div><div class="chart-pos-pills" id="chart-pos-pills"></div>'
     + '<div class="chart-orb-overlay" id="chart-orb-overlay" aria-hidden="true">'
-    + '<svg class="chart-tether-svg" viewBox="0 0 200 180" preserveAspectRatio="none">'
-    + '<line id="chart-tether-line" x1="120" y1="68" x2="72" y2="180" stroke="#38e8ff" stroke-width="1.6" stroke-opacity="0.65" stroke-dasharray="4 3"/>'
-    + '<circle cx="120" cy="68" r="24" fill="none" stroke="#38e8ff" stroke-width="1" stroke-opacity="0.38" stroke-dasharray="5 4" class="reticle-spin"/>'
-    + '<circle cx="120" cy="68" r="14" fill="none" stroke="#38e8ff" stroke-width="1" stroke-opacity="0.55"/></svg>'
-    + '<div class="floating-orb" id="chart-orb" style="--orb-c:#38e8ff;--orb-glow:rgba(56,232,255,0.65);--orb-l:#e0faff;--orb-d:#0e7490">'
-    + '<div class="agent-orb big"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div>'
+    + '<div class="chart-edge-aura" id="chart-edge-aura"></div>'
+    + '<div class="chart-tether-v" id="chart-tether-v"></div>'
+    + '<div class="chart-live-tip" id="chart-live-tip"><i class="tip-ring"></i><i class="tip-ring delay"></i><b class="tip-core"></b></div>'
+    + '<div class="floating-orb track-price" id="chart-orb" data-kind="scan" style="--orb-c:#38e8ff;--orb-glow:rgba(56,232,255,0.65);--orb-l:#e0faff;--orb-d:#0e7490">'
+    + '<div class="orb-bob"><span class="orb-ripple r1"></span><span class="orb-ripple r2"></span><span class="orb-reticle"></span>'
+    + '<div class="agent-orb big"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div></div>'
     + '<button type="button" id="st-pill" class="orb-verdict-pill aguardar">SCAN</button></div></div>'
     + '<div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div></section>'
     + '<section class="v2-card equity-card" id="equity-card">'
@@ -1932,6 +2001,12 @@ function patchDesk() {
     orb.style.setProperty("--orb-d", orbDark);
     orb.style.setProperty("--orb-glow", orbColor + "99");
   }
+  const kind = verdict === "COMPRA" ? "compra" : verdict === "VENDA" ? "venda" : hasVeto ? "veto" : "scan";
+  if (orb && orb.dataset.kind !== kind) {
+    orb.dataset.kind = kind;
+    orb.style.setProperty("--orb-l", kind === "compra" ? "#dcfce7" : kind === "venda" ? "#ffe4e6" : kind === "veto" ? "#ede9fe" : "#e0faff");
+  }
+  scheduleChartOrbTrack();
   if (tether) tether.setAttribute("stroke", orbColor);
 
   const posPills = $("chart-pos-pills");
