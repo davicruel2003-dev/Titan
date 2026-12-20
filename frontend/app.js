@@ -54,6 +54,18 @@ const feedLog = {};
 
 const $ = (id) => document.getElementById(id);
 
+// GB-59 flicker fix: only touch the DOM when the value really changed (rewriting identical
+// textContent recreates the text node and makes labels blink on mobile), and never blank a label.
+function setTextStable(node, text) {
+  if (!node) return;
+  const next = text == null ? "" : String(text);
+  if (!next && node.textContent) return;
+  if (node.textContent !== next) node.textContent = next;
+}
+function setClassStable(node, cls) {
+  if (node && node.className !== cls) node.className = cls;
+}
+
 function money(value) {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD" }).format(Number(value) || 0);
 }
@@ -852,20 +864,24 @@ function paintLiveBadge() {
   const node = $("chart-live");
   if (!node) return;
   const at = state.lastTickAt[state.symbol];
-  const price = state.forming && state.forming.symbol === state.symbol ? ` · ${formatPrice(state.symbol, state.forming.close)}` : "";
+  let price = "";
+  if (state.forming && state.forming.symbol === state.symbol && Number.isFinite(state.forming.close)) {
+    state.badgePrice = { symbol: state.symbol, close: state.forming.close };
+  }
+  if (state.badgePrice && state.badgePrice.symbol === state.symbol) price = ` · ${formatPrice(state.symbol, state.badgePrice.close)}`;
   if (!at) {
-    node.textContent = `ATRASADO · sem tick${price}`;
-    node.className = "pill late";
+    setTextStable(node, `ATRASADO · sem tick${price}`);
+    setClassStable(node, "pill late");
     return;
   }
   const age = Date.now() - at;
   const label = age < 1000 ? `${(age / 1000).toFixed(1)}s` : `${Math.round(age / 1000)}s`;
   if (age > 5000) {
-    node.textContent = `ATRASADO · ${label}${price}`;
-    node.className = "pill late";
+    setTextStable(node, `ATRASADO · ${label}${price}`);
+    setClassStable(node, "pill late");
   } else {
-    node.textContent = `AO VIVO · ${label}${price}`;
-    node.className = "pill live";
+    setTextStable(node, `AO VIVO · ${label}${price}`);
+    setClassStable(node, "pill live");
   }
 }
 
@@ -1602,7 +1618,7 @@ function titanMascotSvg() {
 
 function orbCharacterHtml(agent, index, active) {
   return '<div class="agent-slot' + (active ? " active" : "") + '" id="roster-agent-' + index + '" data-agent="' + agent.id + '" style="--orb-c:' + agent.color + ";--orb-glow:" + agent.glow + ";--orb-l:" + agent.light + ";--orb-d:" + agent.dark + ";--orb-delay:" + (index * 0.18).toFixed(2) + 's">'
-    + '<div class="agent-orb-wrap"><div class="agent-orb"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div><span class="agent-pad"></span></div>'
+    + '<div class="agent-orb-wrap"><span class="orb-fx" aria-hidden="true"></span><div class="agent-orb"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div><span class="agent-pad"></span></div>'
     + '<span class="agent-name">' + agent.label + "</span></div>";
 }
 
@@ -1773,12 +1789,14 @@ function paintBestBadge() {
   if (state.manualAsset) {
     const row = ranked.find((item) => item.symbol === state.symbol);
     const metric = assertivenessOf(row);
-    badge.textContent = "SELECIONADO · " + shortAsset(state.symbol) + (metric ? " · " + pctText(metric.score) : "") + (best ? " · ★ " + shortAsset(best.symbol) + " " + pctText(best.score) : "");
+    setTextStable(badge, "SELECIONADO · " + shortAsset(state.symbol) + (metric ? " · " + pctText(metric.score) : "") + (best ? " · ★ " + shortAsset(best.symbol) + " " + pctText(best.score) : ""));
     badge.classList.add("manual");
     return;
   }
-  badge.classList.remove("manual");
-  badge.textContent = best ? "MAIOR ASSERTIVIDADE · " + shortAsset(best.symbol) + " · " + pctText(best.score) : "MAIOR ASSERTIVIDADE · —";
+  if (badge.classList.contains("manual")) badge.classList.remove("manual");
+  if (best) state.lastBestBadge = "MAIOR ASSERTIVIDADE · " + shortAsset(best.symbol) + " · " + pctText(best.score);
+  // keep the last known best asset while a refresh has no ranking yet (never blinks back to "—")
+  setTextStable(badge, best ? state.lastBestBadge : (state.lastBestBadge || "MAIOR ASSERTIVIDADE · —"));
 }
 
 function paintPositionsAndTrades() {
@@ -1940,7 +1958,7 @@ function patchDesk() {
   const balance = auto.account ? Number(auto.account.balance) : null;
   const wins = Number(auto.account?.wins) || 0;
   const losses = Number(auto.account?.losses) || 0;
-  const set = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+  const set = (id, text) => setTextStable($(id), text);
 
   set("desk-clock", deskClock());
   const started = state.payload?.session?.started_at_ms;
@@ -2125,7 +2143,7 @@ function paintOperarState() {
   const on = auto.enabled === true;
   const toggle = document.querySelector("#desk #auto-toggle");
   if (toggle) {
-    toggle.textContent = on ? "OPERAR · ON" : "DESLIGAR · OFF";
+    setTextStable(toggle, on ? "OPERAR · ON" : "DESLIGAR · OFF");
     toggle.classList.toggle("op-on", on);
     toggle.classList.toggle("op-off", !on);
     toggle.classList.toggle("hidden", state.view !== "operar");
@@ -2140,16 +2158,16 @@ function paintOperarState() {
   if (note) {
     const maxAllowed = auto.max_assets_allowed ?? (activeMode === "3_ATIVOS" ? 3 : 4);
     const inUse = auto.active_assets_count ?? (auto.open_trades || []).length;
-    note.textContent = activeMode === "3_ATIVOS"
+    setTextStable(note, activeMode === "3_ATIVOS"
       ? `Modo: 3 ativos (fixo) · em uso ${inUse}/${maxAllowed}`
-      : `Modo: 10 ativos (${maxAllowed}/10 pela banca) · em uso ${inUse}`;
+      : `Modo: 10 ativos (${maxAllowed}/10 pela banca) · em uso ${inUse}`);
     note.classList.toggle("hidden", state.view !== "operar");
   }
   const dockOperar = document.querySelector('#dock button[data-go="operar"]');
   if (dockOperar) {
     dockOperar.classList.toggle("op-on", on);
     dockOperar.classList.toggle("op-off", !on);
-    dockOperar.textContent = on ? "OPERAR · ON" : "OPERAR · OFF";
+    setTextStable(dockOperar, on ? "OPERAR · ON" : "OPERAR · OFF");
     dockOperar.setAttribute("aria-label", on ? "OPERAR ligado" : "OPERAR desligado");
   }
 }
