@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import base64
 import os
 
@@ -291,7 +293,7 @@ def test_main_desk_operar_colors_and_portfolio_controls(tmp_path, monkeypatch):
     with TestClient(app) as client:
         page = client.get("/", headers=headers).text
         assert "/static/app.js?v=" in page and "/static/app.css?v=" in page
-        assert "20261220b" in page
+        assert "20261220c" in page
         assert 'id="dock"' in page and 'data-go="operar"' in page
         script = client.get("/static/app.js", headers=headers).text
         css = client.get("/static/app.css", headers=headers).text
@@ -308,3 +310,25 @@ def test_main_desk_operar_colors_and_portfolio_controls(tmp_path, monkeypatch):
         assert '.dock button[data-go="operar"].op-off' in css
         assert "#16a34a" in css and "#dc2626" in css
         assert client.get("/api/auto", headers=headers).json()["enabled"] is False
+
+
+def test_reference_theme_ticker_equity_and_best_asset_focus():
+    root = Path(__file__).resolve().parents[2] / "frontend"
+    css = (root / "app.css").read_text(encoding="utf-8")
+    script = (root / "app.js").read_text(encoding="utf-8")
+    html = (root / "index.html").read_text(encoding="utf-8")
+    for token in ("#0B0E14", "#00E5FF", "#20E5B6", "#B026FF", "#FF3366", "backdrop-filter: blur(14px)", "rgba(24, 28, 39, 0.78)"):
+        assert token in css
+    assert "20261220c" in html
+    for marker in ('id="desk-ticker"', 'id="equity-card"', 'id="equity-curve"', 'id="signal-gauge"', 'id="best-asset-badge"'):
+        assert marker in script
+    # rótulo em português no cartão de saldo
+    assert '<div class="k">DÓLAR</div>' in script
+    assert "Wallet equity" not in script
+    # gráfico foca o ativo de maior assertividade real, salvo escolha manual
+    assert "bestAssertiveAsset" in script and "applyChartFocus" in script
+    assert "state.manualAsset = true" in script
+    assert "MAIOR ASSERTIVIDADE" in script
+    assert "balance_after" in script
+    # botão superior: verde OPERAR · ON / vermelho DESLIGAR · OFF
+    assert "DESLIGAR · OFF" in script

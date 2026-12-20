@@ -20,6 +20,7 @@ const state = {
   relayMs: null,
   seriesStamp: "",
   chartFitted: false,
+  manualAsset: false,
 };
 const BANCA_KEY = "titan.banca.xglobal";
 const GOAL_PAYOUT_KEY = "titan.goal.payout";
@@ -523,8 +524,8 @@ function mountLiveChart() {
   liveLabel = null;
   liveChart = window.LightweightCharts.createChart(container, {
     autoSize: true,
-    layout: { background: { type: "solid", color: "#000000" }, textColor: "#c9c9c9" },
-    grid: { vertLines: { color: "#1a1a1a" }, horzLines: { color: "#1a1a1a" } },
+    layout: { background: { type: "solid", color: "#0B0E14" }, textColor: "#8B95A5" },
+    grid: { vertLines: { color: "#1c2130" }, horzLines: { color: "#1c2130" } },
     localization: {
       timeFormatter: (time) => formatSaoPaulo(time, true),
       tickMarkFormatter: (time) => formatSaoPaulo(time, false),
@@ -536,12 +537,12 @@ function mountLiveChart() {
     handleScale: true,
   });
   liveSeries = liveChart.addCandlestickSeries({
-    upColor: "#00FF7F",
-    downColor: "#E5484D",
-    borderUpColor: "#00FF7F",
-    borderDownColor: "#E5484D",
-    wickUpColor: "#00FF7F",
-    wickDownColor: "#E5484D",
+    upColor: "#20E5B6",
+    downColor: "#FF3366",
+    borderUpColor: "#20E5B6",
+    borderDownColor: "#FF3366",
+    wickUpColor: "#20E5B6",
+    wickDownColor: "#FF3366",
     priceLineVisible: false,
     lastValueVisible: false,
     priceFormat: priceFormat(state.symbol),
@@ -1165,7 +1166,7 @@ function bindOperar() {
       return;
     }
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
-    if (symbol) { await chooseSymbol(symbol); return; }
+    if (symbol) { state.manualAsset = true; await chooseSymbol(symbol); return; }
     const tf = event.target.closest("[data-tf]")?.dataset.tf;
     if (tf) {
       state.interval = tf;
@@ -1377,7 +1378,7 @@ const WHEEL_ASSETS = [
 ];
 const WHEEL_AGENTS = ["Tendência", "S/R", "Anatomia", "Padrões", "Momentum", "Volatilidade", "Regime", "Expectativa", "Risco", "Rede"];
 const WHEEL_GLYPHS = ["↗", "≡", "▭", "✶", "M", "~", "R", "E", "!", "N"];
-const WHEEL_COLORS = ["#1E6BFF", "#00C27A", "#F28C28", "#E5484D", "#8a8a8a", "#1E6BFF", "#00FF7F", "#F28C28", "#E5484D", "#8a8a8a"];
+const WHEEL_COLORS = ["#B026FF", "#00E5FF", "#20E5B6", "#FF007F", "#8B95A5", "#B026FF", "#20E5B6", "#00E5FF", "#FF3366", "#8B95A5"];
 const WHEEL_C = 250;
 
 function deskMoney(value) {
@@ -1405,7 +1406,7 @@ function wheelSvg() {
     const a = (i / 60) * Math.PI * 2;
     const inner = 232;
     const outer = i % 5 === 0 ? 246 : 240;
-    return `<line x1="${(c + Math.cos(a) * inner).toFixed(1)}" y1="${(c + Math.sin(a) * inner).toFixed(1)}" x2="${(c + Math.cos(a) * outer).toFixed(1)}" y2="${(c + Math.sin(a) * outer).toFixed(1)}" stroke="#3a3a3a" stroke-width="${i % 5 === 0 ? 2 : 1}"/>`;
+    return `<line x1="${(c + Math.cos(a) * inner).toFixed(1)}" y1="${(c + Math.sin(a) * inner).toFixed(1)}" x2="${(c + Math.cos(a) * outer).toFixed(1)}" y2="${(c + Math.sin(a) * outer).toFixed(1)}" stroke="#2A2F40" stroke-width="${i % 5 === 0 ? 2 : 1}"/>`;
   }).join("");
   const agents = WHEEL_AGENTS.map((name, i) => {
     const [x, y] = at(i, 10, 92);
@@ -1418,14 +1419,180 @@ function wheelSvg() {
     return `<g class="asset-node" data-symbol="${symbol}"><circle id="asset-${code}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="22" fill="${WHEEL_COLORS[i]}"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" fill="#000000" font-size="12" font-weight="800">${code}</text><text x="${lx.toFixed(1)}" y="${(ly - 2).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="9">${name}</text><text id="pnl-${code}" x="${lx.toFixed(1)}" y="${(ly + 10).toFixed(1)}" text-anchor="middle" fill="#8a8a8a" font-size="8">—</text></g>`;
   }).join("");
   return `<svg viewBox="0 0 500 500" role="img" aria-label="TITAN WHEEL">
-    <g class="wheel-spin">${ticks}<circle cx="${c}" cy="${c}" r="214" fill="none" stroke="#1a1a1a" stroke-width="16"/><circle cx="${c}" cy="${c}" r="118" fill="none" stroke="#243044" stroke-width="1" stroke-dasharray="3 4"/>${agents}</g>
+    <g class="wheel-spin">${ticks}<circle cx="${c}" cy="${c}" r="214" fill="none" stroke="#1c2130" stroke-width="16"/><circle cx="${c}" cy="${c}" r="118" fill="none" stroke="#243044" stroke-width="1" stroke-dasharray="3 4"/>${agents}</g>
     <g id="wheel-results"></g>
-    <circle cx="${c}" cy="${c}" r="52" fill="#000000" stroke="#1E6BFF" stroke-width="4"/>
+    <circle cx="${c}" cy="${c}" r="52" fill="#0B0E14" stroke="#00E5FF" stroke-width="4"/>
     <text x="${c}" y="${c - 4}" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="800">TITAN</text>
-    <text x="${c}" y="${c + 14}" text-anchor="middle" fill="#1E6BFF" font-size="10">VISION</text>
+    <text x="${c}" y="${c + 14}" text-anchor="middle" fill="#00E5FF" font-size="10">VISION</text>
     ${assets}
-    <line id="wheel-line" x1="${c}" y1="${c}" x2="${c}" y2="82" stroke="#F28C28" stroke-width="2" stroke-dasharray="5 4"/>
+    <line id="wheel-line" x1="${c}" y1="${c}" x2="${c}" y2="82" stroke="#00E5FF" stroke-width="2" stroke-dasharray="5 4"/>
   </svg>`;
+}
+
+// ---- GB-59 visual components (real TITAN data only) ----
+const EQUITY_BASE = 20;
+
+function isClosedRow(row) {
+  return Boolean(row && (row.marketClosed === true || row.market_closed === true));
+}
+
+function symbolWinRate(symbol) {
+  const closed = (autoBook().trades || []).filter((trade) => trade.symbol === symbol && (trade.result === "WIN" || trade.result === "LOSS"));
+  if (!closed.length) return null;
+  return { rate: closed.filter((trade) => trade.result === "WIN").length / closed.length, n: closed.length };
+}
+
+function sideProb(row) {
+  const pUp = Number(row?.p_up);
+  const pDown = Number(row?.p_down);
+  const vals = [pUp, pDown].filter((value) => Number.isFinite(value));
+  return vals.length ? Math.max(...vals) : null;
+}
+
+// Assertividade real: taxa de acerto do ativo (>= 3 operações liquidadas); senão confiança; senão max(p_up, p_down).
+function assertivenessOf(row) {
+  if (!row) return null;
+  const wr = symbolWinRate(row.symbol);
+  if (wr && wr.n >= 3) return { score: wr.rate, basis: "acerto " + wr.n + " ops" };
+  const side = sideProb(row);
+  if (side != null) return { score: side, basis: "probabilidade" };
+  const conf = Number(row.confidence);
+  if (row.confidence != null && Number.isFinite(conf)) return { score: conf > 1 ? conf / 100 : conf, basis: "confiança" };
+  return null;
+}
+
+function bestAssertiveAsset() {
+  const ranked = state.payload?.scanner?.ranked || [];
+  let pool = ranked.filter((row) => !isClosedRow(row) && !row.pause?.paused);
+  if (!pool.length) pool = ranked.filter((row) => !isClosedRow(row));
+  let best = null;
+  pool.forEach((row) => {
+    const metric = assertivenessOf(row);
+    if (!metric) return;
+    if (!best || metric.score > best.score + 1e-9) best = { symbol: row.symbol, score: metric.score, basis: metric.basis };
+  });
+  return best;
+}
+
+function applyChartFocus() {
+  if (state.manualAsset) return;
+  const best = bestAssertiveAsset();
+  if (best && best.symbol && best.symbol !== state.symbol) {
+    state.symbol = best.symbol;
+    state.forming = null;
+    state.seriesStamp = "";
+    state.chartFitted = false;
+  }
+}
+
+function pctText(value) {
+  return (value * 100).toFixed(1) + "%";
+}
+
+function paintTicker() {
+  const host = $("desk-ticker");
+  if (!host) return;
+  const ranked = state.payload?.scanner?.ranked || [];
+  const open = new Set((autoBook().open_trades || []).map((trade) => trade.symbol));
+  const best = bestAssertiveAsset();
+  const html = ASSETS.map((symbol) => {
+    const row = ranked.find((item) => item.symbol === symbol);
+    const closed = isClosedRow(row) || Boolean(row?.pause?.paused);
+    const operating = open.has(symbol) || row?.state === "OPERANDO";
+    const dot = operating ? "op" : closed ? "wait" : row ? "scan" : "wait";
+    const side = sideProb(row);
+    const info = closed ? "fechado" : side != null ? Math.round(side * 100) + "%" : "—";
+    const star = best && best.symbol === symbol ? '<span class="tick-star" aria-hidden="true">★</span>' : "";
+    return '<button type="button" role="listitem" class="tick-pill ' + (symbol === state.symbol ? "on" : "") + '" data-symbol="' + symbol + '"><i class="tick-dot ' + dot + '"></i>' + star + shortAsset(symbol) + '<small>' + info + "</small></button>";
+  }).join("");
+  if (host.dataset.sig !== html) {
+    const left = host.scrollLeft;
+    host.innerHTML = html;
+    host.dataset.sig = html;
+    host.scrollLeft = left;
+  }
+}
+
+function paintEquityCard() {
+  const auto = autoBook();
+  const balance = Number(auto.account?.balance);
+  const set = (id, text, cls) => {
+    const node = $(id);
+    if (!node) return;
+    node.textContent = text;
+    if (cls !== undefined) node.className = cls;
+  };
+  if (!Number.isFinite(balance)) return;
+  const pnl = balance - EQUITY_BASE;
+  const roi = (pnl / EQUITY_BASE) * 100;
+  const sign = (value) => (value > 0 ? "+" : value < 0 ? "-" : "");
+  set("equity-value", deskMoney(balance));
+  set("equity-pnl", sign(pnl) + deskMoney(Math.abs(pnl)), pnl > 0 ? "up" : pnl < 0 ? "down" : "");
+  set("equity-roi", sign(roi) + Math.abs(roi).toFixed(1) + "%", roi > 0 ? "up" : roi < 0 ? "down" : "");
+  const settled = (auto.trades || [])
+    .filter((trade) => trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
+    .slice()
+    .sort((a, b) => (Number(a.closed_at_ms) - Number(b.closed_at_ms)) || (Number(a.id) - Number(b.id)));
+  const points = [EQUITY_BASE, ...settled.map((trade) => Number(trade.balance_after))];
+  if (points[points.length - 1] !== balance) points.push(balance);
+  set("equity-foot", "Paper · base " + deskMoney(EQUITY_BASE) + " · " + settled.length + " operações liquidadas · " + (auto.open_trades || []).length + " abertas");
+  const svg = $("equity-curve");
+  if (!svg) return;
+  const sig = points.join(",");
+  if (svg.dataset.sig === sig) return;
+  svg.dataset.sig = sig;
+  const w = 220, h = 84, pad = 6;
+  const lo = Math.min(...points), hi = Math.max(...points);
+  const span = hi - lo || 1;
+  const xy = points.map((value, i) => {
+    const x = points.length === 1 ? w - pad : pad + (i / (points.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((value - lo) / span) * (h - pad * 2);
+    return [x, y];
+  });
+  if (points.length === 1) xy.unshift([pad, xy[0][1]]);
+  const line = xy.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join(" ");
+  const area = line + " L" + xy[xy.length - 1][0].toFixed(1) + " " + h + " L" + xy[0][0].toFixed(1) + " " + h + " Z";
+  const stroke = pnl < 0 ? "#FF3366" : "#00E5FF";
+  const baseY = (h - pad - ((EQUITY_BASE - lo) / span) * (h - pad * 2)).toFixed(1);
+  svg.innerHTML = '<defs><linearGradient id="eq-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + stroke + '" stop-opacity="0.38"/><stop offset="100%" stop-color="' + stroke + '" stop-opacity="0"/></linearGradient></defs>'
+    + '<line x1="0" y1="' + baseY + '" x2="' + w + '" y2="' + baseY + '" stroke="#2A2F40" stroke-dasharray="3 4"/>'
+    + '<path d="' + area + '" fill="url(#eq-grad)"/>'
+    + '<path d="' + line + '" fill="none" stroke="' + stroke + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" style="filter: drop-shadow(0 0 4px ' + stroke + ')"/>'
+    + '<circle cx="' + xy[xy.length - 1][0].toFixed(1) + '" cy="' + xy[xy.length - 1][1].toFixed(1) + '" r="3.2" fill="' + stroke + '"/>';
+}
+
+function paintSignalGauge(row) {
+  const arc = $("signal-arc");
+  const scoreNode = $("signal-score");
+  if (!arc || !scoreNode) return;
+  // confidence do scanner é |p-0.5|·2 (força), então o SIGNAL 0–100 usa a probabilidade real do lado mais forte.
+  const conf = Number(row?.confidence);
+  let score = null;
+  const side = sideProb(row);
+  if (side != null) score = Math.round(side * 100);
+  else if (row && row.confidence != null && Number.isFinite(conf)) score = Math.round((conf > 1 ? conf / 100 : conf) * 100);
+  scoreNode.textContent = score == null ? "—" : String(score);
+  arc.setAttribute("stroke-dashoffset", String(score == null ? 100 : 100 - Math.max(0, Math.min(100, score))));
+  const verdict = row?.verdict;
+  arc.setAttribute("stroke", verdict === "VENDA" ? "#FF007F" : verdict === "COMPRA" ? "#00E5FF" : "#B026FF");
+  const asset = $("signal-asset");
+  if (asset) asset.textContent = state.symbol;
+}
+
+function paintBestBadge() {
+  const badge = $("best-asset-badge");
+  if (!badge) return;
+  const best = bestAssertiveAsset();
+  const ranked = state.payload?.scanner?.ranked || [];
+  if (state.manualAsset) {
+    const row = ranked.find((item) => item.symbol === state.symbol);
+    const metric = assertivenessOf(row);
+    badge.textContent = "SELECIONADO · " + state.symbol + (metric ? " · " + pctText(metric.score) : "") + (best ? " · maior: " + best.symbol + " " + pctText(best.score) : "");
+    badge.classList.add("manual");
+    return;
+  }
+  badge.classList.remove("manual");
+  badge.textContent = best ? "MAIOR ASSERTIVIDADE · " + best.symbol + " · " + pctText(best.score) : "MAIOR ASSERTIVIDADE · —";
 }
 
 function deskHtml() {
@@ -1434,15 +1601,30 @@ function deskHtml() {
       <div>
         <div class="brand-lock"><span class="logo">T</span><div><b>TITAN</b> <em>Vision AI</em><div class="k"><span class="live-dot"></span><span id="desk-clock">${deskClock()}</span> · <span id="desk-session">—</span> · XGlobal OTC · PAPER</div></div></div>
         <button type="button" class="btn ghost mode-toggle ${autoBook().enabled ? "op-on" : "op-off"}" id="auto-toggle" aria-pressed="${autoBook().enabled ? "true" : "false"}">Operar ${autoBook().enabled ? "ON" : "OFF"}</button>
-        <div class="portfolio-modes desk-portfolio" id="desk-portfolio-modes" role="group" aria-label="Modo de carteira">
-          <button type="button" data-portfolio="3_ATIVOS" class="${autoBook().portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
-          <button type="button" data-portfolio="10_ATIVOS" class="${autoBook().portfolio_mode !== "3_ATIVOS" ? "on" : ""}">10 ativos</button>
-        </div>
-        <div class="k portfolio-note" id="desk-portfolio-note"></div>
         <button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button>
       </div>
-      <div class="saldo"><div class="k">SALDO</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
+      <div class="saldo"><div class="k">DÓLAR</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
     </header>
+    <div class="desk-controls">
+      <div class="portfolio-modes desk-portfolio" id="desk-portfolio-modes" role="group" aria-label="Modo de carteira">
+        <button type="button" data-portfolio="3_ATIVOS" class="${autoBook().portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
+        <button type="button" data-portfolio="10_ATIVOS" class="${autoBook().portfolio_mode !== "3_ATIVOS" ? "on" : ""}">10 ativos</button>
+      </div>
+      <div class="k portfolio-note" id="desk-portfolio-note"></div>
+    </div>
+    <div class="asset-ticker" id="desk-ticker" role="list" aria-label="Ativos OTC monitorados"></div>
+    <section class="desk-card equity-card" id="equity-card">
+      <div class="equity-main">
+        <div class="k">DÓLAR</div>
+        <div class="equity-value" id="equity-value">—</div>
+        <div class="equity-metrics">
+          <div><div class="k">LUCRO LÍQUIDO</div><b id="equity-pnl">—</b></div>
+          <div><div class="k">ROI</div><b id="equity-roi">—</b></div>
+        </div>
+      </div>
+      <svg class="equity-curve" id="equity-curve" viewBox="0 0 220 84" preserveAspectRatio="none" role="img" aria-label="Curva do saldo paper"></svg>
+      <div class="k equity-foot" id="equity-foot">Paper · base $20.00</div>
+    </section>
     <section class="desk-card wheel-card">
       <div class="row"><span class="k"><span class="live-dot"></span>TITAN WHEEL · 10 AGENTES · 10 ATIVOS OTC</span><span class="k up">escaneando</span></div>
       <div class="stat-row">
@@ -1456,6 +1638,10 @@ function deskHtml() {
         <div class="wheel-stage">${wheelSvg()}</div>
         <div class="verdict-block">
           <div class="orange-box"><div class="k">TRANSMITINDO</div><b id="st-tx">—</b><div class="k" id="st-tx-rate">—</div></div>
+          <div class="signal-gauge" id="signal-gauge">
+            <svg viewBox="0 0 120 70" aria-hidden="true"><path d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#2A2F40" stroke-width="9" stroke-linecap="round"/><path id="signal-arc" d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#00E5FF" stroke-width="9" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
+            <div><div class="k">SIGNAL 0–100</div><b id="signal-score">—</b><div class="k" id="signal-asset">—</div></div>
+          </div>
           <div class="k">TITAN VEREDITO</div>
           <div id="st-pill" class="pill-xl aguardar">AGUARDAR</div>
           <div class="k" id="st-asset">—</div>
@@ -1473,6 +1659,7 @@ function deskHtml() {
     <div class="desk-grid">
       <section class="desk-card">
         <div class="chart-head"><div><b id="chart-name">${state.symbol}</b> <span class="k" id="chart-meta">1m · OTC · last —</span></div><span class="k up" id="chart-hold">AGUARDANDO</span></div>
+        <div class="best-badge" id="best-asset-badge">MAIOR ASSERTIVIDADE · —</div>
         <div class="chart-wrap"><div id="live-chart"></div><div class="chart-hud"><span class="pill late" id="chart-live">ATRASADO · sem tick</span></div><div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div>
       </section>
       <section class="desk-card log-card">
@@ -1540,6 +1727,10 @@ function patchDesk() {
   set("st-best", best == null ? "—" : deskMoney(best));
   set("st-grow", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}×` : "—");
   paintOperarState();
+  paintTicker();
+  paintEquityCard();
+  paintSignalGauge(row);
+  paintBestBadge();
   const sim = $("go-sim");
   if (sim) sim.classList.toggle("hidden", state.view !== "simular");
   paintWheelArc((auto.trades || []).map((trade) => trade.result).filter((result) => result === "WIN" || result === "LOSS").slice(0, 24));
@@ -1662,7 +1853,7 @@ function bindDesk() {
     const portfolio = event.target.closest("[data-portfolio]")?.dataset.portfolio;
     if (portfolio) { await setPortfolioMode(portfolio); return; }
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
-    if (symbol) { await chooseSymbol(symbol); return; }
+    if (symbol) { state.manualAsset = true; await chooseSymbol(symbol); paintBestBadge(); return; }
     if (event.target.closest("#auto-toggle")) { await setAuto(!autoBook().enabled); return; }
     if (event.target.id === "go-sim") { await startSim(); }
   });
@@ -1673,7 +1864,7 @@ function paintOperarState() {
   const on = auto.enabled === true;
   const toggle = document.querySelector("#desk #auto-toggle");
   if (toggle) {
-    toggle.textContent = `Operar ${on ? "ON" : "OFF"}`;
+    toggle.textContent = on ? "OPERAR · ON" : "DESLIGAR · OFF";
     toggle.classList.toggle("op-on", on);
     toggle.classList.toggle("op-off", !on);
     toggle.classList.toggle("hidden", state.view !== "operar");
@@ -1743,6 +1934,7 @@ async function refresh() {
   state.payload = await api("/api/state");
   if (gen !== state.refreshGen) return;
   if (state.payload.selected) state.symbol = state.payload.selected;
+  applyChartFocus();
   if (state.symbol !== prev) {
     state.forming = null;
     state.seriesStamp = "";
@@ -1809,6 +2001,7 @@ function openAssets() {
     button.onclick = async () => {
       const result = await api("/api/select", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: button.dataset.symbol }) });
       if (!result.ok) return;
+      state.manualAsset = true;
       state.symbol = result.selected;
       state.forming = null;
       state.seriesStamp = "";
