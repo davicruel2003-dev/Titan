@@ -152,8 +152,11 @@ def build_app(store: Store | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="intervalo inválido")
         app.state.hub.interval = interval
         if interval == "1m":
+            # Nunca bloqueia: serve o histórico real já gravado e agenda backfill em segundo plano.
             app.state.hub.ensure_recent_candles(symbol, 120)
         frames = app.state.hub._frames(symbol, interval)
+        if interval != "1m" and len(frames) < 24:
+            app.state.hub.ensure_recent_candles(symbol, 120)
         if day:
             frames = [c for c in frames if session_day(c.open_time_ms) == day]
         return {

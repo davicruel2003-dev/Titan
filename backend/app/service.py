@@ -27,6 +27,8 @@ from .xglobal import XGlobalSocket, fetch_candles, fetch_symbols_metadata
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
 KEEPALIVE_S = 600
+CANDLE_BACKFILL_TIMEOUT_S = 8.0
+CANDLE_BACKFILL_COOLDOWN_S = 30.0
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -129,7 +131,17 @@ class Hub:
 
     async def _run_closed_later(self, candles: list[Candle]) -> None:
         await asyncio.sleep(0)
-        self._run_closed(candles)
+        # Processa velas fechadas fora do event loop: decisões/scanner/SQLite não podem
+        # travar as respostas HTTP (/api/candles, /healthz) no worker único do Render.
+        async with self._closed_async_lock():
+            await asyncio.to_thread(self._run_closed, candles)
+
+    def _closed_async_lock(self) -> asyncio.Lock:
+        lock = getattr(self, "_closed_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._closed_lock = lock
+        return lock
 
     def on_price(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
@@ -144,6 +156,7 @@ class Hub:
         except RuntimeError:
             self._run_closed(stored)
             return
+        self._loop = loop
         loop.create_task(self._run_closed_later(stored))
 
     def _frames(self, symbol: str, interval: str) -> list[Candle]:
@@ -234,7 +247,10 @@ class Hub:
                     try:
                         asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
                     except RuntimeError:
-                        pass
+                        loop = getattr(self, "_loop", None)
+                        if loop is not None and loop.is_running():
+                            sym = candle.symbol
+                            loop.call_soon_threadsafe(lambda: loop.create_task(self.maybe_advisors(sym)))
                     self.paper.try_open(
                         decision_id=decision_id,
                         symbol=candle.symbol,
@@ -408,29 +424,74 @@ class Hub:
             self.store.insert_candle(candle)
 
     def ensure_recent_candles(self, symbol: str, minimum: int = 120) -> int:
-        """Puxa velas 1m reais da XGlobal quando o gráfico ainda não tem histórico."""
+        """Garante histórico 1m real da XGlobal sem nunca bloquear a resposta HTTP.
+
+        Se faltar histórico, agenda o backfill REST em segundo plano (single-flight por
+        ativo, timeout limitado e cooldown após falha) e devolve na hora o que já está
+        gravado. Nunca usa asyncio.run e nunca inventa velas (SYNTHETIC_DATA=PROHIBITED).
+        """
         count, _tip = self.store.candle_tip(symbol, "1m")
         if count >= minimum:
             return count
+        self.request_candle_backfill(symbol)
+        return count
+
+    def request_candle_backfill(self, symbol: str) -> bool:
+        """Agenda backfill real em segundo plano. Retorna True se há/foi agendado um."""
+        if os.environ.get("TITAN_CONNECT", "1") != "1":
+            return False
+        inflight = getattr(self, "_candle_backfill_inflight", None)
+        if inflight is None:
+            inflight = self._candle_backfill_inflight = set()
+        if symbol in inflight:
+            return True
+        failed = getattr(self, "_candle_backfill_failed_at", None) or {}
+        last_fail = failed.get(symbol)
+        if last_fail is not None and time.monotonic() - last_fail < CANDLE_BACKFILL_COOLDOWN_S:
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = getattr(self, "_loop", None)
+            if loop is None or not loop.is_running():
+                return False
+            inflight.add(symbol)
+            loop.call_soon_threadsafe(lambda: loop.create_task(self._backfill_symbol(symbol)))
+            return True
+        self._loop = loop
+        inflight.add(symbol)
+        loop.create_task(self._backfill_symbol(symbol))
+        return True
+
+    async def _backfill_symbol(self, symbol: str) -> None:
         import httpx
 
-        from .xglobal import fetch_candles
-
-        now = int(time.time() * 1000)
-        start = now - 8 * 3_600_000
-
-        async def _fetch():
-            async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
-                return await fetch_candles(client, symbol, "1m", start, now)
-
+        ok = False
         try:
-            candles = asyncio.run(_fetch())
+            now = int(time.time() * 1000)
+            start = now - 8 * 3_600_000
+            async with httpx.AsyncClient(
+                headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
+                timeout=CANDLE_BACKFILL_TIMEOUT_S,
+            ) as client:
+                candles = await asyncio.wait_for(
+                    fetch_candles(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
+                )
+            await asyncio.to_thread(self._store_candles, candles)
+            ok = bool(candles)
         except Exception as exc:
             self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
-            return count
-        self._store_candles(candles)
-        count, _tip = self.store.candle_tip(symbol, "1m")
-        return count
+        finally:
+            failed = getattr(self, "_candle_backfill_failed_at", None)
+            if failed is None:
+                failed = self._candle_backfill_failed_at = {}
+            # Cooldown após qualquer tentativa que não completou o histórico evita repetir REST a cada request.
+            failed[symbol] = time.monotonic()
+            if ok:
+                count, _tip = self.store.candle_tip(symbol, "1m")
+                if count >= 120:
+                    failed.pop(symbol, None)
+            getattr(self, "_candle_backfill_inflight", set()).discard(symbol)
 
     def note_heartbeat(self) -> None:
         self.last_heartbeat_ms = int(time.time() * 1000)
@@ -520,6 +581,7 @@ class Hub:
 
     async def boot(self) -> None:
         self.boot_started = True
+        self._loop = asyncio.get_running_loop()
         feed = None
         ping = asyncio.create_task(self.keep_alive())
         try:

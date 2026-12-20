@@ -319,6 +319,28 @@ class AutoPaper:
                 },
             )
             return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_CERT", "cert_lock": cert_lock}
+        bq_direction, _bq_label, _bq_cert, _bq_origin = choose_direction(certified_signal, certified, suggestion)
+        if bq_direction in DIRECTIONAL:
+            from .bucket_quarantine import bucket_quarantine_gate
+
+            bq = bucket_quarantine_gate(self.store, symbol, interval, bq_direction, int(now_ms))
+            if bq.get("quarantined"):
+                veto_msg = str(bq.get("reason") or "BUCKET_QUARANTINE: bucket em quarentena móvel")
+                self.store.audit(
+                    "auto_skip",
+                    {
+                        "symbol": symbol,
+                        "reason": veto_msg,
+                        "veto_stage": "VETOED_BUCKET",
+                        "bucket": bq.get("bucket"),
+                    },
+                )
+                return {
+                    "opened": False,
+                    "reason": veto_msg,
+                    "veto_stage": "VETOED_BUCKET",
+                    "bucket_quarantine": bq,
+                }
         if self.portfolio_mode() == PORTFOLIO_MODE_SNIPER:
             if interval not in SNIPER_EXPIRIES:
                 veto_msg = f"SNIPER_WAIT: prazo '{interval}' bloqueado no Modo SNIPER (use apenas 5m, 15m ou 30m)"

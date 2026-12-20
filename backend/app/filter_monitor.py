@@ -13,6 +13,7 @@ from typing import Any
 from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE
 from .meta_labeling import HOLDOUT, STATISTICAL_SEAL, governance_snapshot
 from .protocol import INTERVAL_MS
+from .bucket_quarantine import bucket_quarantine_snapshot
 
 
 def record_filter_observation(
@@ -163,9 +164,9 @@ def _verdict(before: dict[str, Any], after: dict[str, Any], vetoed: dict[str, An
 
 
 def _group_report(rows: list[dict]) -> dict[str, Any]:
-    directional = [r for r in rows if r.get("stage") in ("ENTERED", "VETOED_META", "VETOED_CERT", "VETOED_SNIPER")]
+    directional = [r for r in rows if r.get("stage") in ("ENTERED", "VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET")]
     entered = [r for r in directional if r.get("stage") == "ENTERED"]
-    vetoed = [r for r in directional if r.get("stage") in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER")]
+    vetoed = [r for r in directional if r.get("stage") in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET")]
     before_m = _metrics(directional)
     after_m = _metrics(entered)
     vetoed_m = _metrics(vetoed)
@@ -232,6 +233,7 @@ def build_filter_monitor_report(
             "shadow": _metrics(late_rows),
             "losses_avoided": int(_metrics(late_rows)["losses"]),
         },
+        "bucket_quarantine": bucket_quarantine_snapshot(store, 0),
         "sniper_blocks": {
             "count": len(sniper_rows),
             "shadow": _metrics(sniper_rows),

@@ -146,6 +146,65 @@ class Scanner:
             "note": "Com Operar ligado, a varredura segue a cada 12s com a página fechada e a cada 3s com ela aberta. O sinal público não é forçado.",
         }
 
+    def _shadow_win_rates(self, hub) -> dict:
+        """Taxa de acerto real (forward, já liquidada) por ativo nas observações do monitor."""
+        stats: dict = {}
+        try:
+            rows = hub.store.filter_observations(limit=2000)
+        except Exception:
+            return {}
+        for r in rows:
+            if r.get("result") not in ("WIN", "LOSS"):
+                continue
+            w, n = stats.get(r["symbol"], (0, 0))
+            stats[r["symbol"]] = (w + (1 if r["result"] == "WIN" else 0), n + 1)
+        return {k: (w / n if n >= 5 else None) for k, (w, n) in stats.items()}
+
+    def _quarantined_buckets(self, hub, now_ms: int) -> set:
+        try:
+            from .bucket_quarantine import bucket_quarantine_snapshot
+
+            snap = bucket_quarantine_snapshot(hub.store, now_ms)
+            return {b["bucket"] for b in snap.get("active_buckets") or []}
+        except Exception:
+            return set()
+
+    @staticmethod
+    def _rank_key(item: dict, shadow_wr: dict, quarantined: set, is_sniper: bool) -> tuple:
+        """Camadas: aberto e liberado antes de vetado/quarentena/EV<=0; fechado por último.
+
+        Só ordena a lista exibida/escolha do topo; não altera nenhum gate de entrada.
+        """
+        symbol = item["symbol"]
+        decision = item.get("decision") or {}
+        meta = item.get("meta_gate") or {}
+        cert = item.get("cert_lock") or {}
+        verdict = decision.get("verdict")
+        p_up = (item.get("probs") or {}).get("1m")
+        side = verdict if verdict in ("COMPRA", "VENDA") else ("COMPRA" if (p_up or 0.5) >= 0.5 else "VENDA")
+        expiry = decision.get("expiry") or ("5m" if is_sniper else "1m")
+        vetoed = meta.get("meta_decision") == "VETO"
+        if cert and cert.get("certified_positive") is False:
+            vetoed = True
+        if f"{symbol}:{expiry}:{side}" in quarantined:
+            vetoed = True
+        reason = str(decision.get("reason") or "")
+        if "quarentena" in reason.lower():
+            vetoed = True
+        ev = item.get("ev")
+        negative_ev = ev is None or float(ev) <= 0
+        if item.get("market_closed"):
+            tier = 3
+        elif vetoed:
+            tier = 2
+        elif negative_ev:
+            tier = 1
+        else:
+            tier = 0
+        wr = shadow_wr.get(symbol)
+        mtf = (meta.get("mtf_confluence") or {}).get("mtf_score")
+        return (tier, -(wr if wr is not None else -1.0), -(mtf if mtf is not None else -1.0))
+
     def scan(self, hub, now_ms: int, force: bool = False) -> dict:
         if not force and self._last_ms and 0 <= int(now_ms) - self._last_ms < 1000:
             return self.view()
@@ -174,9 +233,11 @@ class Scanner:
             self._evaluate_one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols, max_allowed, is_sniper=is_sniper)
             for symbol in ASSETS
         ]
+        shadow_wr = self._shadow_win_rates(hub)
+        quarantined_buckets = self._quarantined_buckets(hub, int(now_ms))
         evaluated.sort(
-            key=lambda item: (
-                1 if item["market_closed"] else 0,
+            key=lambda item: self._rank_key(item, shadow_wr, quarantined_buckets, is_sniper)
+            + (
                 -(item["rank_prob"] if item["rank_prob"] is not None else -1.0),
                 -(item["confidence"] if item["confidence"] is not None else -1.0),
                 -(item["ev"] if item["ev"] is not None else -999.0),
@@ -539,7 +600,7 @@ class Scanner:
             else:
                 reason = opened.get("reason") or reason
                 veto_stage = opened.get("veto_stage")
-                if veto_stage in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER"):
+                if veto_stage in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET"):
                     record_filter_observation(
                         hub.store,
                         decided_at_ms=int(now_ms),
