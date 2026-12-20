@@ -1500,6 +1500,62 @@ function pctText(value) {
   return (value * 100).toFixed(1) + "%";
 }
 
+const ROSTER_AGENTS = [
+  { id: "CHIEF", label: "CHIEF", color: "#c084fc", glow: "rgba(192,132,252,0.55)", light: "#f3e8ff", dark: "#6b21a8" },
+  { id: "SCOUT", label: "SCOUT", color: "#38e8ff", glow: "rgba(56,232,255,0.55)", light: "#e0faff", dark: "#0e7490" },
+  { id: "TREND", label: "TREND", color: "#60a5fa", glow: "rgba(96,165,250,0.55)", light: "#dbeafe", dark: "#1d4ed8" },
+  { id: "MOMENT", label: "MOMENT", color: "#fde047", glow: "rgba(253,224,71,0.55)", light: "#fef9c3", dark: "#a16207" },
+  { id: "SNIPER", label: "SNIPER", color: "#fb7185", glow: "rgba(251,113,133,0.55)", light: "#ffe4e6", dark: "#be123c" },
+  { id: "RISK", label: "RISK", color: "#4ade80", glow: "rgba(74,222,128,0.55)", light: "#dcfce7", dark: "#15803d" },
+  { id: "VETO", label: "VETO", color: "#a78bfa", glow: "rgba(167,139,250,0.55)", light: "#ede9fe", dark: "#5b21b6" },
+  { id: "FLOW", label: "FLOW", color: "#22d3ee", glow: "rgba(34,211,238,0.55)", light: "#cffafe", dark: "#0f766e" },
+  { id: "SIGNAL", label: "SIGNAL", color: "#fdba74", glow: "rgba(253,186,116,0.55)", light: "#ffedd5", dark: "#c2410c" },
+  { id: "JOURNAL", label: "JOURNAL", color: "#818cf8", glow: "rgba(129,140,248,0.55)", light: "#e0e7ff", dark: "#3730a3" },
+];
+
+const ASSET_COLORS = {
+  "ADAUSDT.OTC": "#60a5fa",
+  "BTCUSDT.OTC": "#f59e0b",
+  "ETHUSDT.OTC": "#a78bfa",
+  "SOLUSDT.OTC": "#20E5B6",
+  "XRPUSDT.OTC": "#38e8ff",
+  "EURUSD.OTC": "#34d399",
+  "GBPUSD.OTC": "#f472b6",
+  "EURGBP.OTC": "#c084fc",
+  "USDJPY.OTC": "#fb923c",
+  "GOOGLUSDT.OTC": "#fb7185",
+};
+
+function titanMascotSvg() {
+  return '<svg class="mascot-svg" viewBox="0 0 36 36" aria-hidden="true">'
+    + '<rect x="2" y="2" width="32" height="32" rx="10" fill="#181d2b" stroke="#2d364d" stroke-width="1.2"/>'
+    + '<path d="M9 22 C9 12, 13 9, 18 9 C23 9, 27 12, 27 22 C27 26, 24 27, 18 27 C12 27, 9 26, 9 22 Z" fill="#f1f5f9"/>'
+    + '<rect x="14.5" y="15" width="2.4" height="5.2" rx="1.2" fill="#0b0e14"/>'
+    + '<rect x="19.8" y="15" width="2.4" height="5.2" rx="1.2" fill="#0b0e14"/>'
+    + "</svg>";
+}
+
+function orbCharacterHtml(agent, index, active) {
+  return '<div class="agent-slot' + (active ? " active" : "") + '" id="roster-agent-' + index + '" data-agent="' + agent.id + '" style="--orb-c:' + agent.color + ";--orb-glow:" + agent.glow + ";--orb-l:" + agent.light + ";--orb-d:" + agent.dark + ";--orb-delay:" + (index * 0.18).toFixed(2) + 's">'
+    + '<div class="agent-orb-wrap"><div class="agent-orb"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div><span class="agent-pad"></span></div>'
+    + '<span class="agent-name">' + agent.label + "</span></div>";
+}
+
+function sparklineSvg(symbol, row, operating, closed) {
+  const stroke = closed ? "#4b5563" : operating ? "#36f2b3" : (Number(row?.p_up) || 0.5) >= 0.5 ? "#00E5FF" : "#FF3366";
+  const p = Number(row?.p_up);
+  const bias = Number.isFinite(p) ? (p - 0.5) * 28 : 0;
+  const seed = symbol.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const pts = [0, 1, 2, 3, 4, 5].map((i) => {
+    const x = 2 + i * 7.2;
+    const wave = Math.sin(seed * 0.37 + i * 1.45) * 4.5;
+    const trend = (i / 5) * (-bias);
+    const y = Math.max(3, Math.min(17, 10 + wave + trend));
+    return x.toFixed(1) + "," + y.toFixed(1);
+  }).join(" ");
+  return '<svg class="tick-spark" viewBox="0 0 40 20" aria-hidden="true"><polyline fill="none" stroke="' + stroke + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + pts + '"/></svg>';
+}
+
 function paintTicker() {
   const host = $("desk-ticker");
   if (!host) return;
@@ -1512,9 +1568,16 @@ function paintTicker() {
     const operating = open.has(symbol) || row?.state === "OPERANDO";
     const dot = operating ? "op" : closed ? "wait" : row ? "scan" : "wait";
     const side = sideProb(row);
-    const info = closed ? "fechado" : side != null ? Math.round(side * 100) + "%" : "—";
+    const status = closed ? "FECHADO" : operating ? "OPERANDO" : side != null ? Math.round(side * 100) + "% · OTC" : "OTC";
+    const statusCls = closed ? "st-closed" : operating ? "st-op" : side != null && side >= 0.6 ? "st-hot" : "st-scan";
+    const letterCode = shortAsset(symbol).slice(0, 1);
+    const color = ASSET_COLORS[symbol] || "#00E5FF";
     const star = best && best.symbol === symbol ? '<span class="tick-star" aria-hidden="true">★</span>' : "";
-    return '<button type="button" role="listitem" class="tick-pill ' + (symbol === state.symbol ? "on" : "") + '" data-symbol="' + symbol + '"><i class="tick-dot ' + dot + '"></i>' + star + shortAsset(symbol) + '<small>' + info + "</small></button>";
+    return '<button type="button" role="listitem" class="tick-card ' + (symbol === state.symbol ? "on" : "") + (operating ? " live" : "") + '" data-symbol="' + symbol + '">'
+      + '<span class="tick-icon" style="border-color:' + color + ";color:" + color + '">' + letterCode + '<i class="tick-dot ' + dot + '"></i></span>'
+      + '<span class="tick-info"><span class="tick-sym">' + star + shortAsset(symbol) + '</span><small class="tick-sub ' + statusCls + '">' + status + "</small></span>"
+      + sparklineSvg(symbol, row, operating, closed)
+      + "</button>";
   }).join("");
   if (host.dataset.sig !== html) {
     const left = host.scrollLeft;
@@ -1538,45 +1601,88 @@ function paintEquityCard() {
   const roi = (pnl / EQUITY_BASE) * 100;
   const sign = (value) => (value > 0 ? "+" : value < 0 ? "-" : "");
   set("equity-value", deskMoney(balance));
-  set("equity-pnl", sign(pnl) + deskMoney(Math.abs(pnl)), pnl > 0 ? "up" : pnl < 0 ? "down" : "");
-  set("equity-roi", sign(roi) + Math.abs(roi).toFixed(1) + "%", roi > 0 ? "up" : roi < 0 ? "down" : "");
+  set("equity-pnl", sign(pnl) + deskMoney(Math.abs(pnl)), pnl > 0 ? "up" : pnl < 0 ? "down" : "neutral");
+  set("equity-roi", sign(roi) + Math.abs(roi).toFixed(2) + "%", roi > 0 ? "up" : roi < 0 ? "down" : "neutral");
   const settled = (auto.trades || [])
     .filter((trade) => trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
     .slice()
     .sort((a, b) => (Number(a.closed_at_ms) - Number(b.closed_at_ms)) || (Number(a.id) - Number(b.id)));
-  const points = [EQUITY_BASE, ...settled.map((trade) => Number(trade.balance_after))];
-  if (points[points.length - 1] !== balance) points.push(balance);
-  set("equity-foot", "Paper · base " + deskMoney(EQUITY_BASE) + " · " + settled.length + " operações liquidadas · " + (auto.open_trades || []).length + " abertas");
+  const points = [{ val: EQUITY_BASE, tag: "S", kind: "start" }];
+  settled.forEach((trade) => {
+    points.push({
+      val: Number(trade.balance_after),
+      tag: trade.result === "WIN" ? "W" : trade.result === "LOSS" ? "L" : "E",
+      kind: trade.result === "WIN" ? "win" : trade.result === "LOSS" ? "loss" : "even",
+    });
+  });
+  if (points[points.length - 1].val !== balance) {
+    points.push({ val: balance, tag: "•", kind: pnl >= 0 ? "win" : "loss" });
+  }
+  const openCount = (auto.open_trades || []).length;
+  const scanned = (state.payload?.log || []).length + (state.payload?.scanner?.ranked || []).length;
+  set("equity-scanned", String(scanned || ASSETS.length));
+  set("equity-foot", "Start " + deskMoney(EQUITY_BASE));
+  const pill = $("portfolio-status-pill");
+  if (pill) {
+    const on = Boolean(auto.enabled);
+    const label = !on ? "OFF" : openCount > 0 ? "OPERANDO" : "CHECK";
+    pill.textContent = label;
+    pill.className = "pf-pill " + (!on ? "off" : openCount > 0 ? "op" : "check");
+  }
+  set("portfolio-asset-pill", "$" + shortAsset(state.symbol));
+
   const svg = $("equity-curve");
   if (!svg) return;
-  const sig = points.join(",");
+  const sig = points.map((p) => p.val.toFixed(2) + p.tag).join("|");
   if (svg.dataset.sig === sig) return;
   svg.dataset.sig = sig;
-  const w = 220, h = 84, pad = 6;
-  const lo = Math.min(...points), hi = Math.max(...points);
+  const w = 300, h = 112, padL = 34, padR = 14, padT = 18, padB = 14;
+  const vals = points.map((p) => p.val);
+  const lo = Math.min(EQUITY_BASE, ...vals);
+  const hi = Math.max(EQUITY_BASE + 1, ...vals);
   const span = hi - lo || 1;
-  const xy = points.map((value, i) => {
-    const x = points.length === 1 ? w - pad : pad + (i / (points.length - 1)) * (w - pad * 2);
-    const y = h - pad - ((value - lo) / span) * (h - pad * 2);
-    return [x, y];
+  const xy = points.map((p, i) => {
+    const x = points.length === 1 ? w - padR : padL + (i / (points.length - 1)) * (w - padL - padR);
+    const y = h - padB - ((p.val - lo) / span) * (h - padT - padB);
+    return { x, y, ...p };
   });
-  if (points.length === 1) xy.unshift([pad, xy[0][1]]);
-  const line = xy.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join(" ");
-  const area = line + " L" + xy[xy.length - 1][0].toFixed(1) + " " + h + " L" + xy[0][0].toFixed(1) + " " + h + " Z";
-  const stroke = pnl < 0 ? "#FF3366" : "#00E5FF";
-  const baseY = (h - pad - ((EQUITY_BASE - lo) / span) * (h - pad * 2)).toFixed(1);
-  svg.innerHTML = '<defs><linearGradient id="eq-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + stroke + '" stop-opacity="0.38"/><stop offset="100%" stop-color="' + stroke + '" stop-opacity="0"/></linearGradient></defs>'
-    + '<line x1="0" y1="' + baseY + '" x2="' + w + '" y2="' + baseY + '" stroke="#2A2F40" stroke-dasharray="3 4"/>'
+  if (xy.length === 1) xy.unshift({ x: padL, y: xy[0].y, val: EQUITY_BASE, tag: "S", kind: "start" });
+  const line = xy.map((p, i) => (i ? "L" : "M") + p.x.toFixed(1) + " " + p.y.toFixed(1)).join(" ");
+  const area = line + " L" + xy[xy.length - 1].x.toFixed(1) + " " + (h - padB) + " L" + xy[0].x.toFixed(1) + " " + (h - padB) + " Z";
+  const stroke = pnl < 0 ? "#FF3366" : "#36f2b3";
+  const gridLevels = [0, 0.5, 1].map((frac) => {
+    const y = (h - padB - frac * (h - padT - padB)).toFixed(1);
+    const delta = (lo + frac * span) - EQUITY_BASE;
+    const lbl = (delta >= 0 ? "+" : "-") + Math.abs(delta).toFixed(span < 4 ? 1 : 0);
+    return '<line x1="' + padL + '" y1="' + y + '" x2="' + (w - padR) + '" y2="' + y + '" stroke="#1e2536" stroke-width="1"/>'
+      + '<text x="' + (padL - 5) + '" y="' + (Number(y) + 3) + '" text-anchor="end" fill="#64748b" font-size="8.5" font-family="ui-monospace,monospace">' + lbl + "</text>";
+  }).join("");
+
+  const step = Math.max(1, Math.ceil((xy.length - 1) / 5));
+  const badges = xy.filter((_, idx) => idx > 0 && (idx === xy.length - 1 || idx % step === 0)).map((p) => {
+    const fill = p.kind === "win" ? "#0d2e26" : p.kind === "loss" ? "#331420" : "#1b2236";
+    const ring = p.kind === "win" ? "#36f2b3" : p.kind === "loss" ? "#FF3366" : "#818cf8";
+    return '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="6.5" fill="' + fill + '" stroke="' + ring + '" stroke-width="1.5"/>'
+      + '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + 2.8).toFixed(1) + '" text-anchor="middle" fill="' + ring + '" font-size="7.5" font-weight="800" font-family="ui-monospace,monospace">' + p.tag + "</text></g>";
+  }).join("");
+
+  const lastPt = xy[xy.length - 1];
+  const floatLbl = (pnl >= 0 ? "+" : "-") + deskMoney(Math.abs(pnl));
+  const floatX = Math.min(w - 28, Math.max(padL + 22, lastPt.x));
+  const floatY = Math.max(11, lastPt.y - 11);
+
+  svg.innerHTML = '<defs><linearGradient id="eq-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + stroke + '" stop-opacity="0.34"/><stop offset="100%" stop-color="' + stroke + '" stop-opacity="0.01"/></linearGradient></defs>'
+    + gridLevels
     + '<path d="' + area + '" fill="url(#eq-grad)"/>'
-    + '<path d="' + line + '" fill="none" stroke="' + stroke + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" style="filter: drop-shadow(0 0 4px ' + stroke + ')"/>'
-    + '<circle cx="' + xy[xy.length - 1][0].toFixed(1) + '" cy="' + xy[xy.length - 1][1].toFixed(1) + '" r="3.2" fill="' + stroke + '"/>';
+    + '<path d="' + line + '" fill="none" stroke="' + stroke + '" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" style="filter:drop-shadow(0 0 5px ' + stroke + ')"/>'
+    + badges
+    + '<text x="' + floatX.toFixed(1) + '" y="' + floatY.toFixed(1) + '" text-anchor="middle" fill="' + stroke + '" font-size="9" font-weight="800" font-family="ui-monospace,monospace">' + floatLbl + "</text>";
 }
 
 function paintSignalGauge(row) {
   const arc = $("signal-arc");
   const scoreNode = $("signal-score");
   if (!arc || !scoreNode) return;
-  // confidence do scanner é |p-0.5|·2 (força), então o SIGNAL 0–100 usa a probabilidade real do lado mais forte.
   const conf = Number(row?.confidence);
   let score = null;
   const side = sideProb(row);
@@ -1585,9 +1691,9 @@ function paintSignalGauge(row) {
   scoreNode.textContent = score == null ? "—" : String(score);
   arc.setAttribute("stroke-dashoffset", String(score == null ? 100 : 100 - Math.max(0, Math.min(100, score))));
   const verdict = row?.verdict;
-  arc.setAttribute("stroke", verdict === "VENDA" ? "#FF007F" : verdict === "COMPRA" ? "#00E5FF" : "#B026FF");
+  arc.setAttribute("stroke", verdict === "VENDA" ? "#FF3366" : verdict === "COMPRA" ? "#36f2b3" : "#00E5FF");
   const asset = $("signal-asset");
-  if (asset) asset.textContent = state.symbol;
+  if (asset) asset.textContent = shortAsset(state.symbol);
 }
 
 function paintBestBadge() {
@@ -1598,245 +1704,312 @@ function paintBestBadge() {
   if (state.manualAsset) {
     const row = ranked.find((item) => item.symbol === state.symbol);
     const metric = assertivenessOf(row);
-    badge.textContent = "SELECIONADO · " + state.symbol + (metric ? " · " + pctText(metric.score) : "") + (best ? " · maior: " + best.symbol + " " + pctText(best.score) : "");
+    badge.textContent = "SELECIONADO · " + shortAsset(state.symbol) + (metric ? " · " + pctText(metric.score) : "") + (best ? " · ★ " + shortAsset(best.symbol) + " " + pctText(best.score) : "");
     badge.classList.add("manual");
     return;
   }
   badge.classList.remove("manual");
-  badge.textContent = best ? "MAIOR ASSERTIVIDADE · " + best.symbol + " · " + pctText(best.score) : "MAIOR ASSERTIVIDADE · —";
+  badge.textContent = best ? "MAIOR ASSERTIVIDADE · " + shortAsset(best.symbol) + " · " + pctText(best.score) : "MAIOR ASSERTIVIDADE · —";
+}
+
+function paintPositionsAndTrades() {
+  const auto = autoBook();
+  const openTrades = auto.open_trades || [];
+  const posHost = $("desk-positions");
+  if (posHost) {
+    if (openTrades.length) {
+      posHost.innerHTML = openTrades.map((t) => {
+        const isBuy = t.direction === "COMPRA";
+        const pct = Math.min(100, Math.max(25, Math.round((Number(t.stake) || 1) * 28)));
+        return '<div class="ob-row ' + (isBuy ? "buy" : "sell") + '" data-symbol="' + t.symbol + '">'
+          + '<i class="ob-bar" style="width:' + pct + '%"></i>'
+          + '<span class="ob-px">' + shortAsset(t.symbol) + "</span>"
+          + '<span class="ob-sz">' + (isBuy ? "COMPRA" : "VENDA") + "</span>"
+          + '<span class="ob-tot">' + deskMoney(t.stake) + "</span></div>";
+      }).join("");
+    } else {
+      const rows = assetRows().filter((r) => !isClosedRow(r)).slice(0, 7);
+      posHost.innerHTML = rows.length ? rows.map((r) => {
+        const pUp = Number(r.p_up);
+        const pDn = Number(r.p_down);
+        const isBuy = !Number.isFinite(pDn) || (Number.isFinite(pUp) && pUp >= pDn);
+        const prob = Math.max(Number.isFinite(pUp) ? pUp : 0.5, Number.isFinite(pDn) ? pDn : 0.5);
+        const pct = Math.min(100, Math.max(18, Math.round(prob * 100)));
+        return '<div class="ob-row ' + (isBuy ? "buy" : "sell") + '" data-symbol="' + r.symbol + '">'
+          + '<i class="ob-bar" style="width:' + pct + '%"></i>'
+          + '<span class="ob-px">' + shortAsset(r.symbol) + "</span>"
+          + '<span class="ob-sz">' + (isBuy ? "ALTA" : "BAIXA") + "</span>"
+          + '<span class="ob-tot">' + Math.round(prob * 100) + "%</span></div>";
+      }).join("") : '<div class="ob-empty">Aguardando sinais</div>';
+    }
+  }
+  const tradesHost = $("desk-trades");
+  if (tradesHost) {
+    const recent = (auto.trades || []).slice(0, 8);
+    tradesHost.innerHTML = recent.length ? recent.map((t) => {
+      const cls = t.result === "WIN" ? "up" : t.result === "LOSS" ? "down" : "k";
+      const pnlVal = t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl)));
+      const tm = (t.closed_at_ms || t.opened_at_ms)
+        ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(t.closed_at_ms || t.opened_at_ms))
+        : "—";
+      return '<div class="mt-row" data-symbol="' + (t.symbol || "") + '"><span class="' + cls + '">' + shortAsset(t.symbol || "—") + '</span><span class="' + cls + '">' + pnlVal + '</span><span class="k">' + tm + "</span></div>";
+    }).join("") : '<div class="ob-empty">Sem trades liquidados</div>';
+  }
+}
+
+function paintBottomStrip() {
+  const auto = autoBook();
+  const tab = state.bottomTab || "positions";
+  document.querySelectorAll("#desk-bottom-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.btab === tab));
+  const host = $("desk-bottom-metrics");
+  if (!host) return;
+  const bal = Number(auto.account?.balance);
+  const pnl = Number.isFinite(bal) ? bal - EQUITY_BASE : 0;
+  const openCount = (auto.open_trades || []).length;
+  const maxAllowed = Number(auto.max_assets_allowed) || (auto.portfolio_mode === "3_ATIVOS" ? 3 : 4);
+  const wins = Number(auto.account?.wins) || 0;
+  const losses = Number(auto.account?.losses) || 0;
+  const total = wins + losses;
+  const hit = total ? ((wins / total) * 100).toFixed(1) + "%" : "—";
+  let items = [];
+  if (tab === "risk") {
+    items = [
+      ["Modo", auto.portfolio_mode === "3_ATIVOS" ? "3 ativos" : "10 ativos", ""],
+      ["Limite", openCount + "/" + maxAllowed, ""],
+      ["Martingale", "1.0× BLOQ", "up"],
+      ["Stake mín.", "$1.00", ""],
+      ["Ordens reais", "0 (PAPER)", "up"],
+      ["Risk veto", "ATIVO", "up"],
+    ];
+  } else if (tab === "history") {
+    items = [
+      ["Trades", String(total), ""],
+      ["Wins", String(wins), "up"],
+      ["Losses", String(losses), losses > 0 ? "down" : ""],
+      ["Assertiv.", hit, "up"],
+      ["Lucro líq.", (pnl >= 0 ? "+" : "-") + deskMoney(Math.abs(pnl)), pnl >= 0 ? "up" : "down"],
+      ["Saldo", deskMoney(bal), "up"],
+    ];
+  } else if (tab === "flow") {
+    const log = state.payload?.log || [];
+    const ok = log.filter((i) => i.action === "ENTER").length;
+    const bloq = log.filter((i) => /E<=0|cooldown|quarentena|stop diário|limite de operações/.test(i.reason || "")).length;
+    items = [
+      ["Escaneados", String(log.length || ASSETS.length), ""],
+      ["Aprovados", String(ok), "up"],
+      ["Vetados", String(bloq), bloq > 0 ? "down" : ""],
+      ["Feed", state.streamUp ? "LIVE" : "POLL", "up"],
+      ["Ativo foco", shortAsset(state.symbol), ""],
+      ["Expiração", "1m OTC", ""],
+    ];
+  } else {
+    items = [
+      ["Início", deskMoney(EQUITY_BASE), ""],
+      ["Lucro líq.", (pnl >= 0 ? "+" : "-") + deskMoney(Math.abs(pnl)), pnl >= 0 ? "up" : "down"],
+      ["Saldo", deskMoney(bal), "up"],
+      ["Múltiplo", Number.isFinite(bal) ? (bal / EQUITY_BASE).toFixed(2) + "×" : "1.00×", ""],
+      ["Abertas", openCount + "/" + maxAllowed, ""],
+      ["Status", auto.enabled ? "OPERANDO" : "DESLIGADO", auto.enabled ? "up" : "down"],
+    ];
+  }
+  host.innerHTML = items.map(([k, v, cls]) => '<div><span>' + k + '</span><b class="' + cls + '">' + v + "</b></div>").join("");
 }
 
 function deskHtml() {
-  return `<div id="desk-root">
-    <header class="desk-head">
-      <div>
-        <div class="brand-lock"><span class="logo">T</span><div><b>TITAN</b> <em>Vision AI</em><div class="k"><span class="live-dot"></span><span id="desk-clock">${deskClock()}</span> · <span id="desk-session">—</span> · XGlobal OTC · PAPER</div></div></div>
-        <button type="button" class="btn ghost mode-toggle ${autoBook().enabled ? "op-on" : "op-off"}" id="auto-toggle" aria-pressed="${autoBook().enabled ? "true" : "false"}">Operar ${autoBook().enabled ? "ON" : "OFF"}</button>
-        <button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button>
-      </div>
-      <div class="saldo"><div class="k">DÓLAR</div><div class="num" id="desk-balance">—</div><div class="k up" id="desk-growth">—</div></div>
-    </header>
-    <div class="desk-controls">
-      <div class="portfolio-modes desk-portfolio" id="desk-portfolio-modes" role="group" aria-label="Modo de carteira">
-        <button type="button" data-portfolio="3_ATIVOS" class="${autoBook().portfolio_mode === "3_ATIVOS" ? "on" : ""}">3 ativos</button>
-        <button type="button" data-portfolio="10_ATIVOS" class="${autoBook().portfolio_mode !== "3_ATIVOS" ? "on" : ""}">10 ativos</button>
-      </div>
-      <div class="k portfolio-note" id="desk-portfolio-note"></div>
-    </div>
-    <div class="asset-ticker" id="desk-ticker" role="list" aria-label="Ativos OTC monitorados"></div>
-    <section class="desk-card equity-card" id="equity-card">
-      <div class="equity-main">
-        <div class="k">DÓLAR</div>
-        <div class="equity-value" id="equity-value">—</div>
-        <div class="equity-metrics">
-          <div><div class="k">LUCRO LÍQUIDO</div><b id="equity-pnl">—</b></div>
-          <div><div class="k">ROI</div><b id="equity-roi">—</b></div>
-        </div>
-      </div>
-      <svg class="equity-curve" id="equity-curve" viewBox="0 0 220 84" preserveAspectRatio="none" role="img" aria-label="Curva do saldo paper"></svg>
-      <div class="k equity-foot" id="equity-foot">Paper · base $20.00</div>
-    </section>
-    <section class="desk-card wheel-card">
-      <div class="row"><span class="k"><span class="live-dot"></span>TITAN WHEEL · 10 AGENTES · 10 ATIVOS OTC</span><span class="k up">escaneando</span></div>
-      <div class="stat-row">
-        <div><div class="k">PARES</div><div class="num" id="st-pairs">—</div></div>
-        <div><div class="k">SINAIS/S</div><div class="num" id="st-rate">—</div></div>
-        <div><div class="k">APROVADOS</div><div class="num up" id="st-ok">—</div></div>
-        <div><div class="k">BLOQUEADOS</div><div class="num down" id="st-block">—</div></div>
-        <div><div class="k">CONSENSO</div><div class="num" id="st-consensus" style="color:#F28C28">—</div></div>
-      </div>
-      <div class="wheel-body">
-        <div class="wheel-stage">${wheelSvg()}</div>
-        <div class="verdict-block">
-          <div class="orange-box"><div class="k">TRANSMITINDO</div><b id="st-tx">—</b><div class="k" id="st-tx-rate">—</div></div>
-          <div class="signal-gauge" id="signal-gauge">
-            <svg viewBox="0 0 120 70" aria-hidden="true"><path d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#2A2F40" stroke-width="9" stroke-linecap="round"/><path id="signal-arc" d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#00E5FF" stroke-width="9" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
-            <div><div class="k">SIGNAL 0–100</div><b id="signal-score">—</b><div class="k" id="signal-asset">—</div></div>
-          </div>
-          <div class="k">TITAN VEREDITO</div>
-          <div id="st-pill" class="pill-xl aguardar">AGUARDAR</div>
-          <div class="k" id="st-asset">—</div>
-          <div class="k" id="st-agree">—</div>
-          <div class="orange-box">
-            <div class="k">POSIÇÃO</div>
-            <div id="st-pos-asset">—</div>
-            <div class="k">entrada <span id="st-entry">—</span> · stake <span id="st-stake">—</span> · agora <span id="st-now">—</span></div>
-            <div class="bar-track"><i id="st-exp"></i></div>
-          </div>
-          <div class="k">taxa de acerto <span id="st-hit">—</span> · melhor <span id="st-best">—</span> · cresc. <span id="st-grow">—</span></div>
-        </div>
-      </div>
-    </section>
-    <div class="desk-grid">
-      <section class="desk-card">
-        <div class="chart-head"><div><b id="chart-name">${state.symbol}</b> <span class="k" id="chart-meta">1m · OTC · last —</span></div><span class="k up" id="chart-hold">AGUARDANDO</span></div>
-        <div class="best-badge" id="best-asset-badge">MAIOR ASSERTIVIDADE · —</div>
-        <div class="chart-wrap"><div id="live-chart"></div><div class="chart-hud"><span class="pill late" id="chart-live">ATRASADO · sem tick</span></div><div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div>
-      </section>
-      <section class="desk-card log-card">
-        <div class="row"><span class="k">$ tail -f titan.log</span><span class="k" id="log-count">0</span></div>
-        <div id="desk-log"><div class="log-empty k">Sem linhas no diário.</div></div>
-      </section>
-    </div>
-  </div>`;
+  const auto = autoBook();
+  const on = Boolean(auto.enabled);
+  const roster = ROSTER_AGENTS.map((a, i) => orbCharacterHtml(a, i, i === 1 || i === 5)).join("");
+  return '<div id="desk-root" class="v2-terminal">'
+    + '<header class="v2-topbar">'
+    + '<div class="v2-brand">' + titanMascotSvg() + '<span class="v2-title">TITAN</span><span class="v2-agents-pill"><i class="live-dot"></i>10 agentes · auto</span></div>'
+    + '<div class="v2-top-actions"><span class="v2-clock" id="desk-clock">' + deskClock() + '</span>'
+    + '<button type="button" class="btn mode-toggle ' + (on ? "op-on" : "op-off") + '" id="auto-toggle" aria-pressed="' + (on ? "true" : "false") + '">' + (on ? "OPERAR · ON" : "DESLIGAR · OFF") + "</button>"
+    + '<button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button></div></header>'
+    + '<div class="v2-alert-bar ' + (on ? "state-on" : "state-off") + '" id="desk-alert-banner">'
+    + '<div class="v2-alert-left"><div class="v2-alert-head"><b id="alert-headline">' + (on ? "TITAN · Operando ao vivo" : "TITAN · Modo standby") + '</b> <span id="alert-accent" class="up">$20.00</span></div>'
+    + '<div class="v2-alert-sub" id="desk-portfolio-note">Modo: 10 ativos (4/10 pela banca) · em uso 0</div></div>'
+    + '<div class="portfolio-modes desk-portfolio" id="desk-portfolio-modes" role="group" aria-label="Modo de carteira">'
+    + '<button type="button" data-portfolio="3_ATIVOS" class="' + (auto.portfolio_mode === "3_ATIVOS" ? "on" : "") + '">3 ativos</button>'
+    + '<button type="button" data-portfolio="10_ATIVOS" class="' + (auto.portfolio_mode !== "3_ATIVOS" ? "on" : "") + '">10 ativos</button></div></div>'
+    + '<div class="asset-ticker" id="desk-ticker" role="list" aria-label="Ativos OTC monitorados"></div>'
+    + '<section class="v2-card v2-chart-card">'
+    + '<div class="v2-chart-head"><div class="v2-chart-id"><span class="v2-sym-badge" id="chart-sym-badge">B</span><b id="chart-name">' + state.symbol + '</b><span class="v2-chart-px" id="chart-price">—</span><span class="v2-tf-tag">1m</span><span class="pill late" id="chart-live">titan scanning</span></div>'
+    + '<div class="v2-chart-right"><span class="v2-ohlc" id="chart-ohlc">O — H — C —</span><span class="v2-hold-pill" id="chart-hold">AGUARDANDO</span></div></div>'
+    + '<div class="v2-chart-subbar"><div class="best-badge" id="best-asset-badge">MAIOR ASSERTIVIDADE · —</div><span class="v2-consensus-tag">CONSENSO <b id="st-consensus">—</b></span></div>'
+    + '<div class="chart-wrap v2-chart-stage"><div id="live-chart"></div><div class="chart-pos-pills" id="chart-pos-pills"></div>'
+    + '<div class="chart-orb-overlay" id="chart-orb-overlay" aria-hidden="true">'
+    + '<svg class="chart-tether-svg" viewBox="0 0 200 180" preserveAspectRatio="none">'
+    + '<line id="chart-tether-line" x1="120" y1="68" x2="72" y2="180" stroke="#38e8ff" stroke-width="1.6" stroke-opacity="0.65" stroke-dasharray="4 3"/>'
+    + '<circle cx="120" cy="68" r="24" fill="none" stroke="#38e8ff" stroke-width="1" stroke-opacity="0.38" stroke-dasharray="5 4" class="reticle-spin"/>'
+    + '<circle cx="120" cy="68" r="14" fill="none" stroke="#38e8ff" stroke-width="1" stroke-opacity="0.55"/></svg>'
+    + '<div class="floating-orb" id="chart-orb" style="--orb-c:#38e8ff;--orb-glow:rgba(56,232,255,0.65);--orb-l:#e0faff;--orb-d:#0e7490">'
+    + '<div class="agent-orb big"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div>'
+    + '<button type="button" id="st-pill" class="orb-verdict-pill aguardar">SCAN</button></div></div>'
+    + '<div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div></section>'
+    + '<section class="v2-card equity-card" id="equity-card">'
+    + '<div class="pf-top"><div class="pf-top-l"><b>Portfolio</b> <span class="k" id="desk-session">—</span></div>'
+    + '<div class="pf-top-c"><span class="pf-pill check" id="portfolio-status-pill">CHECK</span><span class="pf-track"><i></i><i class="on"></i><i></i><i class="on"></i><i></i></span><span class="pf-asset" id="portfolio-asset-pill">$BTC</span></div>'
+    + '<div class="k pf-start" id="equity-foot">Start $20.00</div></div>'
+    + '<div class="pf-body"><div class="equity-main"><div class="k">DÓLAR</div><div class="equity-value" id="equity-value">$20.00</div>'
+    + '<div class="pf-net"><span>Net P&amp;L</span> <b id="equity-pnl">+$0.00</b></div>'
+    + '<div class="pf-grid"><div><span class="k">ROI</span><b id="equity-roi">+0.00%</b></div><div><span class="k">Stack</span><b>1.00×</b></div><div><span class="k">Escaneados</span><b id="equity-scanned">10</b></div><div><span class="k">Risco máx</span><b>20%</b></div></div>'
+    + '<div class="signal-gauge" id="signal-gauge"><svg viewBox="0 0 120 70" aria-hidden="true"><path d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#1f2636" stroke-width="9" stroke-linecap="round"/><path id="signal-arc" d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#00E5FF" stroke-width="9" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg><div><div class="k">SIGNAL 0–100</div><b id="signal-score">—</b> <span class="k" id="signal-asset">—</span></div></div></div>'
+    + '<div class="pf-curve-wrap"><svg class="equity-curve" id="equity-curve" viewBox="0 0 300 112" preserveAspectRatio="none" role="img" aria-label="Curva do saldo paper"></svg></div></div></section>'
+    + '<section class="v2-card v2-roster-card"><div class="v2-roster-head"><span class="k">TITAN WHEEL · 10 AGENTES</span><span class="v2-roster-feed" id="agent-feed">RISK / 20% cap · 1m OTC</span></div>'
+    + '<div class="agent-roster" id="agent-roster" role="list" aria-label="10 agentes TITAN">' + roster + "</div></section>"
+    + '<section class="v2-tri-grid">'
+    + '<div class="v2-card v2-panel"><div class="v2-panel-head"><b>Posições</b><span class="k">Depth · OTC</span></div><div class="ob-cols"><span>Ativo</span><span>Lado</span><span>Valor</span></div><div id="desk-positions" class="ob-body"></div></div>'
+    + '<div class="v2-card v2-panel"><div class="v2-panel-head"><b>Histórico</b><span class="k" id="trades-count">Paper</span></div><div class="ob-cols"><span>Ativo</span><span>PnL</span><span>Hora</span></div><div id="desk-trades" class="ob-body"></div></div>'
+    + '<div class="v2-card v2-panel log-card"><div class="v2-panel-head"><b>TITAN / log</b><span class="v2-log-badge"><i class="live-dot"></i><span id="log-count">0</span> · 10 agentes</span></div><div id="desk-log"><div class="log-empty k">Sem linhas no diário.</div></div></div></section>'
+    + '<section class="v2-card v2-bottom-bar"><div class="v2-btabs-head"><div class="v2-btabs" id="desk-bottom-tabs">'
+    + '<button type="button" data-btab="positions" class="on">Posições</button><button type="button" data-btab="risk">Limites de risco</button><button type="button" data-btab="history">Histórico</button><button type="button" data-btab="flow">Fluxo</button></div>'
+    + '<span class="v2-veto-tag">RISK · <b>Veto ativo</b></span></div><div class="v2-bmetrics" id="desk-bottom-metrics"></div></section></div>';
 }
 
 function patchDesk() {
   const auto = autoBook();
-  const balance = auto.account ? auto.account.balance : null;
-  const wins = Number(auto.account?.wins);
-  const losses = Number(auto.account?.losses);
-  const trades = (Number.isFinite(wins) ? wins : 0) + (Number.isFinite(losses) ? losses : 0);
+  const balance = auto.account ? Number(auto.account.balance) : null;
+  const wins = Number(auto.account?.wins) || 0;
+  const losses = Number(auto.account?.losses) || 0;
   const set = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+
   set("desk-clock", deskClock());
   const started = state.payload?.session?.started_at_ms;
-  set("desk-session", started ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(started)) : "—");
-  set("desk-balance", deskMoney(balance));
-  set("desk-growth", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}× de $20 · ${trades} trades · ${wins || 0}W/${losses || 0}L` : "—");
+  set("desk-session", started ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(started)) + " – ao vivo" : "sessão ao vivo");
+
   const ranked = state.payload?.scanner?.ranked || [];
-  const row = ranked.find((item) => item.symbol === state.symbol);
+  const row = ranked.find((item) => item.symbol === state.symbol) || assetRows().find((item) => item.symbol === state.symbol);
   const log = state.payload?.log || [];
-  set("st-pairs", ranked.length ? String(ranked.length) : "—");
-  const recent = log.filter((item) => item.decided_at_ms && Date.now() - item.decided_at_ms < 1000);
-  set("st-rate", log.length ? String(recent.length) : "—");
-  const approved = log.filter((item) => item.action === "ENTER").length;
-  const blocked = log.filter((item) => /E<=0|cooldown|quarentena|stop diário|limite de operações/.test(item.reason || "")).length;
-  set("st-ok", log.length ? String(approved) : "—");
-  set("st-block", log.length ? String(blocked) : "—");
-  const consensus = row && row.consensus != null ? Number(row.consensus).toFixed(2) : "—";
-  set("st-consensus", consensus);
-  const votes = row?.votes || [];
+  const openTrades = auto.open_trades || [];
+  const open = openTrades.find((trade) => trade.symbol === state.symbol);
+  const on = Boolean(auto.enabled);
+
+  const banner = $("desk-alert-banner");
   const verdict = row?.verdict || "AGUARDAR";
-  const active = votes.filter((item) => item.vote && item.vote === (verdict === "AGUARDAR" ? row?.consensus_side : verdict));
-  const tx = active[0];
-  set("st-tx", tx ? tx.name : "—");
-  set("st-tx-rate", tx && row?.consensus != null ? Number(row.consensus).toFixed(2) : "—");
+  const hasVeto = log[0] && /E<=0|cooldown|quarentena|stop diário|limite|bloqueado/.test(log[0].reason || "");
+  if (banner) {
+    banner.className = "v2-alert-bar " + (!on ? "state-off" : hasVeto ? "state-veto" : openTrades.length ? "state-on" : "state-scan");
+  }
+  set("alert-headline", !on ? "TITAN · Desligado (standby)" : openTrades.length ? ("TITAN · " + openTrades.length + " posição(ões) ativa(s)") : "TITAN · Escaneando 10 pares OTC");
+  const accent = $("alert-accent");
+  if (accent) {
+    accent.textContent = balance != null ? deskMoney(balance) : "$20.00";
+    accent.className = balance != null && balance < EQUITY_BASE ? "down" : "up";
+  }
+
+  const last = state.forming && state.forming.symbol === state.symbol ? state.forming.close : (state.candles[state.candles.length - 1]?.close ?? null);
+  const lastBar = state.forming && state.forming.symbol === state.symbol ? state.forming : state.candles[state.candles.length - 1];
+  set("chart-name", state.symbol);
+  const symBadge = $("chart-sym-badge");
+  if (symBadge) {
+    const col = ASSET_COLORS[state.symbol] || "#00E5FF";
+    symBadge.textContent = shortAsset(state.symbol).slice(0, 1);
+    symBadge.style.borderColor = col;
+    symBadge.style.color = col;
+  }
+  const pxNode = $("chart-price");
+  if (pxNode) {
+    pxNode.textContent = last == null ? "—" : formatPrice(state.symbol, last);
+    pxNode.className = "v2-chart-px " + (lastBar && lastBar.close >= lastBar.open ? "up" : "down");
+  }
+  if (lastBar) {
+    set("chart-ohlc", "O " + formatPrice(state.symbol, lastBar.open) + "  H " + formatPrice(state.symbol, lastBar.high) + "  C " + formatPrice(state.symbol, lastBar.close));
+  }
+  set("chart-hold", open ? (open.direction === "COMPRA" ? "COMPRA ATIVA" : "VENDA ATIVA") : "AGUARDANDO");
+  set("st-consensus", row && row.consensus != null ? Number(row.consensus).toFixed(2) : "—");
+
   const pill = $("st-pill");
+  const orb = $("chart-orb");
+  const tether = $("chart-tether-line");
+  const orbColor = verdict === "COMPRA" ? "#36f2b3" : verdict === "VENDA" ? "#fb7185" : hasVeto ? "#a78bfa" : "#38e8ff";
+  const orbDark = verdict === "COMPRA" ? "#15803d" : verdict === "VENDA" ? "#be123c" : hasVeto ? "#5b21b6" : "#0e7490";
   if (pill) {
-    pill.textContent = verdict;
-    pill.className = `pill-xl ${verdict === "COMPRA" ? "compra" : verdict === "VENDA" ? "venda" : "aguardar"}`;
+    pill.textContent = verdict === "AGUARDAR" ? (hasVeto ? "VETO" : "SCAN") : verdict;
+    pill.className = "orb-verdict-pill " + (verdict === "COMPRA" ? "compra" : verdict === "VENDA" ? "venda" : hasVeto ? "veto" : "aguardar");
   }
-  set("st-asset", state.symbol);
-  set("st-agree", row && row.agreeing != null && row.consensus != null ? `${row.agreeing} agentes concordam · score ${Number(row.consensus).toFixed(2)}` : "—");
-  const open = (auto.open_trades || []).find((trade) => trade.symbol === state.symbol);
-  set("st-pos-asset", open ? open.symbol : "—");
-  set("st-entry", open ? deskMoney(open.entry_close) : "—");
-  set("st-stake", open && Number.isFinite(Number(balance)) && Number(balance) ? `${((Number(open.stake) / Number(balance)) * 100).toFixed(1)}%` : "—");
-  const nowPx = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
-  set("st-now", open && nowPx ? `${(((nowPx - open.entry_close) / open.entry_close) * (open.direction === "VENDA" ? -100 : 100)).toFixed(2)}%` : "—");
-  const exp = $("st-exp");
-  if (exp) {
-    if (open && open.opened_at_ms) {
-      const due = Number(open.opened_at_ms) + Number(open.horizon || 1) * 60000;
-      const span = Math.max(due - Number(open.opened_at_ms), 1);
-      exp.style.width = `${Math.max(0, Math.min(100, ((Date.now() - open.opened_at_ms) / span) * 100))}%`;
-    } else exp.style.width = "0";
+  if (orb) {
+    orb.style.setProperty("--orb-c", orbColor);
+    orb.style.setProperty("--orb-d", orbDark);
+    orb.style.setProperty("--orb-glow", orbColor + "99");
   }
-  const decided = trades;
-  set("st-hit", decided ? `${((wins / decided) * 100).toFixed(1)}%` : "—");
-  const best = (auto.trades || []).reduce((top, trade) => (trade.pnl != null && (top == null || trade.pnl > top) ? trade.pnl : top), null);
-  set("st-best", best == null ? "—" : deskMoney(best));
-  set("st-grow", Number.isFinite(Number(balance)) ? `${(Number(balance) / 20).toFixed(2)}×` : "—");
+  if (tether) tether.setAttribute("stroke", orbColor);
+
+  const posPills = $("chart-pos-pills");
+  if (posPills) {
+    if (open) {
+      const nowPx = last;
+      const pct = nowPx ? (((nowPx - open.entry_close) / open.entry_close) * (open.direction === "VENDA" ? -100 : 100)) : 0;
+      posPills.innerHTML = '<span class="c-pill ' + (open.direction === "COMPRA" ? "up" : "down") + '">' + open.direction + " · " + shortAsset(open.symbol) + "</span>"
+        + '<span class="c-pill cyan">ENTRY ' + formatPrice(open.symbol, open.entry_close) + "</span>"
+        + '<span class="c-pill ' + (pct >= 0 ? "up" : "down") + '">STAKE ' + deskMoney(open.stake) + " · " + (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%</span>";
+    } else {
+      posPills.innerHTML = "";
+    }
+  }
+
+  const votes = row?.votes || [];
+  const activeCount = votes.filter((item) => item.vote && item.vote === (verdict === "AGUARDAR" ? row?.consensus_side : verdict)).length;
+  ROSTER_AGENTS.forEach((agent, i) => {
+    const el = $("roster-agent-" + i);
+    if (!el) return;
+    const v = votes[i];
+    const isActive = Boolean(
+      (v && v.vote && (verdict === "AGUARDAR" ? v.vote === row?.consensus_side : v.vote === verdict))
+      || (on && (i === 1 || i === 5))
+      || (open && (i === 4 || i === 8))
+      || (hasVeto && i === 6)
+    );
+    el.classList.toggle("active", isActive);
+  });
+  const latestLog = log[0];
+  set("agent-feed", latestLog ? ((latestLog.result || latestLog.direction || "RISK") + " / " + shortAsset(latestLog.symbol || state.symbol) + " · " + String(latestLog.reason || "1m OTC").slice(0, 34)) : ("RISK / 20% cap · " + (activeCount || 10) + " agentes ativos"));
+
   paintOperarState();
   paintTicker();
   paintEquityCard();
-  paintSignalGauge(row || assetRows().find((item) => item.symbol === state.symbol));
+  paintSignalGauge(row);
   paintBestBadge();
+  paintPositionsAndTrades();
+  paintBottomStrip();
+
   const sim = $("go-sim");
   if (sim) sim.classList.toggle("hidden", state.view !== "simular");
-  paintWheelArc((auto.trades || []).map((trade) => trade.result).filter((result) => result === "WIN" || result === "LOSS").slice(0, 24));
-  const last = state.forming && state.forming.symbol === state.symbol ? state.forming.close : null;
-  const prev = (state.m1 || []).filter((candle) => candle.close != null).slice(-2);
-  const chg = last != null && prev.length > 1 && prev[0].close ? `${(((last - prev[0].close) / prev[0].close) * 100).toFixed(2)}%` : "—";
-  set("chart-name", state.symbol);
-  set("chart-meta", `1m · OTC · last ${last == null ? "—" : formatPrice(state.symbol, last)} ${chg}`);
-  set("chart-hold", open ? "HOLDING" : "AGUARDANDO");
-  WHEEL_ASSETS.forEach(([symbol, code]) => {
-    const found = ranked.find((item) => item.symbol === symbol);
-    const node = $(`pnl-${code}`);
-    if (!node) return;
-    const dot = $(`asset-${code}`);
-    if (found?.pause?.paused) {
-      node.textContent = found.pause.label || "pausado";
-      node.setAttribute("fill", "#8a8a8a");
-      if (dot) dot.setAttribute("opacity", "0.35");
-    } else if (!found || found.session_pnl == null) {
-      node.textContent = "—";
-      node.setAttribute("fill", "#8a8a8a");
-      if (dot) dot.setAttribute("opacity", "1");
-    } else {
-      node.textContent = deskMoney(found.session_pnl);
-      node.setAttribute("fill", found.session_pnl >= 0 ? "#00C27A" : "#E5484D");
-      if (dot) dot.setAttribute("opacity", "1");
-    }
-    if (dot) dot.classList.toggle("asset-pulse", symbol === state.symbol && !found?.pause?.paused);
-  });
-  const idx = WHEEL_ASSETS.findIndex(([symbol]) => symbol === state.symbol);
-  const line = $("wheel-line");
-  if (line && idx >= 0) {
-    const a = -Math.PI / 2 + (idx / 10) * Math.PI * 2;
-    line.setAttribute("x1", String(WHEEL_C));
-    line.setAttribute("y1", String(WHEEL_C));
-    line.setAttribute("x2", (WHEEL_C + Math.cos(a) * 168).toFixed(1));
-    line.setAttribute("y2", (WHEEL_C + Math.sin(a) * 168).toFixed(1));
-  }
-  votes.forEach((item, i) => {
-    const box = $(`agent-${i}`);
-    if (!box) return;
-    const on = item.vote && (verdict === "AGUARDAR" ? item.vote === row?.consensus_side : item.vote === verdict);
-    box.setAttribute("stroke", on ? "#F28C28" : WHEEL_COLORS[i]);
-    box.setAttribute("stroke-width", on ? "3" : "1.5");
-  });
+  set("trades-count", wins + "W / " + losses + "L");
+
   const host = $("desk-log");
   if (host) {
-    host.innerHTML = log.length ? log.map((item, index) => {
+    host.innerHTML = log.length ? log.slice(0, 18).map((item, index) => {
       const reason = item.reason || "—";
       let kind = "aguardar";
-      let label = "AGUARDAR";
-      if (item.result === "WIN") { kind = "win"; label = "WIN"; }
-      else if (item.result === "LOSS") { kind = "loss"; label = "LOSS"; }
-      else if (item.direction === "COMPRA") { kind = "compra"; label = "COMPRA"; }
-      else if (item.direction === "VENDA") { kind = "venda"; label = "VENDA"; }
-      else if (/^PAUSA:/.test(reason)) { kind = "bloq"; label = "PAUSA"; }
-      else if (/^RETORNO:/.test(reason)) { kind = "win"; label = "RETORNO"; }
-      else if (/bloqueado|quarentena|E<=0|stop diário|limite/.test(reason)) { kind = "bloq"; label = "BLOQ"; }
-      const when = item.decided_at_ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(item.decided_at_ms)) : "—";
-      const right = item.result === "WIN" || item.result === "LOSS" ? (item.result === "WIN" ? "win" : "loss") : (item.action === "ENTER" ? "stake" : "skip");
-      return `<div class="log-row ${index === 0 ? "on" : ""}" data-symbol="${item.symbol || ""}"><span class="k">${when}</span><span class="badge-mini ${kind}">${label}</span><span><b>${item.symbol || "—"}</b><div class="k">${reason}</div></span><b class="${right === "win" ? "up" : right === "loss" ? "down" : "k"}">${right}</b></div>`;
+      let label = "SCAN";
+      let agentTag = "SCOUT";
+      let agentColor = "#38e8ff";
+      if (item.result === "WIN") { kind = "win"; label = "WIN"; agentTag = "JOURNAL"; agentColor = "#36f2b3"; }
+      else if (item.result === "LOSS") { kind = "loss"; label = "LOSS"; agentTag = "JOURNAL"; agentColor = "#FF3366"; }
+      else if (item.direction === "COMPRA") { kind = "compra"; label = "COMPRA"; agentTag = "SNIPER"; agentColor = "#00E5FF"; }
+      else if (item.direction === "VENDA") { kind = "venda"; label = "VENDA"; agentTag = "SNIPER"; agentColor = "#fb7185"; }
+      else if (/^PAUSA:/.test(reason)) { kind = "bloq"; label = "PAUSA"; agentTag = "RISK"; agentColor = "#a78bfa"; }
+      else if (/^RETORNO:/.test(reason)) { kind = "win"; label = "RETORNO"; agentTag = "CHIEF"; agentColor = "#4ade80"; }
+      else if (/bloqueado|quarentena|E<=0|stop diário|limite/.test(reason)) { kind = "bloq"; label = "VETO"; agentTag = "RISK"; agentColor = "#c084fc"; }
+      const when = item.decided_at_ms ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(item.decided_at_ms)) : "—";
+      return '<div class="log-row ' + (index === 0 ? "on" : "") + '" data-symbol="' + (item.symbol || "") + '"><span class="log-tm">' + when + '</span><span class="log-ag" style="color:' + agentColor + '">' + agentTag + '</span><span class="badge-mini ' + kind + '">' + label + '</span><span class="log-msg"><b>' + shortAsset(item.symbol || "—") + "</b> " + reason + "</span></div>";
     }).join("") : "<div class='log-empty k'>Sem linhas no diário.<br>Sinais recusados aparecem aqui.</div>";
     set("log-count", String(log.length));
   }
 }
 
-function paintWheelArc(results) {
-  const host = $("wheel-results");
-  if (!host) return;
-  if (!results.length) {
-    host.innerHTML = "";
-    return;
-  }
-  const c = WHEEL_C;
-  const r = 214;
-  const step = (Math.PI * 2) / results.length;
-  host.innerHTML = results.map((result, i) => {
-    const a0 = -Math.PI / 2 + i * step + 0.02;
-    const a1 = a0 + step - 0.04;
-    const x0 = c + Math.cos(a0) * r;
-    const y0 = c + Math.sin(a0) * r;
-    const x1 = c + Math.cos(a1) * r;
-    const y1 = c + Math.sin(a1) * r;
-    const large = a1 - a0 > Math.PI ? 1 : 0;
-    const color = result === "WIN" ? "#00C27A" : "#E5484D";
-    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" fill="none" stroke="${color}" stroke-width="16"/>`;
-  }).join("");
-}
+function paintWheelArc() {}
 
 function openTrace(trace, title) {
-  if (!trace) return;
-  $("sheet-title").textContent = title || "Rastro";
-  const votes = (trace.votes || []).map((item) => `<div class="flag"><span>${item.name}<br><span class="k">${item.reason || ""}</span></span><b>${item.vote}</b></div>`).join("");
-  const stages = (trace.stages || []).map((item) => `<div class="flag"><span>${item.id}. ${item.name}</span><b>${item.pass ? "passa" : "veta"}</b></div><p class="k">${item.detail || ""}</p>`).join("");
-  $("sheet-body").innerHTML = `<p><b>${trace.final || "AGUARDAR"}</b> · ${trace.reason || "—"}</p><p class="k">rede p=${trace.nn_p == null ? "—" : Number(trace.nn_p).toFixed(2)} · consenso ${trace.consensus == null ? "—" : Number(trace.consensus).toFixed(2)}</p>${stages}${votes}`;
+  $("sheet-title").textContent = "Decisão · " + title;
+  if (!trace) {
+    $("sheet-body").innerHTML = "<p class='k'>Sem traço salvo para esta linha.</p>";
+    $("sheet").classList.remove("hidden");
+    return;
+  }
+  const votes = (trace.votes || []).map((item) => '<div class="flag"><span>' + item.name + "</span><b>" + (item.vote || "—") + " " + (item.strength == null ? "" : Number(item.strength).toFixed(2)) + "</b></div>").join("");
+  const stages = (trace.stages || []).map((item) => '<div class="flag"><span>' + item.id + ". " + item.name + "</span><b>" + (item.pass ? "passa" : "veta") + '</b></div><p class="k">' + (item.detail || "") + "</p>").join("");
+  $("sheet-body").innerHTML = "<p><b>" + (trace.final || "AGUARDAR") + "</b> · " + (trace.reason || "—") + '</p><p class="k">rede p=' + (trace.nn_p == null ? "—" : Number(trace.nn_p).toFixed(2)) + " · consenso " + (trace.consensus == null ? "—" : Number(trace.consensus).toFixed(2)) + "</p>" + stages + votes;
   $("sheet").classList.remove("hidden");
 }
 
@@ -1854,6 +2027,8 @@ function bindDesk() {
       openTrace(row?.trace, state.symbol);
       return;
     }
+    const btab = event.target.closest("[data-btab]")?.dataset.btab;
+    if (btab) { state.bottomTab = btab; paintBottomStrip(); return; }
     const logRow = event.target.closest(".log-row");
     if (logRow) {
       const traces = state.payload?.traces || [];
