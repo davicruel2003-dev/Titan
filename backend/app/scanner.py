@@ -13,6 +13,12 @@ from .auto_paper import (
 from .chart_tools import usefulness
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
+from .filter_monitor import record_filter_observation, settle_due_filter_observations
+from .meta_labeling import (
+    STATISTICAL_SEAL,
+    evaluate_certification_lock,
+    evaluate_meta_label,
+)
 from .probability import expected_value
 from .safety import ASSETS, REAL_ORDERS
 
@@ -138,6 +144,11 @@ class Scanner:
             return self.view()
         if getattr(hub, "evolution", None) is not None:
             hub.evolution.ensure_consensus_shadow()
+        if hasattr(hub, "refresh_market_closed_if_stale"):
+            try:
+                hub.refresh_market_closed_if_stale()
+            except Exception:
+                pass
         enabled = bool(hub.auto.store.auto_enabled())
         trades = hub.auto.store.settled_auto_trades()
         open_symbols = {trade["symbol"] for trade in hub.auto.store.open_auto_trades()}
@@ -164,8 +175,24 @@ class Scanner:
             )
         )
         ranked = []
+        meta_snapshot = {}
+        cert_snapshot = {}
         for item in evaluated:
-            ranked.append(self._finalize_one(hub, item, now_ms, enabled))
+            row = self._finalize_one(hub, item, now_ms, enabled)
+            ranked.append(row)
+            sym = row["symbol"]
+            meta_snapshot[sym] = {
+                "meta_decision": row.get("meta_decision"),
+                "meta_label_score": row.get("meta_label_score"),
+                "mtf_confluence": row.get("mtf_confluence"),
+                "regime_state": row.get("regime_state"),
+                "reason": row.get("meta_reason"),
+                "statistical_seal": STATISTICAL_SEAL,
+            }
+            if row.get("cert_lock") is not None:
+                exp_tf = row.get("best_expiry") or "1m"
+                cert_snapshot[f"{sym}:{exp_tf}"] = row["cert_lock"]
+        hub.auto.update_filter_snapshots(meta_snapshot=meta_snapshot, cert_snapshot=cert_snapshot)
         for index, row in enumerate(ranked, start=1):
             row["rank"] = index
         opened = any(row["state"] == "OPERANDO" for row in ranked)
@@ -256,15 +283,19 @@ class Scanner:
         if symbol in closed_set:
             market_closed = True
         closes = {}
+        frames_by_tf = {}
         price = None
         for interval in ("1m", "5m", "15m"):
             frames = hub._frames(symbol, interval)
+            frames_by_tf[interval] = frames
             closes[interval] = [float(candle.close) for candle in frames]
             if interval == "1m" and frames:
                 price = float(frames[-1].close)
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
         if forming and forming.get("close"):
             price = float(forming["close"])
+        if price is not None:
+            settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
         paused = pause_until(trades, symbol, int(now_ms))
         evo = getattr(hub, "evolution", None)
@@ -301,6 +332,24 @@ class Scanner:
         rank_prob = None if p_up_1m is None else max(float(p_up_1m), 1.0 - float(p_up_1m))
         consensus = decision.get("consensus")
         confidence = None if rank_prob is None else abs(rank_prob - 0.5) * 2.0 * float(consensus or 0.0)
+        candidate_dir = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
+        chosen_exp = decision.get("expiry") or "1m"
+        meta_gate = evaluate_meta_label(
+            symbol=symbol,
+            direction=candidate_dir,
+            frames_by_tf=frames_by_tf,
+            primary_interval=chosen_exp if chosen_exp in frames_by_tf else "1m",
+            settled_trades=trades,
+            now_ms=int(now_ms),
+            primary_prob=p_up_1m,
+            consensus=consensus,
+        )
+        cert_frames = frames_by_tf.get(chosen_exp) or hub._frames(symbol, chosen_exp) or frames_by_tf.get("1m") or []
+        cert_lock = evaluate_certification_lock(
+            symbol=symbol,
+            timeframe=chosen_exp,
+            frames=cert_frames,
+        )
         return {
             "symbol": symbol,
             "probs": probs,
@@ -309,12 +358,14 @@ class Scanner:
             "fresh": fresh,
             "paused": paused,
             "has_open": has_open,
-            "market_closed": market_closed,
+            "market_closed": bool(market_closed),
             "trades": trades,
             "decision": decision,
             "rank_prob": rank_prob,
             "confidence": confidence,
             "ev": decision["trace"].get("expectancy"),
+            "meta_gate": meta_gate,
+            "cert_lock": cert_lock,
         }
 
     def _finalize_one(self, hub, item: dict, now_ms: int, enabled: bool) -> dict:
@@ -325,9 +376,11 @@ class Scanner:
         fresh = item["fresh"]
         paused = item["paused"]
         has_open = item["has_open"]
-        market_closed = item["market_closed"]
+        market_closed = bool(item["market_closed"])
         trades = item["trades"]
         decision = item["decision"]
+        meta_gate = item["meta_gate"]
+        cert_lock = item["cert_lock"]
         direction = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
         reason = decision["reason"]
         expiry = decision["expiry"]
@@ -354,12 +407,31 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
+        if enabled and market_closed and price is not None:
+            record_filter_observation(
+                hub.store,
+                decided_at_ms=int(now_ms),
+                symbol=symbol,
+                timeframe=expiry or "1m",
+                direction="COMPRA" if (probs.get("1m") or 0.5) >= 0.5 else "VENDA",
+                stage="VETOED_MARKET_CLOSED",
+                veto_reason="mercado fechado (trava hard TITAN)",
+                meta_label_score=meta_gate.get("meta_label_score"),
+                mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                regime_state=meta_gate.get("regime_state"),
+                cert_positive=cert_lock.get("certified_positive"),
+                cert_expectancy=cert_lock.get("backtest_expectancy"),
+                entry_close=price,
+                horizon=1,
+                trade_id=None,
+            )
         if enabled and direction and state not in ("OPERANDO", "PAUSADO", "FECHADO") and price is not None and fresh:
+            cand_dir = direction
             opened = hub.auto._maybe_open(
                 symbol=symbol,
                 certified_signal="AGUARDAR",
                 certified=False,
-                suggestion=direction,
+                suggestion=cand_dir,
                 fresh=True,
                 source="LIVE_WS",
                 entry_close=price,
@@ -369,15 +441,53 @@ class Scanner:
                 complete=True,
                 has_live_probability=True,
                 market_closed=market_closed,
+                meta_gate=meta_gate,
+                cert_lock=cert_lock,
             )
             if opened.get("opened"):
                 state = "OPERANDO"
                 action = "ENTER"
                 trade_id = opened.get("trade_id")
-                reason = f"{UNCERTIFIED_LABEL} · {direction} · {expiry}"
+                reason = f"{UNCERTIFIED_LABEL} · {cand_dir} · {expiry}"
+                record_filter_observation(
+                    hub.store,
+                    decided_at_ms=int(now_ms),
+                    symbol=symbol,
+                    timeframe=expiry or "1m",
+                    direction=cand_dir,
+                    stage="ENTERED",
+                    veto_reason=None,
+                    meta_label_score=meta_gate.get("meta_label_score"),
+                    mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                    regime_state=meta_gate.get("regime_state"),
+                    cert_positive=cert_lock.get("certified_positive"),
+                    cert_expectancy=cert_lock.get("backtest_expectancy"),
+                    entry_close=price,
+                    horizon=1,
+                    trade_id=trade_id,
+                )
             else:
                 reason = opened.get("reason") or reason
-                direction = None if not opened.get("opened") else direction
+                veto_stage = opened.get("veto_stage")
+                if veto_stage in ("VETOED_META", "VETOED_CERT"):
+                    record_filter_observation(
+                        hub.store,
+                        decided_at_ms=int(now_ms),
+                        symbol=symbol,
+                        timeframe=expiry or "1m",
+                        direction=cand_dir,
+                        stage=veto_stage,
+                        veto_reason=reason,
+                        meta_label_score=meta_gate.get("meta_label_score"),
+                        mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                        regime_state=meta_gate.get("regime_state"),
+                        cert_positive=cert_lock.get("certified_positive"),
+                        cert_expectancy=cert_lock.get("backtest_expectancy"),
+                        entry_close=price,
+                        horizon=1,
+                        trade_id=None,
+                    )
+                direction = None
         if resume_note and state != "PAUSADO":
             self._remember(hub, symbol, int(now_ms), probs, expiry, "SKIP", None, resume_note, None, None)
         self._remember(
@@ -398,7 +508,15 @@ class Scanner:
             "symbol": symbol,
             "state": state,
             "reason": reason,
-            "marketClosed": market_closed,
+            "marketClosed": bool(market_closed),
+            "market_closed": bool(market_closed),
+            "meta_label_score": meta_gate.get("meta_label_score"),
+            "mtf_confluence": meta_gate.get("mtf_confluence"),
+            "regime_state": meta_gate.get("regime_state"),
+            "meta_decision": meta_gate.get("meta_decision"),
+            "meta_reason": meta_gate.get("reason"),
+            "cert_lock": cert_lock,
+            "statistical_seal": STATISTICAL_SEAL,
             "p_up": p_up_1m,
             "p_down": None if p_up_1m is None else 1.0 - float(p_up_1m),
             "probability": item["rank_prob"],

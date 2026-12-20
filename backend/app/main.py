@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .candles import session_day
+from .filter_monitor import build_filter_monitor_report
 from .bridge_routes import build_router as build_bridge_router
 from .http_auth import PasswordGate
 from .probability import monte_carlo
@@ -312,6 +313,15 @@ def build_app(store: Store | None = None) -> FastAPI:
     @app.get("/api/scanner")
     def scanner_state():
         return app.state.hub.scanner.view()
+
+    @app.get("/api/filter-monitor")
+    def filter_monitor():
+        return build_filter_monitor_report(
+            app.state.hub.store,
+            certification_status=app.state.hub.auto._latest_cert,
+            meta_labeling_snapshot=app.state.hub.auto._latest_meta,
+            market_closed_symbols=sorted(getattr(app.state.hub, "market_closed_symbols", None) or set()),
+        )
 
     @app.get("/api/auto/decisions.csv")
     def decisions_csv():

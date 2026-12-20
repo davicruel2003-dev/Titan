@@ -254,6 +254,31 @@ class Store:
               reason TEXT NOT NULL,
               trace_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS filter_observations (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decided_at_ms INTEGER NOT NULL,
+              bucket_ms INTEGER NOT NULL,
+              symbol TEXT NOT NULL,
+              timeframe TEXT NOT NULL,
+              direction TEXT NOT NULL,
+              stage TEXT NOT NULL,
+              veto_reason TEXT,
+              meta_label_score REAL,
+              mtf_score REAL,
+              regime_state TEXT,
+              cert_positive INTEGER,
+              cert_expectancy REAL,
+              entry_close REAL NOT NULL,
+              horizon INTEGER NOT NULL DEFAULT 1,
+              due_at_ms INTEGER NOT NULL,
+              trade_id INTEGER,
+              settled_at_ms INTEGER,
+              exit_close REAL,
+              result TEXT,
+              hypothetical_pnl REAL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_filter_obs_dedup
+              ON filter_observations (symbol, timeframe, bucket_ms, stage);
             """
         )
         self._conn.commit()
@@ -987,5 +1012,74 @@ class Store:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT version, role, parent_version, created_at_ms, metrics_json FROM model_versions ORDER BY created_at_ms"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_filter_observation(self, row: dict) -> int | None:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT OR IGNORE INTO filter_observations (
+                    decided_at_ms, bucket_ms, symbol, timeframe, direction, stage, veto_reason,
+                    meta_label_score, mtf_score, regime_state, cert_positive, cert_expectancy,
+                    entry_close, horizon, due_at_ms, trade_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    int(row["decided_at_ms"]),
+                    int(row["bucket_ms"]),
+                    str(row["symbol"]),
+                    str(row["timeframe"]),
+                    str(row["direction"]),
+                    str(row["stage"]),
+                    row.get("veto_reason"),
+                    None if row.get("meta_label_score") is None else float(row["meta_label_score"]),
+                    None if row.get("mtf_score") is None else float(row["mtf_score"]),
+                    row.get("regime_state"),
+                    row.get("cert_positive"),
+                    None if row.get("cert_expectancy") is None else float(row["cert_expectancy"]),
+                    float(row["entry_close"]),
+                    int(row.get("horizon") or 1),
+                    int(row["due_at_ms"]),
+                    None if row.get("trade_id") is None else int(row["trade_id"]),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid) if cur.rowcount else None
+
+    def open_filter_observations(self, symbol: str | None = None) -> list[dict]:
+        with self._lock:
+            if symbol:
+                rows = self._conn.execute(
+                    "SELECT * FROM filter_observations WHERE result IS NULL AND symbol=? ORDER BY id",
+                    (symbol,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM filter_observations WHERE result IS NULL ORDER BY id"
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def settle_filter_observation(
+        self,
+        obs_id: int,
+        *,
+        result: str,
+        hypothetical_pnl: float,
+        settled_at_ms: int,
+        exit_close: float,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """UPDATE filter_observations
+                   SET result=?, hypothetical_pnl=?, settled_at_ms=?, exit_close=?
+                   WHERE id=? AND result IS NULL""",
+                (result, float(hypothetical_pnl), int(settled_at_ms), float(exit_close), int(obs_id)),
+            )
+            self._conn.commit()
+
+    def filter_observations(self, limit: int = 2000) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM filter_observations ORDER BY id DESC LIMIT ?",
+                (int(limit),),
             ).fetchall()
         return [dict(row) for row in rows]

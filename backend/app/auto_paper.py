@@ -76,6 +76,28 @@ class AutoPaper:
     def __init__(self, store):
         self.store = store
         self.store.ensure_auto()
+        self._market_closed_provider = None
+        self._latest_meta: dict = {}
+        self._latest_cert: dict = {}
+
+    def set_market_closed_provider(self, provider) -> None:
+        self._market_closed_provider = provider
+
+    def is_market_closed(self, symbol: str, market_closed: bool = False) -> bool:
+        if market_closed:
+            return True
+        if self._market_closed_provider is not None:
+            try:
+                return bool(self._market_closed_provider(symbol))
+            except Exception:
+                return False
+        return False
+
+    def update_filter_snapshots(self, meta_snapshot: dict | None = None, cert_snapshot: dict | None = None) -> None:
+        if meta_snapshot is not None:
+            self._latest_meta = dict(meta_snapshot)
+        if cert_snapshot is not None:
+            self._latest_cert = dict(cert_snapshot)
 
     def portfolio_mode(self) -> str:
         return self.store.auto_portfolio_mode()
@@ -165,6 +187,9 @@ class AutoPaper:
             "paper_only": True,
             "real_orders": REAL_ORDERS,
             "live_execution": LIVE_EXECUTION,
+            "statistical_seal": "INCONCLUSIVO — NÃO CERTIFICADO",
+            "meta_labeling": self._latest_meta,
+            "certification_lock": self._latest_cert,
             "note": f"PAPER automático ({portfolio_mode_label(mode)}, teto atual {m_allowed} ativo(s)). Stake fixa de US$ 1. O payout de 80% é suposto e não autenticado. A meta de US$ 1.000 continua bloqueada.",
         }
 
@@ -184,6 +209,8 @@ class AutoPaper:
         complete: bool = True,
         has_live_probability: bool = True,
         market_closed: bool = False,
+        meta_gate: dict | None = None,
+        cert_lock: dict | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
@@ -202,6 +229,8 @@ class AutoPaper:
             complete=complete,
             has_live_probability=has_live_probability,
             market_closed=market_closed,
+            meta_gate=meta_gate,
+            cert_lock=cert_lock,
         )
         return {"settled": settled, "opened": opened}
 
@@ -221,14 +250,52 @@ class AutoPaper:
         complete: bool,
         has_live_probability: bool,
         market_closed: bool = False,
+        meta_gate: dict | None = None,
+        cert_lock: dict | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
         if symbol not in ASSETS:
             return {"opened": False, "reason": "ativo fora da lista"}
-        if market_closed:
-            self.store.audit("auto_skip", {"symbol": symbol, "reason": "mercado fechado"})
-            return {"opened": False, "reason": "mercado fechado"}
+        if self.is_market_closed(symbol, market_closed):
+            self.store.audit(
+                "auto_skip",
+                {
+                    "symbol": symbol,
+                    "reason": "mercado fechado (trava hard TITAN)",
+                    "market_closed": True,
+                },
+            )
+            return {"opened": False, "reason": "mercado fechado (trava hard TITAN)", "market_closed": True}
+        if meta_gate is not None and meta_gate.get("meta_decision") != "ENTER":
+            veto_msg = str(meta_gate.get("reason") or "META_VETO: reprovado no meta-labeling")
+            self.store.audit(
+                "auto_skip",
+                {
+                    "symbol": symbol,
+                    "reason": veto_msg,
+                    "veto_stage": "VETOED_META",
+                    "meta_label_score": meta_gate.get("meta_label_score"),
+                    "regime_state": meta_gate.get("regime_state"),
+                },
+            )
+            return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_META", "meta_gate": meta_gate}
+        if cert_lock is not None and not bool(cert_lock.get("certified_positive")):
+            veto_msg = str(
+                cert_lock.get("veto_reason")
+                or f"CERT_LOCK: expectativa não positiva em {symbol} {interval}"
+            )
+            self.store.audit(
+                "auto_skip",
+                {
+                    "symbol": symbol,
+                    "reason": veto_msg,
+                    "veto_stage": "VETOED_CERT",
+                    "backtest_expectancy": cert_lock.get("backtest_expectancy"),
+                    "backtest_samples": cert_lock.get("backtest_samples"),
+                },
+            )
+            return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_CERT", "cert_lock": cert_lock}
         if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}

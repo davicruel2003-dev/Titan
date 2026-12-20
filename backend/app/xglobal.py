@@ -21,11 +21,12 @@ from .safety import (
 )
 
 CANDLES_URL = f"https://{AGGREGATOR_HOST}/candles"
+SYMBOLS_URL = f"https://{AGGREGATOR_HOST}/symbols"
 
 
 def guard_rest(url: str) -> None:
     parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname != AGGREGATOR_HOST or parsed.path != "/candles":
+    if parsed.scheme != "https" or parsed.hostname != AGGREGATOR_HOST or parsed.path not in ("/candles", "/symbols"):
         raise SafetyError("pedido REST fora do agregador público de candles")
 
 
@@ -129,6 +130,35 @@ async def fetch_candles(
             candles.append(candle)
     candles.sort(key=lambda c: c.open_time_ms)
     return candles
+
+
+async def fetch_symbols_metadata(client: httpx.AsyncClient) -> dict[str, dict]:
+    """Busca metadados públicos dos ativos na XGlobal (/symbols?slot=mybroker-8), incluindo marketClosed."""
+    guard_rest(SYMBOLS_URL)
+    response = await client.get(SYMBOLS_URL, params={"slot": SLOT}, timeout=15)
+    if response.status_code == 401:
+        raise SafetyError("401 no agregador — sem tentativa de contorno")
+    response.raise_for_status()
+    body = response.json()
+    rows = body if isinstance(body, list) else (body.get("data") if isinstance(body, dict) else None)
+    if not isinstance(rows, list):
+        raise SafetyError("resposta de /symbols sem lista de ativos")
+    meta: dict[str, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ticker = str(row.get("ticker") or row.get("symbol") or "").strip()
+        if not ticker:
+            continue
+        meta[ticker] = {
+            "ticker": ticker,
+            "name": str(row.get("name") or ticker),
+            "marketClosed": bool(row.get("marketClosed", False)),
+            "active": bool(row.get("active", True)),
+            "type": row.get("type"),
+            "subType": row.get("subType"),
+        }
+    return meta
 
 
 class XGlobalSocket:

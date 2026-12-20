@@ -21,7 +21,8 @@ from .probability import latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
 from .scanner import Scanner
-from .xglobal import XGlobalSocket, fetch_candles
+from .filter_monitor import settle_due_filter_observations
+from .xglobal import XGlobalSocket, fetch_candles, fetch_symbols_metadata
 
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
@@ -84,6 +85,10 @@ class Hub:
         self.scanner = Scanner()
         self._tool_context = {}
         self._stop_scan = False
+        self.market_closed_symbols: set[str] = set()
+        self._symbols_meta: dict[str, dict] = {}
+        self._symbols_meta_ts: float = 0.0
+        self.auto.set_market_closed_provider(lambda sym: sym in self.market_closed_symbols)
 
     def on_status(self, status: str) -> None:
         self.status = status
@@ -244,29 +249,72 @@ class Hub:
                     )
         self._auto_consider(candle, decision, fresh)
 
+    def refresh_market_closed_if_stale(self, ttl_s: float = 30.0, force: bool = False) -> set[str]:
+        """Atualiza metadados marketClosed da XGlobal (/symbols?slot=mybroker-8) com TTL curto."""
+        now_m = time.monotonic()
+        if not force and self._symbols_meta_ts and (now_m - self._symbols_meta_ts) < ttl_s:
+            return self.market_closed_symbols
+        if os.environ.get("TITAN_CONNECT", "1") != "1":
+            self._symbols_meta_ts = now_m
+            return self.market_closed_symbols
+        import httpx
+
+        async def _fetch():
+            async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+                return await fetch_symbols_metadata(client)
+
+        try:
+            meta = asyncio.run(_fetch())
+        except RuntimeError:
+            # Já existe event loop na thread atual; agenda sem bloquear
+            return self.market_closed_symbols
+        except Exception as exc:
+            self.store.audit("symbols_meta_error", {"error": type(exc).__name__})
+            return self.market_closed_symbols
+        self._apply_symbols_meta(meta)
+        return self.market_closed_symbols
+
+    async def refresh_market_closed_async(self, force: bool = False, ttl_s: float = 30.0) -> set[str]:
+        now_m = time.monotonic()
+        if not force and self._symbols_meta_ts and (now_m - self._symbols_meta_ts) < ttl_s:
+            return self.market_closed_symbols
+        if os.environ.get("TITAN_CONNECT", "1") != "1":
+            self._symbols_meta_ts = now_m
+            return self.market_closed_symbols
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+                meta = await fetch_symbols_metadata(client)
+            self._apply_symbols_meta(meta)
+        except Exception as exc:
+            self.store.audit("symbols_meta_error", {"error": type(exc).__name__})
+        return self.market_closed_symbols
+
+    def _apply_symbols_meta(self, meta: dict[str, dict]) -> None:
+        self._symbols_meta = dict(meta)
+        self._symbols_meta_ts = time.monotonic()
+        self.market_closed_symbols = {
+            sym for sym, info in meta.items() if bool(info.get("marketClosed"))
+        }
+
     def _auto_consider(self, candle: Candle, decision: dict, fresh: bool) -> None:
-        panel = {row["symbol"]: row for row in self.probability_panel("1m")["rows"]}
-        row = panel.get(candle.symbol) or {}
-        live = bool(row.get("live_probability"))
-        dec_signal = decision.get("signal")
-        suggestion = row.get("model_suggestion") if live else "AGUARDAR"
-        if suggestion not in ("COMPRA", "VENDA") and dec_signal in ("COMPRA", "VENDA"):
-            suggestion = dec_signal
-            live = True
-        self.auto.on_candle(
+        # Liquida observações sombra do monitor de filtros (impacto ZERO na banca)
+        settle_due_filter_observations(
+            self.store,
             symbol=candle.symbol,
-            certified_signal=decision.get("signal"),
-            certified=bool(decision.get("approved")),
-            suggestion=suggestion,
-            fresh=bool(fresh),
-            source=candle.source,
-            entry_close=candle.close,
+            exit_close=candle.close,
             now_ms=candle.received_at_ms,
-            interval="1m",
-            horizon=1,
-            complete=bool(candle.complete and candle.integrity_ok),
-            has_live_probability=live,
         )
+        # Com OPERAR desligado (OFF): banca e P&L permanecem 100% congelados
+        if not self.auto.store.auto_enabled():
+            return
+        # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
+        self.auto._settle_due(candle.symbol, candle.close, candle.received_at_ms, "1m")
+        try:
+            self.scanner.scan(self, candle.received_at_ms, force=True)
+        except Exception:
+            return
 
     def _touch_experimental(self, candle: Candle) -> None:
         bars = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
@@ -440,6 +488,7 @@ class Hub:
         while not self._stop_scan:
             self.loop_ticks = getattr(self, "loop_ticks", 0) + 1
             try:
+                await self.refresh_market_closed_async(ttl_s=30.0)
                 if self.auto.store.auto_enabled():
                     await asyncio.to_thread(self._scan_once)
                     await asyncio.sleep(self.scan_cadence_s())
