@@ -199,6 +199,8 @@ def build_filter_monitor_report(
     by_timeframe = {tf: _group_report(items) for tf, items in sorted(by_tf_rows.items())}
 
     mc_rows = [r for r in rows if r.get("stage") == "VETOED_MARKET_CLOSED"]
+    vol_rows = [r for r in rows if "VOL_SPREAD_STRETCHED" in str(r.get("veto_reason") or "")]
+    late_rows = [r for r in rows if "IMPULSE_LATE_CHASE" in str(r.get("veto_reason") or "")]
     return {
         "statistical_seal": STATISTICAL_SEAL,
         "payout_seal": ASSUMED_PAYOUT_LABEL,
@@ -219,4 +221,14 @@ def build_filter_monitor_report(
             "currently_closed_symbols": sorted(set(market_closed_symbols or [])),
         },
         "recent_observations": rows[:30],
+        "volatility_spread_blocks": {
+            "count": len(vol_rows),
+            "shadow": _metrics(vol_rows),
+            "losses_avoided": int(_metrics(vol_rows)["losses"]),
+        },
+        "impulse_late_chase_blocks": {
+            "count": len(late_rows),
+            "shadow": _metrics(late_rows),
+            "losses_avoided": int(_metrics(late_rows)["losses"]),
+        },
     }

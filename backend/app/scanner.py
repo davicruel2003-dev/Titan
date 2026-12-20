@@ -187,6 +187,8 @@ class Scanner:
                 "mtf_confluence": row.get("mtf_confluence"),
                 "regime_state": row.get("regime_state"),
                 "reason": row.get("meta_reason"),
+                "volatility_filter": row.get("volatility_filter"),
+                "impulse_timing": row.get("impulse_timing"),
                 "statistical_seal": STATISTICAL_SEAL,
             }
             if row.get("cert_lock") is not None:
@@ -343,6 +345,7 @@ class Scanner:
             now_ms=int(now_ms),
             primary_prob=p_up_1m,
             consensus=consensus,
+            forming=forming if isinstance(forming, dict) else None,
         )
         cert_frames = frames_by_tf.get(chosen_exp) or hub._frames(symbol, chosen_exp) or frames_by_tf.get("1m") or []
         cert_lock = evaluate_certification_lock(
@@ -516,6 +519,8 @@ class Scanner:
             "meta_decision": meta_gate.get("meta_decision"),
             "meta_reason": meta_gate.get("reason"),
             "cert_lock": cert_lock,
+            "volatility_filter": meta_gate.get("volatility_filter"),
+            "impulse_timing": meta_gate.get("impulse_timing"),
             "statistical_seal": STATISTICAL_SEAL,
             "p_up": p_up_1m,
             "p_down": None if p_up_1m is None else 1.0 - float(p_up_1m),

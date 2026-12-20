@@ -390,3 +390,201 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
     assert REAL_ORDERS == 0
     assert LIVE_EXECUTION == "DISABLED"
     assert MARTINGALE == "1.0x_HARD_BLOCKED"
+
+
+# ---------------------------------------------------------------------------
+# GB-62: filtro de volatilidade/spread esticado + peso dinâmico de timing do impulso
+# ---------------------------------------------------------------------------
+from app.meta_labeling import detect_stretched_volatility, evaluate_impulse_timing
+
+
+def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000):
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
+    return [
+        Candle(
+            symbol=symbol,
+            interval=interval,
+            open_time_ms=start + i * step_ms,
+            open=o,
+            high=h,
+            low=lo,
+            close=c,
+            volume=10.0,
+            source="REST_HISTORICAL",
+            received_at_ms=start + (i + 1) * step_ms,
+        )
+        for i, (o, h, lo, c) in enumerate(bars)
+    ]
+
+
+def _calm_bars(n=40, base=100.0):
+    bars = []
+    prev = base
+    for i in range(n):
+        c = base + 0.3 * math.sin(i * 0.5)
+        bars.append((prev, max(prev, c) + 0.08, min(prev, c) - 0.08, c))
+        prev = c
+    return bars
+
+
+def _up_bars(n=25):
+    up_5m = _make_candles("BTCUSDT.OTC", [100.0 + i * 1.2 for i in range(n)], interval="5m", step_ms=300_000)
+    up_15m = _make_candles("BTCUSDT.OTC", [100.0 + i * 2.5 for i in range(20)], interval="15m", step_ms=900_000)
+    return up_5m, up_15m
+
+
+def test_volatility_spread_filter_vetoes_stretched_candle_and_handles_warmup():
+    # Warm-up gracioso
+    warm = detect_stretched_volatility(_ohlc_candles("BTCUSDT.OTC", _calm_bars(8)), "COMPRA")
+    assert warm["warmup"] is True
+    assert warm["stretched"] is False
+
+    calm = _calm_bars(40)
+    ok = detect_stretched_volatility(_ohlc_candles("BTCUSDT.OTC", calm), "COMPRA")
+    assert ok["stretched"] is False
+    assert ok["range_to_atr"] < 2.2
+
+    # Última vela fechada com range anormal (~10x o normal)
+    prev_close = calm[-1][3]
+    spike = calm + [(prev_close, prev_close + 4.0, prev_close - 0.1, prev_close + 3.8)]
+    frames = _ohlc_candles("BTCUSDT.OTC", spike)
+    vol = detect_stretched_volatility(frames, "COMPRA")
+    assert vol["stretched"] is True
+    assert vol["range_to_atr"] > 2.2
+    assert "VOL_SPREAD_STRETCHED" in vol["reason"]
+
+    up_5m, up_15m = _up_bars()
+    gate = evaluate_meta_label(
+        symbol="BTCUSDT.OTC",
+        direction="COMPRA",
+        frames_by_tf={"1m": frames, "5m": up_5m, "15m": up_15m},
+        primary_interval="1m",
+        primary_prob=0.85,
+        consensus=0.80,
+    )
+    assert gate["meta_decision"] == "VETO"
+    assert "VOL_SPREAD_STRETCHED" in gate["reason"]
+    assert gate["volatility_filter"]["stretched"] is True
+    assert "impulse_timing" in gate
+    assert gate["statistical_seal"] == STATISTICAL_SEAL
+
+    # Expansão intrabar (vela em formação já esticada) também veta
+    calm_frames = _ohlc_candles("BTCUSDT.OTC", calm)
+    forming = {"open": calm[-1][3], "high": calm[-1][3] + 3.5, "low": calm[-1][3] - 0.05, "close": calm[-1][3] + 3.4}
+    intra = detect_stretched_volatility(calm_frames, "COMPRA", forming=forming)
+    assert intra["stretched"] is True
+    assert intra["intrabar_range_to_atr"] > 2.2
+
+
+def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", PASSWORD)
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    hub = Hub(Store(tmp_path / "vol.db"))
+    hub.auto.set_enabled(True)
+    sym = "BTCUSDT.OTC"
+    calm = _calm_bars(60)
+    prev_close = calm[-1][3]
+    spike = calm + [(prev_close, prev_close + 4.0, prev_close - 0.1, prev_close + 3.8)]
+    for c in _ohlc_candles(sym, spike):
+        hub.store.insert_candle(c)
+    last = _ohlc_candles(sym, spike)[-1]
+    now = last.received_at_ms
+    hub.last_rx[sym] = now
+    hub.probability_panel = lambda _i: {
+        "rows": [
+            {
+                "symbol": s,
+                "p_up": 0.85 if s == sym else 0.50,
+                "p_down": 0.15 if s == sym else 0.50,
+                "threshold": 0.55,
+                "suggestion": "COMPRA" if s == sym else "AGUARDAR",
+                "model_suggestion": "COMPRA" if s == sym else "AGUARDAR",
+                "live_probability": True,
+                "band": {"n": 80, "hit_rate": 0.80, "wilson95": [0.70, 0.88]},
+            }
+            for s in ASSETS
+        ]
+    }
+    bal_before = float(hub.store.auto_account()["balance"])
+    gate = evaluate_meta_label(symbol=sym, direction="COMPRA", frames_by_tf={"1m": hub._frames(sym, "1m")}, primary_prob=0.85)
+    hub.scanner.scan(hub, now, force=True)
+    assert float(hub.store.auto_account()["balance"]) == bal_before
+
+    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
+    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
+    rep = build_filter_monitor_report(hub.store)
+    shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
+    assert shadow and shadow[0]["stage"] == "VETOED_META"
+    assert "VOL_SPREAD_STRETCHED" in shadow[0]["veto_reason"]
+    assert rep["volatility_spread_blocks"]["count"] >= 1
+    assert rep["volatility_spread_blocks"]["losses_avoided"] >= 1
+
+    app = build_app(hub.store)
+    with TestClient(app) as client:
+        body = client.get("/api/filter-monitor", headers=_auth()).json()
+    assert body["volatility_spread_blocks"]["count"] >= 1
+    assert sym not in {t["symbol"] for t in hub.store.open_auto_trades()}
+    assert body["statistical_seal"] == STATISTICAL_SEAL
+    assert float(hub.store.auto_account()["balance"]) == bal_before
+
+
+def test_impulse_timing_fresh_onset_outweighs_late_chase_and_vetoes_weak_late_entries():
+    # Warm-up gracioso
+    warm = evaluate_impulse_timing(_ohlc_candles("BTCUSDT.OTC", _calm_bars(5)), "COMPRA")
+    assert warm["stage"] == "WARMUP"
+    assert warm["dynamic_weight"] == 1.0
+
+    # Início fresco: lateralização e primeira barra direcional com corpo saudável
+    fresh_bars = _calm_bars(30)
+    pc = fresh_bars[-1][3]
+    fresh_bars = fresh_bars + [(pc, pc + 0.42, pc - 0.03, pc + 0.38)]
+    fresh = evaluate_impulse_timing(_ohlc_candles("BTCUSDT.OTC", fresh_bars), "COMPRA")
+    assert fresh["stage"] == "FRESH_IMPULSE"
+    assert fresh["dynamic_weight"] > 1.0
+    assert fresh["consecutive_bars"] <= 2
+
+    # Perseguição tardia: 6 barras seguidas de alta com corpos encolhendo e pavio superior crescendo
+    late_bars = _calm_bars(30)
+    pc = late_bars[-1][3]
+    steps = [(0.9, 0.05, 0.85), (0.8, 0.08, 0.72), (0.7, 0.12, 0.58), (0.6, 0.18, 0.45), (0.5, 0.25, 0.32), (0.45, 0.32, 0.22)]
+    o = pc
+    for hi_extra, wick_top, body in steps:
+        c = o + body
+        late_bars.append((o, c + wick_top, o - 0.03, c))
+        o = c
+    late_frames = _ohlc_candles("BTCUSDT.OTC", late_bars)
+    late = evaluate_impulse_timing(late_frames, "COMPRA")
+    assert late["stage"] == "LATE_CHASE"
+    assert late["dynamic_weight"] < 1.0
+    assert late["consecutive_bars"] >= 4
+    assert fresh["dynamic_weight"] > late["dynamic_weight"]
+
+    up_5m, up_15m = _up_bars()
+    gate_late = evaluate_meta_label(
+        symbol="BTCUSDT.OTC",
+        direction="COMPRA",
+        frames_by_tf={"1m": late_frames, "5m": up_5m, "15m": up_15m},
+        primary_prob=0.62,
+        consensus=0.70,
+    )
+    assert gate_late["impulse_timing"]["stage"] == "LATE_CHASE"
+    assert gate_late["meta_decision"] == "VETO"
+    assert gate_late["meta_label_score"] <= gate_late["raw_meta_label_score"]
+
+    gate_fresh = evaluate_meta_label(
+        symbol="BTCUSDT.OTC",
+        direction="COMPRA",
+        frames_by_tf={"1m": _ohlc_candles("BTCUSDT.OTC", fresh_bars), "5m": up_5m, "15m": up_15m},
+        primary_prob=0.62,
+        consensus=0.70,
+    )
+    assert gate_fresh["impulse_timing"]["stage"] == "FRESH_IMPULSE"
+    assert gate_fresh["impulse_weight"] > gate_late["impulse_weight"]
+
+    # VENDA espelhada: início fresco de queda
+    dn_bars = _calm_bars(30)
+    pc = dn_bars[-1][3]
+    dn_bars = dn_bars + [(pc, pc + 0.03, pc - 0.42, pc - 0.38)]
+    dn = evaluate_impulse_timing(_ohlc_candles("BTCUSDT.OTC", dn_bars), "VENDA")
+    assert dn["stage"] == "FRESH_IMPULSE"
+    assert dn["dynamic_weight"] > 1.0

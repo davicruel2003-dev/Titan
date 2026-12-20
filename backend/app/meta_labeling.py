@@ -432,6 +432,7 @@ def evaluate_meta_label(
     primary_prob: float | None = None,
     consensus: float | None = None,
     payout: float = ASSUMED_PAYOUT_RATE,
+    forming: Any = None,
 ) -> dict[str, Any]:
     """Segundo estágio de decisão (Meta-Labeling + MTF 1m/5m/15m + Regime-Change).
 
@@ -443,6 +444,8 @@ def evaluate_meta_label(
     primary_frames = frames_by_tf.get(primary_interval) or frames_by_tf.get("1m") or []
     regime = detect_regime_change(primary_frames, direction)
     rec_wr, streak = _recent_trade_stats(settled_trades, symbol, now_ms)
+    vol = detect_stretched_volatility(primary_frames, direction, forming=forming if primary_interval == "1m" else None)
+    impulse = evaluate_impulse_timing(primary_frames, direction, frames_5m=frames_by_tf.get("5m"))
 
     breakeven = 1.0 / (1.0 + float(payout))
     meta_threshold = round(max(0.54, breakeven), 4)
@@ -457,6 +460,9 @@ def evaluate_meta_label(
             "regime_details": regime,
             "reason": "AGUARDAR: sem direção candidata",
             "warmup": len(primary_frames) < 45,
+            "volatility_filter": vol,
+            "impulse_timing": impulse,
+            "impulse_weight": 1.0,
             "statistical_seal": STATISTICAL_SEAL,
             "payout_seal": PAYOUT_SEAL,
         }
@@ -472,8 +478,16 @@ def evaluate_meta_label(
         penalty = 0.06 * regime["adverse_wick"] + 0.05 * regime["chop_ratio"]
         score = float(np.clip(base_p + 0.05 * mtf["mtf_score"] - penalty, 0.01, 0.99))
 
+    # GB-62: peso dinâmico de timing do impulso aplicado ao score (limitado a [0, 1])
+    raw_score = float(score)
+    weight = float(impulse.get("dynamic_weight") or 1.0)
+    score = float(np.clip(raw_score * weight, 0.0, 1.0))
+
     # Portões de veto em ordem de prioridade (paciência / anti-loss)
-    if regime["regime_veto"]:
+    if vol["stretched"]:
+        decision = "VETO"
+        reason = vol["reason"] or "VOL_SPREAD_STRETCHED: volatilidade/spread esticado — aguardar"
+    elif regime["regime_veto"]:
         decision = "VETO"
         reason = regime["reason"] or f"META_VETO: regime instável ({regime['regime_state']})"
     elif len(mtf["tfs_used"]) >= 2 and (mtf["mtf_score"] < 0.0 or mtf["mtf_state"] == "CONFLICT"):
@@ -482,12 +496,18 @@ def evaluate_meta_label(
     elif consensus is not None and float(consensus) < MIN_CONSENSUS:
         decision = "VETO"
         reason = f"META_VETO: consenso baixo ({float(consensus):.2f} < {MIN_CONSENSUS:.2f}) — aguardar"
+    elif impulse["stage"] == "LATE_CHASE" and score < meta_threshold + 0.06:
+        decision = "VETO"
+        reason = (
+            f"IMPULSE_LATE_CHASE: perseguição tardia do impulso ({impulse['consecutive_bars']} barras seguidas, "
+            f"peso={weight:.2f}, score={score:.2f}) — aguardar preço limpo"
+        )
     elif score < meta_threshold:
         decision = "VETO"
         reason = f"META_VETO: score meta-labeling abaixo do corte ({score:.2f} < {meta_threshold:.2f})"
     else:
         decision = "ENTER"
-        reason = f"META_ENTER: score={score:.2f}, MTF={mtf['mtf_state']}, regime={regime['regime_state']}"
+        reason = f"META_ENTER: score={score:.2f}, MTF={mtf['mtf_state']}, regime={regime['regime_state']}, impulso={impulse['stage']}"
 
     return {
         "meta_decision": decision,
@@ -498,6 +518,10 @@ def evaluate_meta_label(
         "regime_details": regime,
         "reason": reason,
         "warmup": warmup,
+        "raw_meta_label_score": round(raw_score, 4),
+        "volatility_filter": vol,
+        "impulse_timing": impulse,
+        "impulse_weight": round(weight, 4),
         "statistical_seal": STATISTICAL_SEAL,
         "payout_seal": PAYOUT_SEAL,
     }
@@ -596,6 +620,231 @@ def evaluate_certification_lock(
         "holdout": HOLDOUT,
     }
 
+
+
+# ---------------------------------------------------------------------------
+# GB-62: Filtro de volatilidade / spread esticado + peso dinâmico de timing do impulso
+# Estritamente causal: usa apenas velas fechadas reais da XGlobal anteriores/iguais à
+# barra de decisão (zero lookahead, zero dados externos, zero dados sintéticos).
+# ---------------------------------------------------------------------------
+VOL_MIN_BARS = 15
+VOL_RANGE_STRETCH = 2.2
+VOL_EMA_STRETCH = 2.0
+VOL_EMA_RANGE_MIN = 1.3
+IMPULSE_MIN_BARS = 8
+
+
+def _true_ranges(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarray:
+    n = len(close)
+    tr = np.zeros(n, dtype=np.float64)
+    if n == 0:
+        return tr
+    tr[0] = max(float(high[0] - low[0]), 1e-12)
+    for i in range(1, n):
+        tr[i] = max(float(high[i] - low[i]), abs(float(high[i] - close[i - 1])), abs(float(low[i] - close[i - 1])), 1e-12)
+    return tr
+
+
+def _forming_range(forming: Any, prev_close: float) -> float | None:
+    """True range da vela 1m em formação (dados já recebidos até o instante da decisão)."""
+    if not isinstance(forming, dict):
+        return None
+    try:
+        hi = float(forming["high"])
+        lo = float(forming["low"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return max(hi - lo, abs(hi - prev_close), abs(lo - prev_close), 0.0)
+
+
+def detect_stretched_volatility(
+    frames: Sequence[Any],
+    direction: str | None,
+    forming: Any = None,
+) -> dict[str, Any]:
+    """Detecta vela/expansão esticada vs. ATR normal recente (proxy causal de spread esticado).
+
+    Esticado quando:
+      (a) true range da última vela fechada (ou da vela em formação) > 2.2 x mediana do TR das 20 barras anteriores; ou
+      (b) preço esticado > 2.0 ATR além da EMA(5) NA DIREÇÃO da entrada, com range >= 1.3 x ATR mediano.
+    """
+    _t, open_, high, low, close = _extract_ohlc(frames)
+    n = len(close)
+    base = {
+        "stretched": False,
+        "range_to_atr": None,
+        "ema_stretch_atr": None,
+        "intrabar_range_to_atr": None,
+        "median_atr": None,
+        "range_threshold": VOL_RANGE_STRETCH,
+        "ema_threshold": VOL_EMA_STRETCH,
+        "warmup": False,
+        "reason": None,
+    }
+    if n < VOL_MIN_BARS:
+        base["warmup"] = True
+        base["reason"] = "WARMUP"
+        return base
+    sign = _side_sign(direction)
+    tr = _true_ranges(high, low, close)
+    prior = tr[max(0, n - 21): n - 1]
+    med_atr = max(float(np.median(prior)), 1e-12)
+    range_to_atr = float(tr[-1] / med_atr)
+    intrabar = None
+    fr = _forming_range(forming, float(close[-1]))
+    if fr is not None:
+        intrabar = float(fr / med_atr)
+    ema5 = _causal_ema(close, 5)
+    last_close = float(close[-1])
+    if forming and isinstance(forming, dict) and forming.get("close") is not None:
+        try:
+            last_close = float(forming["close"])
+        except (TypeError, ValueError):
+            pass
+    dist = last_close - float(ema5[-1])
+    if sign > 0:
+        ema_stretch = dist / med_atr
+    elif sign < 0:
+        ema_stretch = -dist / med_atr
+    else:
+        ema_stretch = abs(dist) / med_atr
+    eff_range = max(range_to_atr, intrabar or 0.0)
+
+    stretched = False
+    reason = None
+    if eff_range > VOL_RANGE_STRETCH:
+        stretched = True
+        which = "expansão intrabar" if (intrabar is not None and intrabar > range_to_atr) else "vela"
+        reason = f"VOL_SPREAD_STRETCHED: {which} esticada ({eff_range:.2f}x ATR mediano > {VOL_RANGE_STRETCH:.1f}) — aguardar preço normalizar"
+    elif sign != 0 and ema_stretch > VOL_EMA_STRETCH and eff_range >= VOL_EMA_RANGE_MIN:
+        stretched = True
+        reason = f"VOL_SPREAD_STRETCHED: preço esticado {ema_stretch:.2f} ATR além da EMA(5) na direção da entrada (> {VOL_EMA_STRETCH:.1f}) — aguardar pullback"
+    base.update({
+        "stretched": stretched,
+        "range_to_atr": round(range_to_atr, 4),
+        "ema_stretch_atr": round(float(ema_stretch), 4),
+        "intrabar_range_to_atr": None if intrabar is None else round(intrabar, 4),
+        "median_atr": float(f"{med_atr:.8g}"),
+        "reason": reason,
+    })
+    return base
+
+
+def evaluate_impulse_timing(
+    frames: Sequence[Any],
+    direction: str | None,
+    frames_5m: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Peso dinâmico de timing do impulso (causal, sequência 1m + contexto 5m).
+
+    - FRESH_IMPULSE: 1–2 barras na direção após pausa/contramovimento, corpo saudável, não esticado.
+    - CLEAN_PEAK: rejeição limpa no extremo do swing (pavio de rejeição) fechando na direção.
+    - MID_STRETCH: 3 barras seguidas ou distância moderada da EMA.
+    - LATE_CHASE: 4+ barras seguidas já esticadas, ou corpo encolhendo/pavio adverso crescendo longe da EMA.
+    """
+    _t, open_, high, low, close = _extract_ohlc(frames)
+    n = len(close)
+    sign = _side_sign(direction)
+    out = {
+        "stage": "NEUTRAL",
+        "dynamic_weight": 1.0,
+        "consecutive_bars": 0,
+        "ema_stretch_atr": None,
+        "body_ratio": None,
+        "adverse_wick": None,
+        "rejection_wick": None,
+        "tf5m_aligned": None,
+        "warmup": False,
+    }
+    if n < IMPULSE_MIN_BARS or sign == 0:
+        out["warmup"] = n < IMPULSE_MIN_BARS
+        if n < IMPULSE_MIN_BARS:
+            out["stage"] = "WARMUP"
+        return out
+
+    tr = _true_ranges(high, low, close)
+    prior = tr[max(0, n - 21): n - 1]
+    med_atr = max(float(np.median(prior)), 1e-12)
+    ema5 = _causal_ema(close, 5)
+    ema_stretch = float(sign * (float(close[-1]) - float(ema5[-1])) / med_atr)
+
+    dirs = np.sign(close - open_)
+    consecutive = 0
+    for i in range(n - 1, -1, -1):
+        if int(dirs[i]) == sign:
+            consecutive += 1
+        else:
+            break
+
+    def _ratios(i: int) -> tuple[float, float, float]:
+        br = max(float(high[i] - low[i]), 1e-12)
+        body = abs(float(close[i] - open_[i])) / br
+        upper = float(high[i] - max(open_[i], close[i])) / br
+        lower = float(min(open_[i], close[i]) - low[i]) / br
+        adverse = upper if sign > 0 else lower
+        rejection = lower if sign > 0 else upper
+        return body, adverse, rejection
+
+    body, adverse, rejection = _ratios(n - 1)
+
+    # Corpo encolhendo / pavio adverso crescendo ao longo da sequência
+    shrinking = False
+    wick_growing = False
+    if consecutive >= 3:
+        bodies = [_ratios(i)[0] for i in range(n - consecutive, n)]
+        wicks = [_ratios(i)[1] for i in range(n - consecutive, n)]
+        shrinking = bodies[-1] < bodies[0] * 0.7
+        wick_growing = wicks[-1] > wicks[0] + 0.15
+
+    # Extremo do swing recente (20 barras) — rejeição limpa
+    look = min(20, n)
+    if sign > 0:
+        at_extreme = float(low[-1]) <= float(np.min(low[n - look: n - 1])) + 0.10 * med_atr
+    else:
+        at_extreme = float(high[-1]) >= float(np.max(high[n - look: n - 1])) - 0.10 * med_atr
+    last_dir_ok = int(dirs[-1]) == sign or rejection >= 0.5
+    clean_peak = bool(at_extreme and rejection >= 0.45 and last_dir_ok and ema_stretch < 1.2 and consecutive <= 2)
+
+    # Contexto 5m: EMA5 vs EMA15 no 5m alinhado à direção
+    tf5 = None
+    if frames_5m:
+        _t5, _o5, _h5, _l5, c5 = _extract_ohlc(frames_5m)
+        if len(c5) >= 15:
+            e_f = _causal_ema(c5, 5)
+            e_s = _causal_ema(c5, 15)
+            tf5 = bool(sign * float(e_f[-1] - e_s[-1]) > 0)
+
+    if clean_peak:
+        stage, weight = "CLEAN_PEAK", 1.12
+    elif consecutive >= 4 and (
+        (ema_stretch >= 1.4 and (shrinking or wick_growing or adverse >= 0.40)) or ema_stretch >= 2.0
+    ):
+        stage, weight = "LATE_CHASE", 0.75
+    elif consecutive >= 3 and ema_stretch >= 1.5 and (shrinking or wick_growing or adverse >= 0.35):
+        stage, weight = "LATE_CHASE", 0.78
+    elif consecutive in (1, 2) and body >= 0.45 and adverse <= 0.35 and -0.5 <= ema_stretch <= 1.6:
+        stage, weight = "FRESH_IMPULSE", 1.10
+    elif consecutive >= 3 or ema_stretch >= 1.2:
+        stage, weight = "MID_STRETCH", 0.90
+    else:
+        stage, weight = "NEUTRAL", 1.0
+
+    if tf5 is True and stage in ("FRESH_IMPULSE", "CLEAN_PEAK"):
+        weight += 0.03
+    elif tf5 is False and stage in ("LATE_CHASE", "MID_STRETCH"):
+        weight -= 0.03
+
+    out.update({
+        "stage": stage,
+        "dynamic_weight": round(float(weight), 4),
+        "consecutive_bars": int(consecutive),
+        "ema_stretch_atr": round(ema_stretch, 4),
+        "body_ratio": round(body, 4),
+        "adverse_wick": round(adverse, 4),
+        "rejection_wick": round(rejection, 4),
+        "tf5m_aligned": tf5,
+    })
+    return out
 
 def governance_snapshot() -> dict[str, Any]:
     return {
