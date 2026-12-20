@@ -934,13 +934,36 @@ function tradeLine(trade) {
   return `<div class="flag"><span>${trade.symbol} ${trade.direction}${label}</span><b>${trade.result || "aberta"}</b></div>`;
 }
 
+let autoToggleBusy = false;
 async function setAuto(enabled) {
-  await api("/api/auto", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled }),
-  });
-  await refresh();
+  if (autoToggleBusy) return;
+  autoToggleBusy = true;
+  try {
+    const result = await api("/api/auto", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    if (result && typeof result.enabled === "boolean") {
+      if (!state.payload) state.payload = {};
+      state.payload.auto = result;
+      paintOperarState();
+    }
+    await refresh();
+  } catch (err) {
+    const note = $("desk-portfolio-note");
+    if (note) note.textContent = "Não foi possível " + (enabled ? "ligar" : "desligar") + " o OPERAR: " + (err && err.message ? err.message : "erro");
+  } finally {
+    autoToggleBusy = false;
+  }
+}
+async function toggleAutoFromDock() {
+  const on = autoBook().enabled === true;
+  const wasOperar = state.view === "operar";
+  if (state.view !== "operar") go("operar");
+  // OFF -> always turn ON. ON -> turn OFF only when already on the OPERAR screen (else just navigate back).
+  if (!on) await setAuto(true);
+  else if (wasOperar) await setAuto(false);
 }
 
 async function setPortfolioMode(portfolio_mode) {
@@ -1582,16 +1605,12 @@ function pctText(value) {
 }
 
 const ROSTER_AGENTS = [
-  { id: "CHIEF", label: "CHIEF", color: "#c084fc", glow: "rgba(192,132,252,0.55)", light: "#f3e8ff", dark: "#6b21a8" },
-  { id: "SCOUT", label: "SCOUT", color: "#38e8ff", glow: "rgba(56,232,255,0.55)", light: "#e0faff", dark: "#0e7490" },
-  { id: "TREND", label: "TREND", color: "#60a5fa", glow: "rgba(96,165,250,0.55)", light: "#dbeafe", dark: "#1d4ed8" },
-  { id: "MOMENT", label: "MOMENT", color: "#fde047", glow: "rgba(253,224,71,0.55)", light: "#fef9c3", dark: "#a16207" },
-  { id: "SNIPER", label: "SNIPER", color: "#fb7185", glow: "rgba(251,113,133,0.55)", light: "#ffe4e6", dark: "#be123c" },
-  { id: "RISK", label: "RISK", color: "#4ade80", glow: "rgba(74,222,128,0.55)", light: "#dcfce7", dark: "#15803d" },
-  { id: "VETO", label: "VETO", color: "#a78bfa", glow: "rgba(167,139,250,0.55)", light: "#ede9fe", dark: "#5b21b6" },
-  { id: "FLOW", label: "FLOW", color: "#22d3ee", glow: "rgba(34,211,238,0.55)", light: "#cffafe", dark: "#0f766e" },
-  { id: "SIGNAL", label: "SIGNAL", color: "#fdba74", glow: "rgba(253,186,116,0.55)", light: "#ffedd5", dark: "#c2410c" },
-  { id: "JOURNAL", label: "JOURNAL", color: "#818cf8", glow: "rgba(129,140,248,0.55)", light: "#e0e7ff", dark: "#3730a3" },
+  { id: "TREND", label: "TREND", color: "#fb7185", glow: "rgba(251,113,133,0.6)", light: "#ffe4e6", dark: "#be123c" },
+  { id: "RESIST", label: "RESIST", color: "#a78bfa", glow: "rgba(167,139,250,0.6)", light: "#ede9fe", dark: "#5b21b6" },
+  { id: "SUPORT", label: "SUPORT", color: "#4ade80", glow: "rgba(74,222,128,0.6)", light: "#dcfce7", dark: "#15803d" },
+  { id: "SNIPER", label: "SNIPER", color: "#fbbf24", glow: "rgba(251,191,36,0.6)", light: "#fef3c7", dark: "#b45309" },
+  { id: "RADAR", label: "RADAR", color: "#38e8ff", glow: "rgba(56,232,255,0.6)", light: "#e0faff", dark: "#0e7490" },
+  { id: "FLUXO", label: "FLUXO", color: "#f472b6", glow: "rgba(244,114,182,0.6)", light: "#fce7f3", dark: "#be185d" },
 ];
 
 const ASSET_COLORS = {
@@ -1905,10 +1924,10 @@ function paintBottomStrip() {
 function deskHtml() {
   const auto = autoBook();
   const on = Boolean(auto.enabled);
-  const roster = ROSTER_AGENTS.map((a, i) => orbCharacterHtml(a, i, i === 1 || i === 5)).join("");
+  const roster = ROSTER_AGENTS.map((a, i) => orbCharacterHtml(a, i, i === 3 || i === 4)).join("");
   return '<div id="desk-root" class="v2-terminal">'
     + '<header class="v2-topbar">'
-    + '<div class="v2-brand">' + titanMascotSvg() + '<span class="v2-title">TITAN</span><span class="v2-agents-pill"><i class="live-dot"></i>10 agentes · auto</span></div>'
+    + '<div class="v2-brand">' + titanMascotSvg() + '<span class="v2-title">TITAN</span><span class="v2-agents-pill"><i class="live-dot"></i>6 agentes · auto</span></div>'
     + '<div class="v2-top-actions"><span class="v2-clock" id="desk-clock">' + deskClock() + '</span>'
     + '<button type="button" class="btn mode-toggle ' + (on ? "op-on" : "op-off") + '" id="auto-toggle" aria-pressed="' + (on ? "true" : "false") + '">' + (on ? "OPERAR · ON" : "DESLIGAR · OFF") + "</button>"
     + '<button type="button" class="btn solid mode-toggle hidden" id="go-sim">Simular</button></div></header>'
@@ -1942,12 +1961,12 @@ function deskHtml() {
     + '<div class="pf-grid"><div><span class="k">ROI</span><b id="equity-roi">+0.00%</b></div><div><span class="k">Stack</span><b>1.00×</b></div><div><span class="k">Escaneados</span><b id="equity-scanned">10</b></div><div><span class="k">Risco máx</span><b>20%</b></div></div>'
     + '<div class="signal-gauge" id="signal-gauge"><svg viewBox="0 0 120 70" aria-hidden="true"><path d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#1f2636" stroke-width="9" stroke-linecap="round"/><path id="signal-arc" d="M12 62 A48 48 0 0 1 108 62" fill="none" stroke="#00E5FF" stroke-width="9" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg><div><div class="k">SIGNAL 0–100</div><b id="signal-score">—</b> <span class="k" id="signal-asset">—</span></div></div></div>'
     + '<div class="pf-curve-wrap"><svg class="equity-curve" id="equity-curve" viewBox="0 0 300 112" preserveAspectRatio="none" role="img" aria-label="Curva do saldo paper"></svg></div></div></section>'
-    + '<section class="v2-card v2-roster-card"><div class="v2-roster-head"><span class="k">TITAN WHEEL · 10 AGENTES</span><span class="v2-roster-feed" id="agent-feed">RISK / 20% cap · 1m OTC</span></div>'
-    + '<div class="agent-roster" id="agent-roster" role="list" aria-label="10 agentes TITAN">' + roster + "</div></section>"
+    + '<section class="v2-card v2-roster-card"><div class="v2-roster-head"><span class="k">TITAN WHEEL · 6 AGENTES</span><span class="v2-roster-feed" id="agent-feed">RISK / 20% cap · 1m OTC</span></div>'
+    + '<div class="agent-roster" id="agent-roster" role="list" aria-label="6 agentes TITAN">' + roster + "</div></section>"
     + '<section class="v2-tri-grid">'
     + '<div class="v2-card v2-panel"><div class="v2-panel-head"><b>Posições</b><span class="k">Depth · OTC</span></div><div class="ob-cols"><span>Ativo</span><span>Lado</span><span>Valor</span></div><div id="desk-positions" class="ob-body"></div></div>'
     + '<div class="v2-card v2-panel"><div class="v2-panel-head"><b>Histórico</b><span class="k" id="trades-count">Paper</span></div><div class="ob-cols"><span>Ativo</span><span>PnL</span><span>Hora</span></div><div id="desk-trades" class="ob-body"></div></div>'
-    + '<div class="v2-card v2-panel log-card"><div class="v2-panel-head"><b>TITAN / log</b><span class="v2-log-badge"><i class="live-dot"></i><span id="log-count">0</span> · 10 agentes</span></div><div id="desk-log"><div class="log-empty k">Sem linhas no diário.</div></div></div></section>'
+    + '<div class="v2-card v2-panel log-card"><div class="v2-panel-head"><b>TITAN / log</b><span class="v2-log-badge"><i class="live-dot"></i><span id="log-count">0</span> · 6 agentes</span></div><div id="desk-log"><div class="log-empty k">Sem linhas no diário.</div></div></div></section>'
     + '<section class="v2-card v2-bottom-bar"><div class="v2-btabs-head"><div class="v2-btabs" id="desk-bottom-tabs">'
     + '<button type="button" data-btab="positions" class="on">Posições</button><button type="button" data-btab="risk">Limites de risco</button><button type="button" data-btab="history">Histórico</button><button type="button" data-btab="flow">Fluxo</button></div>'
     + '<span class="v2-veto-tag">RISK · <b>Veto ativo</b></span></div><div class="v2-bmetrics" id="desk-bottom-metrics"></div></section></div>';
@@ -2172,11 +2191,413 @@ function paintOperarState() {
   }
 }
 
+
+// ==== GB-59 choreography: roster orbs jump onto the chart, draw their glowing mark, and bounce back ====
+const CHOREO_ROLES = {
+  TREND: { act: "trend", label: "TENDÊNCIA", color: "#fb7185" },
+  RESIST: { act: "resist", label: "RESISTÊNCIA", color: "#c4b5fd" },
+  SUPORT: { act: "support", label: "SUPORTE", color: "#4ade80" },
+  SNIPER: { act: "sniper", label: "MIRA", color: "#fbbf24" },
+  RADAR: { act: "scout", label: "RADAR", color: "#38e8ff" },
+  FLUXO: { act: "flow", label: "FLUXO", color: "#f472b6" },
+};
+const CHOREO_ORDER = ["TREND", "RESIST", "SUPORT", "SNIPER", "RADAR", "FLUXO"];
+const choreo = { started: false, idx: 0, timers: [], fly: null, layer: null, busy: false, symbol: null };
+
+function choreoReduced() {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function choreoLater(fn, ms) {
+  const id = setTimeout(fn, ms);
+  choreo.timers.push(id);
+  return id;
+}
+
+function choreoEnsureDom() {
+  const stage = document.querySelector(".v2-chart-stage");
+  if (stage && !stage.querySelector(".choreo-marks")) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "choreo-marks");
+    svg.setAttribute("aria-hidden", "true");
+    stage.appendChild(svg);
+  }
+  if (!choreo.layer) {
+    const layer = document.createElement("div");
+    layer.className = "choreo-layer";
+    layer.setAttribute("aria-hidden", "true");
+    layer.innerHTML = '<i class="choreo-trail t1"></i><i class="choreo-trail t2"></i><i class="choreo-trail t3"></i>'
+      + '<div class="choreo-fly"><div class="agent-orb"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div></div>';
+    document.body.appendChild(layer);
+    choreo.layer = layer;
+    choreo.fly = layer.querySelector(".choreo-fly");
+    choreo.trails = Array.from(layer.querySelectorAll(".choreo-trail"));
+  }
+  return stage;
+}
+
+function choreoChartGeom() {
+  const stage = document.querySelector(".v2-chart-stage");
+  if (!stage || !liveChart || !liveSeries) return null;
+  const rect = stage.getBoundingClientRect();
+  if (rect.width < 80 || rect.height < 60) return null;
+  let bars = (state.candles && state.candles.length ? state.candles : displayBars()) || [];
+  bars = bars.filter((b) => b && Number.isFinite(b.high) && Number.isFinite(b.low) && Number.isFinite(b.close));
+  if (state.forming && state.forming.symbol === state.symbol && bars.length && state.forming.open_time_ms > bars[bars.length - 1].open_time_ms) {
+    bars = bars.concat([state.forming]);
+  }
+  if (bars.length < 6) return null;
+  const pts = [];
+  bars.slice(-60).forEach((b) => {
+    let x = null;
+    try { x = liveChart.timeScale().timeToCoordinate(axisTime(b.open_time_ms)); } catch (err) { x = null; }
+    if (x == null || !Number.isFinite(x)) return;
+    const yh = liveSeries.priceToCoordinate(b.high);
+    const yl = liveSeries.priceToCoordinate(b.low);
+    const yc = liveSeries.priceToCoordinate(b.close);
+    const yo = liveSeries.priceToCoordinate(b.open);
+    if ([yh, yl, yc, yo].some((v) => v == null || !Number.isFinite(v))) return;
+    pts.push({ x, yh, yl, yc, yo, b });
+  });
+  let paneW = rect.width - 56;
+  try { const w = liveChart.timeScale().width(); if (Number.isFinite(w) && w > 40) paneW = w; } catch (err) { /* older build */ }
+  const visible = pts.filter((p) => p.x >= 4 && p.x <= paneW - 2);
+  const use = (visible.length >= 6 ? visible : pts).slice(-30);
+  if (use.length < 6) return null;
+  const top = Math.min(...use.map((p) => p.yh));
+  const bot = Math.max(...use.map((p) => p.yl));
+  return { stage, rect, pts: use, paneW, top, bot, first: use[0], last: use[use.length - 1] };
+}
+
+function choreoSlot(id) {
+  const slot = document.querySelector('.agent-slot[data-agent="' + id + '"]');
+  if (!slot) return null;
+  const orb = slot.querySelector(".agent-orb") || slot;
+  const r = orb.getBoundingClientRect();
+  return { slot, x: r.left + r.width / 2, y: r.top + r.height / 2, size: r.width };
+}
+
+function svgEl(name, attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+  Object.keys(attrs || {}).forEach((k) => el.setAttribute(k, attrs[k]));
+  return el;
+}
+
+function choreoPill(g, x, y, text, color, paneW) {
+  const w = text.length * 6.2 + 14;
+  const px = Math.max(4, Math.min(paneW - w - 4, x - w / 2));
+  const py = Math.max(4, y);
+  const pill = svgEl("g", { class: "ch-pill" });
+  pill.appendChild(svgEl("rect", { x: px, y: py, width: w, height: 16, rx: 8, fill: "rgba(11,14,20,0.86)", stroke: color, "stroke-width": 1.2 }));
+  const t = svgEl("text", { x: px + w / 2, y: py + 11.2, "text-anchor": "middle", fill: color, "font-size": 8.5, "font-weight": 800, "font-family": "ui-monospace, Menlo, monospace", "letter-spacing": 0.6 });
+  t.textContent = text;
+  pill.appendChild(t);
+  g.appendChild(pill);
+}
+
+function choreoDraw(role, g, G, color) {
+  const act = role.act;
+  g.pts = G.pts; g.last = G.last; g.top = G.top; g.bot = G.bot; g.paneW = G.paneW;
+  const pts = g.pts;
+  const last = g.last;
+  const x0 = pts[0].x;
+  const x1 = last.x;
+  const midY = (g.top + g.bot) / 2;
+  g.tip = { x: last.x, y: last.yc };
+  const glow = 'drop-shadow(0 0 4px ' + color + ') drop-shadow(0 0 9px ' + color + ')';
+
+  if (act === "trend") {
+    // swing points: lows if rising, highs if falling, across real visible candles
+    const rising = last.b.close >= pts[0].b.close;
+    let a = pts[0], b = last;
+    if (rising) {
+      const half = Math.floor(pts.length / 2);
+      a = pts.slice(0, half).reduce((m, p) => (p.yl > m.yl ? p : m), pts[0]);
+      b = pts.slice(half).reduce((m, p) => (p.yl > m.yl ? p : m), pts[half]);
+    } else {
+      const half = Math.floor(pts.length / 2);
+      a = pts.slice(0, half).reduce((m, p) => (p.yh < m.yh ? p : m), pts[0]);
+      b = pts.slice(half).reduce((m, p) => (p.yh < m.yh ? p : m), pts[half]);
+    }
+    const ay = rising ? a.yl : a.yh;
+    let by = rising ? b.yl : b.yh;
+    const slope = (by - ay) / Math.max(1, b.x - a.x);
+    const ex = Math.min(g.paneW - 4, b.x + 26);
+    const ey = by + slope * (ex - b.x);
+    const line = svgEl("line", { x1: a.x, y1: ay, x2: ex, y2: ey, stroke: color, "stroke-width": 2.4, "stroke-linecap": "round", class: "ch-draw", style: "filter:" + glow });
+    g.el.appendChild(line);
+    const len = Math.hypot(ex - a.x, ey - ay);
+    line.style.strokeDasharray = len;
+    line.style.strokeDashoffset = len;
+    [[a.x, ay], [b.x, by]].forEach(([cx, cy]) => g.el.appendChild(svgEl("circle", { cx, cy, r: 3.2, fill: "#fff", stroke: color, "stroke-width": 1.6, class: "ch-pop" })));
+    for (let i = 0; i < 5; i++) {
+      const k = 0.2 + i * 0.16;
+      g.el.appendChild(svgEl("circle", { cx: a.x + (ex - a.x) * k, cy: ay + (ey - ay) * k, r: 1.8, fill: "#fff", class: "ch-spark", style: "animation-delay:" + (i * 0.18).toFixed(2) + "s" }));
+    }
+    choreoPill(g.el, (a.x + ex) / 2, Math.min(ay, ey) - 24, role.label, color, g.paneW);
+    g.path = (k) => ({ x: a.x + (ex - a.x) * k, y: ay + (ey - ay) * k - 14 });
+    g.tip = { x: ex, y: ey - 14 };
+    return;
+  }
+  if (act === "resist" || act === "support") {
+    const resist = act === "resist";
+    const y = resist ? g.top : g.bot;
+    const sx = Math.max(4, x0 - 6);
+    const ex = Math.min(g.paneW - 4, x1 + 22);
+    const band = svgEl("rect", { x: sx, y: resist ? y - 12 : y, width: ex - sx, height: 12, fill: color, opacity: 0.0, class: "ch-band" });
+    g.el.appendChild(band);
+    const line = svgEl("line", { x1: sx, y1: y, x2: ex, y2: y, stroke: color, "stroke-width": 2.2, "stroke-dasharray": "7 4", class: "ch-draw", style: "filter:" + glow });
+    g.el.appendChild(line);
+    line.style.strokeDasharray = (ex - sx) + " 0";
+    line.dataset.len = String(ex - sx);
+    line.style.strokeDashoffset = String(ex - sx);
+    const touch = pts.filter((p) => Math.abs((resist ? p.yh : p.yl) - y) < 3).slice(0, 4);
+    touch.forEach((p) => g.el.appendChild(svgEl("circle", { cx: p.x, cy: y, r: 3, fill: color, class: "ch-pop" })));
+    choreoPill(g.el, sx + 50, resist ? y + 5 : y - 21, role.label, color, g.paneW);
+    g.path = (k) => ({ x: sx + (ex - sx) * k, y: y + (resist ? -15 : 15) });
+    g.tip = { x: ex, y: y + (resist ? -15 : 15) };
+    return;
+  }
+  if (act === "sniper") {
+    const cx = last.x, cy = last.yc;
+    const grp = svgEl("g", { class: "ch-reticle", style: "transform-origin:" + cx + "px " + cy + "px; filter:" + glow });
+    grp.appendChild(svgEl("circle", { cx, cy, r: 15, fill: "none", stroke: color, "stroke-width": 1.6, "stroke-dasharray": "9 5" }));
+    grp.appendChild(svgEl("circle", { cx, cy, r: 7, fill: "none", stroke: color, "stroke-width": 1.2 }));
+    [[-22, 0, -9, 0], [9, 0, 22, 0], [0, -22, 0, -9], [0, 9, 0, 22]].forEach(([a, b, c, d]) => grp.appendChild(svgEl("line", { x1: cx + a, y1: cy + b, x2: cx + c, y2: cy + d, stroke: color, "stroke-width": 1.6 })));
+    g.el.appendChild(grp);
+    g.el.appendChild(svgEl("circle", { cx, cy, r: 3, fill: "#fff", class: "ch-flash" }));
+    choreoPill(g.el, cx - 26, cy - 38, role.label, color, g.paneW);
+    g.tip = { x: cx, y: cy - 16 };
+    return;
+  }
+  if (act === "scout") {
+    const cx = Math.max(30, x0 + 30), cy = Math.max(26, g.top + 18);
+    const fan = svgEl("g", { class: "ch-radar", style: "transform-origin:" + cx + "px " + cy + "px" });
+    fan.appendChild(svgEl("path", { d: "M" + cx + " " + cy + " L" + (cx + 70) + " " + cy + " A70 70 0 0 0 " + (cx + 50) + " " + (cy - 49) + " Z", fill: color, opacity: 0.22 }));
+    fan.appendChild(svgEl("line", { x1: cx, y1: cy, x2: cx + 70, y2: cy, stroke: color, "stroke-width": 1.8, style: "filter:" + glow }));
+    g.el.appendChild(fan);
+    [18, 36, 54].forEach((r) => g.el.appendChild(svgEl("circle", { cx, cy, r, fill: "none", stroke: color, "stroke-width": 0.8, opacity: 0.45 })));
+    choreoPill(g.el, cx + 8, cy + 20, role.label, color, g.paneW);
+    g.tip = { x: cx, y: cy - 16 };
+    return;
+  }
+  if (act === "moment") {
+    const up = last.b.close >= last.b.open;
+    const cx = last.x - 6;
+    const base = up ? last.yl + 6 : last.yh - 6;
+    for (let i = 0; i < 3; i++) {
+      const yy = up ? base - i * 13 : base + i * 13;
+      const d = up ? "M" + (cx - 9) + " " + (yy + 6) + " L" + cx + " " + yy + " L" + (cx + 9) + " " + (yy + 6)
+        : "M" + (cx - 9) + " " + (yy - 6) + " L" + cx + " " + yy + " L" + (cx + 9) + " " + (yy - 6);
+      g.el.appendChild(svgEl("path", { d, fill: "none", stroke: color, "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round", class: "ch-chev", style: "animation-delay:" + (i * 0.16).toFixed(2) + "s; filter:" + glow }));
+    }
+    choreoPill(g.el, cx - 34, up ? base + 12 : base - 28, role.label, color, g.paneW);
+    g.tip = { x: cx, y: up ? base - 44 : base + 44 };
+    return;
+  }
+  if (act === "flow") {
+    const d = pts.map((p, i) => (i ? "L" : "M") + p.x.toFixed(1) + " " + ((p.yc + p.yo) / 2).toFixed(1)).join(" ");
+    const ribbon = svgEl("path", { d, fill: "none", stroke: color, "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: 0.35, class: "ch-draw" });
+    const core = svgEl("path", { d, fill: "none", stroke: "#e6feff", "stroke-width": 1.6, "stroke-linecap": "round", class: "ch-draw", style: "filter:" + glow });
+    g.el.appendChild(ribbon);
+    g.el.appendChild(core);
+    [ribbon, core].forEach((pth) => { const len = pth.getTotalLength ? pth.getTotalLength() : 400; pth.style.strokeDasharray = len; pth.style.strokeDashoffset = len; });
+    choreoPill(g.el, (x0 + x1) / 2, midY - 30, role.label, color, g.paneW);
+    [0, 0.5].forEach((dl) => g.el.appendChild(svgEl("circle", { cx: last.x, cy: (last.yc + last.yo) / 2, r: 6, fill: "none", stroke: color, "stroke-width": 1.8, class: "ch-sonar", style: "transform-origin:" + last.x + "px " + ((last.yc + last.yo) / 2) + "px; animation-delay:" + dl + "s; filter:" + glow })));
+    g.path = (k) => { const i = Math.min(pts.length - 1, Math.round(k * (pts.length - 1))); return { x: pts[i].x, y: (pts[i].yc + pts[i].yo) / 2 - 16 }; };
+    g.tip = { x: last.x, y: last.yc - 14 };
+    return;
+  }
+  if (act === "signal") {
+    const cx = last.x, cy = last.b.close >= last.b.open ? last.yh : last.yl;
+    [0, 0.45, 0.9].forEach((dl) => g.el.appendChild(svgEl("circle", { cx, cy, r: 6, fill: "none", stroke: color, "stroke-width": 1.8, class: "ch-sonar", style: "transform-origin:" + cx + "px " + cy + "px; animation-delay:" + dl + "s; filter:" + glow })));
+    g.el.appendChild(svgEl("circle", { cx, cy, r: 3.4, fill: color, class: "ch-flash" }));
+    choreoPill(g.el, cx - 30, cy - 40, role.label, color, g.paneW);
+    g.tip = { x: cx, y: cy - 14 };
+    return;
+  }
+  if (act === "chief") {
+    const cx = Math.min(g.paneW - 30, last.x + 4), cy = Math.max(30, Math.min(last.yh, last.yc) - 30);
+    const halo = svgEl("g", { class: "ch-crown", style: "transform-origin:" + cx + "px " + cy + "px" });
+    halo.appendChild(svgEl("circle", { cx, cy, r: 22, fill: "none", stroke: color, "stroke-width": 1.6, "stroke-dasharray": "4 4", style: "filter:" + glow }));
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      halo.appendChild(svgEl("line", { x1: cx + Math.cos(a) * 25, y1: cy + Math.sin(a) * 25, x2: cx + Math.cos(a) * 31, y2: cy + Math.sin(a) * 31, stroke: color, "stroke-width": 1.6, "stroke-linecap": "round" }));
+    }
+    halo.appendChild(svgEl("path", { d: "M" + (cx - 9) + " " + (cy + 5) + " L" + (cx - 9) + " " + (cy - 4) + " L" + (cx - 4.5) + " " + cy + " L" + cx + " " + (cy - 7) + " L" + (cx + 4.5) + " " + cy + " L" + (cx + 9) + " " + (cy - 4) + " L" + (cx + 9) + " " + (cy + 5) + " Z", fill: color, style: "filter:" + glow }));
+    g.el.appendChild(halo);
+    choreoPill(g.el, cx, cy + 26, role.label, color, g.paneW);
+    g.tip = { x: cx, y: cy - 18 };
+    return;
+  }
+  if (act === "journal") {
+    const x = Math.min(g.paneW - 8, last.x + 10);
+    const bar = svgEl("rect", { x: x - 3, y: g.top, width: 6, height: Math.max(10, g.bot - g.top), rx: 3, fill: color, opacity: 0.75, class: "ch-scanbar", style: "filter:" + glow });
+    g.el.appendChild(bar);
+    const chk = svgEl("path", { d: "M" + (x - 16) + " " + midY + " l5 6 l11 -12", fill: "none", stroke: "#fff", "stroke-width": 2.4, "stroke-linecap": "round", "stroke-linejoin": "round", class: "ch-pop", style: "filter:" + glow });
+    g.el.appendChild(chk);
+    choreoPill(g.el, x - 34, g.top + 2, role.label, color, g.paneW);
+    g.tip = { x: x - 14, y: midY - 14 };
+    g.path = (k) => ({ x: x - 14, y: g.top + (g.bot - g.top) * k - 10 });
+  }
+}
+
+function choreoPlaceFly(x, y, scale, rot) {
+  const f = choreo.fly;
+  if (!f) return;
+  const h = (choreo.size || 26) / 2;
+  f.style.transform = "translate3d(" + (x - h).toFixed(1) + "px," + (y - h).toFixed(1) + "px,0) scale(" + scale.toFixed(3) + ") rotate(" + (rot || 0).toFixed(1) + "deg)";
+}
+
+function choreoArc(from, to, k, lift) {
+  const cx = (from.x + to.x) / 2 + (to.x - from.x) * 0.12;
+  const cy = Math.min(from.y, to.y) - lift;
+  const u = 1 - k;
+  return { x: u * u * from.x + 2 * u * k * cx + k * k * to.x, y: u * u * from.y + 2 * u * k * cy + k * k * to.y };
+}
+
+function choreoClearMarks() {
+  document.querySelectorAll(".choreo-marks").forEach((svg) => { svg.innerHTML = ""; });
+}
+
+function choreoHideFly() {
+  if (choreo.layer) choreo.layer.classList.remove("on");
+  document.querySelectorAll(".agent-slot.away").forEach((s) => { s.classList.remove("away"); s.classList.remove("landing"); });
+}
+
+function choreoRun(id) {
+  if (choreo.busy) return;
+  const desk = document.getElementById("desk");
+  if (!desk || desk.classList.contains("hidden") || document.hidden || choreoReduced()) return;
+  const role = CHOREO_ROLES[id];
+  const stage = choreoEnsureDom();
+  const home = choreoSlot(id);
+  const G = choreoChartGeom();
+  if (!role || !stage || !home || !G) return;
+  const svg = stage.querySelector(".choreo-marks");
+  if (!svg) return;
+  svg.setAttribute("viewBox", "0 0 " + G.rect.width + " " + G.rect.height);
+  svg.setAttribute("width", G.rect.width);
+  svg.setAttribute("height", G.rect.height);
+  choreo.busy = true;
+  choreo.symbol = state.symbol;
+  const agent = ROSTER_AGENTS.find((a) => a.id === id) || {};
+  const fly = choreo.fly;
+  fly.style.setProperty("--orb-c", agent.color || role.color);
+  fly.style.setProperty("--orb-l", agent.light || "#fff");
+  fly.style.setProperty("--orb-d", agent.dark || "#111");
+  fly.style.setProperty("--orb-glow", agent.glow || role.color);
+  choreo.trails.forEach((t) => { t.style.background = agent.color || role.color; t.style.boxShadow = "0 0 8px " + (agent.color || role.color); });
+
+  const group = { el: svgEl("g", { class: "ch-group" }) };
+  svg.appendChild(group.el);
+  choreoDraw(role, group, G, role.color);
+  const stageRect = () => stage.getBoundingClientRect();
+  const tipAbs = () => { const r = stageRect(); const t = group.tip || { x: G.paneW / 2, y: G.rect.height / 2 }; return { x: r.left + t.x, y: r.top + t.y }; };
+  const homeAbs = () => { const h = choreoSlot(id); return h ? { x: h.x, y: h.y } : home; };
+
+  choreo.size = Math.max(26, Math.round(home.size || 26));
+  fly.style.width = choreo.size + "px";
+  fly.style.height = choreo.size + "px";
+  const flyOrb = fly.querySelector(".agent-orb");
+  if (flyOrb) { flyOrb.style.width = choreo.size + "px"; flyOrb.style.height = choreo.size + "px"; }
+  home.slot.classList.add("away");
+  choreo.layer.classList.add("on");
+  const start = homeAbs();
+  choreoPlaceFly(start.x, start.y, 0.7, 0);
+  fly.classList.remove("land");
+  fly.classList.add("launch");
+
+  const FLY_MS = 780;
+  const ACT_MS = 1900;
+  const BACK_MS = 760;
+  const trailHist = [];
+  const t0 = performance.now();
+  const ease = (k) => 1 - Math.pow(1 - k, 3);
+  const easeIO = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+
+  const frame = (now) => {
+    if (!choreo.busy) return;
+    if (choreo.symbol !== state.symbol || desk.classList.contains("hidden")) { finish(true); return; }
+    const t = now - t0;
+    let pos;
+    if (t < FLY_MS) {
+      const k = easeIO(t / FLY_MS);
+      const target = tipAbs();
+      pos = choreoArc(homeAbs(), target, k, 70);
+      const squash = t < 120 ? 0.8 + (t / 120) * 0.35 : 1.12 - Math.min(1, (t - 120) / (FLY_MS - 120)) * 0.12;
+      choreoPlaceFly(pos.x, pos.y, squash, Math.sin(k * Math.PI) * 14);
+    } else if (t < FLY_MS + ACT_MS) {
+      fly.classList.remove("launch");
+      const k = Math.min(1, (t - FLY_MS) / (ACT_MS * 0.62));
+      const r = stageRect();
+      if (group.path) { const p = group.path(ease(k)); pos = { x: r.left + p.x, y: r.top + p.y }; }
+      else { const p = tipAbs(); pos = { x: p.x, y: p.y + Math.sin((t - FLY_MS) / 180) * 2.5 }; }
+      choreoPlaceFly(pos.x, pos.y, 1, 0);
+      // reveal drawing
+      group.el.querySelectorAll(".ch-draw").forEach((el) => {
+        const len = parseFloat(el.dataset.len || (el.style.strokeDasharray || "0").split(/[ ,]/)[0]) || 0;
+        el.style.strokeDashoffset = String(len * (1 - ease(k)));
+      });
+      if (!group.shown) { group.shown = true; group.el.classList.add("show"); }
+    } else if (t < FLY_MS + ACT_MS + BACK_MS) {
+      if (!group.leaving) { group.leaving = true; group.el.classList.add("fade"); }
+      const k = easeIO((t - FLY_MS - ACT_MS) / BACK_MS);
+      const from = pos || tipAbs();
+      if (!group.backFrom) group.backFrom = from;
+      pos = choreoArc(group.backFrom, homeAbs(), k, 56);
+      choreoPlaceFly(pos.x, pos.y, 1 - 0.08 * Math.sin(k * Math.PI), -Math.sin(k * Math.PI) * 12);
+    } else {
+      finish(false);
+      return;
+    }
+    trailHist.unshift(pos);
+    if (trailHist.length > 12) trailHist.pop();
+    choreo.trails.forEach((tr, i) => {
+      const p = trailHist[Math.min(trailHist.length - 1, (i + 1) * 3)];
+      if (p) { const ts = tr.offsetWidth / 2 || 4; tr.style.transform = "translate3d(" + (p.x - ts).toFixed(1) + "px," + (p.y - ts).toFixed(1) + "px,0) scale(" + (1 - i * 0.22).toFixed(2) + ")"; }
+    });
+    choreo.raf = requestAnimationFrame(frame);
+  };
+
+  const finish = (abort) => {
+    if (!choreo.busy) return;
+    choreo.busy = false;
+    if (choreo.raf) cancelAnimationFrame(choreo.raf);
+    const h = homeAbs();
+    if (!abort) {
+      choreoPlaceFly(h.x, h.y, 1, 0);
+      fly.classList.add("land");
+      home.slot.classList.add("landing");
+    }
+    choreoLater(() => {
+      choreoHideFly();
+      fly.classList.remove("land");
+      if (group.el && group.el.parentNode) group.el.parentNode.removeChild(group.el);
+    }, abort ? 0 : 420);
+  };
+  choreo.raf = requestAnimationFrame(frame);
+}
+
+function choreoLoop() {
+  choreoRun(CHOREO_ORDER[choreo.idx % CHOREO_ORDER.length]);
+  choreo.idx += 1;
+  choreoLater(choreoLoop, 4300);
+}
+
+function startChoreography() {
+  if (choreo.started) return;
+  choreo.started = true;
+  window.addEventListener("resize", () => { choreoClearMarks(); });
+  choreoLater(choreoLoop, 1600);
+}
+
 function renderDesk() {
   if (!$("desk-root")) {
     $("desk").innerHTML = deskHtml();
     bindDesk();
     mountLiveChart();
+    startChoreography();
   }
   patchDesk();
 }
@@ -2436,7 +2857,7 @@ function bootRoute() {
   if (name === "simular" || $("view-" + name)) state.view = name;
   state.configOpen = location.hash.includes("config=1") || location.search.includes("config=1");
   document.querySelectorAll("#dock button").forEach((button) => {
-    button.onclick = () => go(button.dataset.go);
+    button.onclick = () => { if (button.dataset.go === "operar") { toggleAutoFromDock(); return; } go(button.dataset.go); };
   });
   $("sheet-close").onclick = () => $("sheet").classList.add("hidden");
 }
