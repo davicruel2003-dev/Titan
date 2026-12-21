@@ -138,9 +138,9 @@ def test_ingest_settled_uses_closed_history_and_unique_trade_identity(tmp_path):
             "payout_source": "SUPOSTO_NAO_AUTENTICADO",
             "payout_rate": 0.8,
             "payout_label": "PAYOUT SUPOSTO",
-            "result": "LOSS",
-            "pnl": -1.0,
-            "balance_after": 19.0,
+            "result": None,
+            "pnl": None,
+            "balance_after": None,
             "opened_at_ms": opened,
             "closed_at_ms": closed_at,
             "horizon": horizon,
@@ -149,6 +149,14 @@ def test_ingest_settled_uses_closed_history_and_unique_trade_identity(tmp_path):
             "signal_source": "PILOT_AUTO",
             "exit_close": 101.0,
         })
+        store.settle_auto_trade(
+            trade_id,
+            result="LOSS",
+            pnl=-1.0,
+            balance_after=19.0,
+            closed_at_ms=closed_at,
+            exit_close=101.0,
+        )
         trade_ids.append(trade_id)
         store.add_auto_decision({
             "decided_at_ms": opened,
