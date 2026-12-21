@@ -15,7 +15,6 @@ from pydantic import BaseModel
 
 from .candles import session_day
 from .filter_monitor import build_filter_monitor_report
-from .bridge_routes import build_router as build_bridge_router
 from .http_auth import PasswordGate
 from .probability import monte_carlo
 from .analysis import build_analysis
@@ -417,8 +416,7 @@ def build_app(store: Store | None = None) -> FastAPI:
         finally:
             hub.remove_tick_listener(listener)
 
-    # Ponte privada e somente leitura do Tampermonkey (protegida pelo PasswordGate acima).
-    app.include_router(build_bridge_router())
+    # A ponte legada /api/bridge foi desativada; o app não depende do Tampermonkey.
 
     return app
 
