@@ -1,5 +1,5 @@
 name: TITAN backend and Android validation
-run-name: TITAN QA release check — ${{ github.ref_name }}
+run-name: TITAN QA final Android overlay — ${{ github.ref_name }}
 
 on:
   push:
