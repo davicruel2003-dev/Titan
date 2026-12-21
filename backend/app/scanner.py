@@ -151,8 +151,9 @@ class Scanner:
         """Taxa de acerto real (forward, já liquidada) por ativo nas observações do monitor."""
         stats: dict = {}
         try:
-            rows = hub.store.filter_observations(limit=2000)
-        except Exception:
+            rows = hub.store.filter_observations(limit=None)
+        except Exception as exc:
+            hub.store.audit("filter_monitor_read_error", {"error": type(exc).__name__})
             return {}
         for r in rows:
             if r.get("result") not in ("WIN", "LOSS"):
@@ -167,7 +168,8 @@ class Scanner:
 
             snap = bucket_quarantine_snapshot(hub.store, now_ms)
             return {b["bucket"] for b in snap.get("active_buckets") or []}
-        except Exception:
+        except Exception as exc:
+            hub.store.audit("bucket_quarantine_read_error", {"error": type(exc).__name__})
             return set()
 
     @staticmethod
@@ -214,8 +216,8 @@ class Scanner:
         if hasattr(hub, "refresh_market_closed_if_stale"):
             try:
                 hub.refresh_market_closed_if_stale()
-            except Exception:
-                pass
+            except Exception as exc:
+                hub.store.audit("market_closed_refresh_error", {"error": type(exc).__name__})
         enabled = bool(hub.auto.store.auto_enabled())
         trades = hub.auto.store.settled_auto_trades()
         open_symbols = {trade["symbol"] for trade in hub.auto.store.open_auto_trades()}
@@ -316,8 +318,8 @@ class Scanner:
         if evo is not None:
             try:
                 evo.tick(hub, int(now_ms))
-            except Exception:
-                pass
+            except Exception as exc:
+                hub.store.audit("evolution_tick_error", {"error": type(exc).__name__})
         self._last_ms = int(now_ms)
         return self.last
 
@@ -380,10 +382,6 @@ class Scanner:
             if interval == "1m" and frames:
                 price = float(frames[-1].close)
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
-        if forming and forming.get("close"):
-            price = float(forming["close"])
-        if price is not None:
-            settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
         m1_frames = frames_by_tf.get("1m") or []
         fresh = (
             symbol in hub.last_rx
