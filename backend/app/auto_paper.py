@@ -454,7 +454,13 @@ class AutoPaper:
 
     def _settle_due(self, symbol: str, candle, interval: str) -> list[dict]:
         """Liquida somente com candle M1 exato do vencimento e entrada confirmada."""
-        if not self.store.auto_enabled() or candle is None:
+        if (
+            not self.store.auto_enabled()
+            or candle is None
+            or getattr(candle, "interval", None) != "1m"
+            or not getattr(candle, "complete", False)
+            or not getattr(candle, "integrity_ok", False)
+        ):
             return []
         candle_close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
         done = []
