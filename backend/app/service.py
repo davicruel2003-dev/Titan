@@ -135,6 +135,9 @@ class Hub:
 
     def on_status(self, status: str) -> None:
         self.status = status
+        if status == "RECONECTANDO":
+            for builder in self.builders.values():
+                builder.discard_forming_after_disconnect()
         self.store.audit("ws_status", {"status": status})
 
     def add_tick_listener(self, fn) -> None:
