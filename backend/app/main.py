@@ -77,6 +77,7 @@ def build_app(store: Store | None = None) -> FastAPI:
             app.state.hub._stop_scan = True
             background.cancel()
             await app.state.hub.stop()
+            db.close()
 
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
     app.add_middleware(PasswordGate)
