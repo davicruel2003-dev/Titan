@@ -211,6 +211,8 @@ def test_api_and_android_shell(tmp_path, monkeypatch):
         cert = client.get("/api/certification").json()
         assert "NÃO AUTENTICADO" in cert["payout"]
         assert "NOT_CERTIFIED" in cert["global"]
+    assert store._conn.execute("SELECT 1").fetchone()[0] == 1
+    store.close()
 
 
 def test_reconnect_watchdog_parse_roundtrip():
@@ -394,18 +396,33 @@ def test_diagnostic_export_snapshot_isolated_from_decision_writes(tmp_path):
 
 
 def test_store_connection_closes_after_app_lifespan(tmp_path, monkeypatch):
+    import importlib
     import sqlite3
 
     monkeypatch.setenv("TITAN_CONNECT", "0")
-    store = Store(tmp_path / "lifecycle.db")
+    main_module = importlib.import_module("app.main")
+    monkeypatch.setattr(main_module, "DATA", tmp_path / "lifecycle.db")
+    app = main_module.build_app()
+
+    with TestClient(app):
+        owned_store = app.state.hub.store
+        assert owned_store._conn.execute("SELECT 1").fetchone()[0] == 1
+
+    assert app.state.background.done()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        owned_store._conn.execute("SELECT 1")
+
+
+def test_injected_store_remains_open_after_app_lifespan(tmp_path, monkeypatch):
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    store = Store(tmp_path / "injected-lifecycle.db")
     app = build_app(store)
 
     with TestClient(app):
         assert store._conn.execute("SELECT 1").fetchone()[0] == 1
 
-    assert app.state.background.done()
-    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
-        store._conn.execute("SELECT 1")
+    assert store._conn.execute("SELECT 1").fetchone()[0] == 1
+    store.close()
 
 
 def test_hub_stop_waits_for_feed_task(tmp_path):
