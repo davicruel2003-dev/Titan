@@ -551,7 +551,7 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
-        if enabled and market_closed and price is not None:
+        if enabled and market_closed and entry_close is not None:
             record_filter_observation(
                 hub.store,
                 decided_at_ms=event_at_ms,
@@ -597,7 +597,7 @@ class Scanner:
                 reason = f"{UNCERTIFIED_LABEL} · {cand_dir} · {expiry}"
                 record_filter_observation(
                     hub.store,
-                    decided_at_ms=int(now_ms),
+                    decided_at_ms=event_at_ms,
                     symbol=symbol,
                     timeframe=expiry or "1m",
                     direction=cand_dir,
@@ -608,7 +608,7 @@ class Scanner:
                     regime_state=meta_gate.get("regime_state"),
                     cert_positive=cert_lock.get("certified_positive"),
                     cert_expectancy=cert_lock.get("backtest_expectancy"),
-                    entry_close=price,
+                    entry_close=entry_close,
                     horizon=1,
                     trade_id=trade_id,
                 )
@@ -618,7 +618,7 @@ class Scanner:
                 if veto_stage in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET"):
                     record_filter_observation(
                         hub.store,
-                        decided_at_ms=int(now_ms),
+                        decided_at_ms=event_at_ms,
                         symbol=symbol,
                         timeframe=open_interval,
                         direction=cand_dir,
@@ -629,7 +629,7 @@ class Scanner:
                         regime_state=meta_gate.get("regime_state"),
                         cert_positive=cert_lock.get("certified_positive"),
                         cert_expectancy=cert_lock.get("backtest_expectancy"),
-                        entry_close=price,
+                        entry_close=entry_close,
                         horizon=1,
                         trade_id=None,
                     )
