@@ -1,0 +1,1 @@
+Validação isolada da PR #10. Arquivo temporário de gatilho de CI; não integra a aplicação.
