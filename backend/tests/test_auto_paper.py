@@ -55,11 +55,12 @@ def _settle_exact(auto, store, symbol, opened_at_ms, entry_close, exit_close, in
     from app.protocol import INTERVAL_MS
 
     bar = INTERVAL_MS[interval]
-    due_at_ms = opened_at_ms + horizon * bar
+    entry_close_at_ms = (opened_at_ms // 60_000) * 60_000
+    due_at_ms = entry_close_at_ms + horizon * bar
     entry = check_integrity(Candle(
-        symbol, "1m", opened_at_ms - 60_000,
+        symbol, "1m", entry_close_at_ms - 60_000,
         entry_close, max(entry_close, exit_close) + 1, min(entry_close, exit_close) - 1,
-        entry_close, 1, "LIVE_WS", opened_at_ms,
+        entry_close, 1, "LIVE_WS", entry_close_at_ms,
     ))
     exit_candle = check_integrity(Candle(
         symbol, "1m", due_at_ms - 60_000,
