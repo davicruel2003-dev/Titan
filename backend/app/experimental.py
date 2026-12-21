@@ -61,6 +61,34 @@ class ExperimentalLedger:
         self.store.audit("experimental_open", {"trade_id": trade_id, "symbol": symbol, "direction": direction, "stake": FIXED_STAKE})
         return {"opened": True, "trade_id": trade_id, "stake": FIXED_STAKE}
 
+    def settle_due_candle(self, candle) -> list[dict]:
+        """Liquida somente com candle M1 exato do vencimento e entrada confirmada."""
+        from .protocol import INTERVAL_MS
+
+        candle_close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
+        settled = []
+        for trade in self.store.open_experimental():
+            if trade["symbol"] != candle.symbol:
+                continue
+            interval_ms = INTERVAL_MS.get(str(trade.get("interval") or ""))
+            horizon = int(trade.get("horizon") or 0)
+            if interval_ms is None or horizon <= 0:
+                continue
+            recorded_opened_at_ms = int(trade["opened_at_ms"])
+            entry_close_at_ms = (recorded_opened_at_ms // INTERVAL_MS["1m"]) * INTERVAL_MS["1m"]
+            if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
+                continue
+            entry_candle = self.store.candle_close_at(candle.symbol, entry_close_at_ms)
+            if entry_candle is None or abs(float(entry_candle["close"]) - float(trade["entry_close"])) > max(
+                1e-12, abs(float(trade["entry_close"])) * 1e-10
+            ):
+                continue
+            due_at_ms = entry_close_at_ms + horizon * interval_ms
+            if candle_close_at_ms != due_at_ms:
+                continue
+            settled.append(self.settle(trade, float(candle.close), due_at_ms))
+        return settled
+
     def settle(self, trade: dict, exit_close: float, now_ms: int) -> dict:
         account = self.store.experimental_account()
         if float(account["stake"]) > FIXED_STAKE + 1e-9:
