@@ -36,7 +36,7 @@ class JarvisMemory(context: Context) {
 
     private fun writeList(key: String, values: List<String>) {
         val json = JSONArray()
-        values.forEach(json::put)
+        values.forEach { value -> json.put(value) }
         preferences.edit().putString(key, json.toString()).apply()
     }
 
