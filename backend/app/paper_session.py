@@ -32,6 +32,15 @@ def _bar_index(candles: list[dict], decided_at_ms: int, bar_ms: int) -> int | No
     return found
 
 
+def _exit_index(candles: list[dict], start_index: int, due_at_ms: int, bar_ms: int) -> int | None:
+    """Primeiro candle fechado após o vencimento, com no máximo uma barra de atraso."""
+    for i in range(max(0, start_index), len(candles)):
+        close_at = int(candles[i]["open_time_ms"]) + bar_ms
+        if int(due_at_ms) <= close_at <= int(due_at_ms) + bar_ms:
+            return i
+    return None
+
+
 def _result(direction: str, entry: float, exit_close: float) -> str:
     if exit_close == entry:
         return "EMPATE"
@@ -57,27 +66,51 @@ def start_session(hub, now_ms: int) -> dict:
         interval = decision.get("interval") or "1m"
         if interval not in INTERVAL_MS:
             continue
-        horizon = int(decision.get("horizon") or 1)
+        horizon = max(1, int(decision.get("horizon") or 1))
+        bar_ms = INTERVAL_MS[interval]
         candles = _real_candles(store, decision["symbol"], interval)
-        index = _bar_index(candles, int(decision["decided_at_ms"]), INTERVAL_MS[interval])
-        if index is None or index + horizon >= len(candles):
+        decided_at = int(decision["decided_at_ms"])
+        index = _bar_index(candles, decided_at, bar_ms)
+        if index is None:
             continue
-        entry = float(candles[index]["close"])
-        exit_close = float(candles[index + horizon]["close"])
-        if entry <= 0 or exit_close <= 0:
+        # O preço de entrada precisa ter sido observado no instante da decisão.
+        # Nunca usar o fechamento da vela que ainda estava formando.
+        entry_value = decision.get("close_at_decision")
+        if entry_value is None or float(entry_value) <= 0:
+            continue
+        due_at = decided_at + horizon * bar_ms
+        exit_index = _exit_index(candles, index, due_at, bar_ms)
+        if exit_index is None:
+            continue
+        exit_close_at = int(candles[exit_index]["open_time_ms"]) + bar_ms
+        if exit_close_at > int(now_ms):
+            continue
+        entry = float(entry_value)
+        exit_close = float(candles[exit_index]["close"])
+        if exit_close <= 0:
             continue
         result = _result(direction, entry, exit_close)
-        opened = int(candles[index]["open_time_ms"])
-        key = f"{decision['symbol']}|{opened}|{direction}|{result}"
+        opened = decided_at
+        legacy_key = f"{decision['symbol']}|{int(candles[index]['open_time_ms'])}|{direction}|{result}"
+        decision_id = decision.get("id")
+        key = f"decision:{decision_id}|{decision['symbol']}|{interval}|{horizon}"
+        if key in seen or legacy_key in seen:
+            continue
+        # Só candles já fechados no instante da decisão entram no contexto.
         window = [
-            {"open": float(item["open"]), "high": float(item["high"]), "low": float(item["low"]), "close": float(item["close"]), "volume": float(item.get("volume") or 0)}
+            {
+                "open": float(item["open"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "close": float(item["close"]),
+                "volume": float(item.get("volume") or 0),
+            }
             for item in candles[: index + 1]
+            if int(item["open_time_ms"]) + bar_ms <= decided_at
         ]
         expiry = f"{interval}:{horizon}"
         ctx = describe(window, symbol=decision["symbol"], expiry=expiry, method=METHOD, direction=direction, stats=stats)
         pnl = 0.0 if result == "EMPATE" else (FIXED_STAKE * ASSUMED_PAYOUT_RATE if result == "WIN" else -FIXED_STAKE)
-        if key in seen:
-            continue
         balance = round(balance + pnl, 2)
         trade_id = store.add_auto_trade(
             {
@@ -93,7 +126,7 @@ def start_session(hub, now_ms: int) -> dict:
                 "pnl": pnl,
                 "balance_after": balance,
                 "opened_at_ms": opened,
-                "closed_at_ms": int(candles[index + horizon]["open_time_ms"]),
+                "closed_at_ms": exit_close_at,
                 "horizon": horizon,
                 "entry_close": entry,
                 "interval": interval,
@@ -101,14 +134,14 @@ def start_session(hub, now_ms: int) -> dict:
                 "session_id": session_id,
             }
         )
-        store.settle_auto_trade(trade_id, result, pnl, balance, int(candles[index + horizon]["open_time_ms"]), exit_close)
+        store.settle_auto_trade(trade_id, result, pnl, balance, exit_close_at, exit_close)
         reason = ctx["pattern"]
         if result == "LOSS" and ctx["tools_used"]:
-            reason = f"{ctx['pattern']} · atribuída a {', '.join(ctx['tools_used'])}"
+            reason = f"{ctx['pattern']} · ferramentas alinhadas: {', '.join(ctx['tools_used'])} (associação, não causalidade)"
         sample = {
             "trade_key": key,
             "session_id": session_id,
-            "recorded_at_ms": int(candles[index + horizon]["open_time_ms"]),
+            "recorded_at_ms": exit_close_at,
             "symbol": decision["symbol"],
             "expiry": expiry,
             "method": METHOD,
@@ -119,12 +152,16 @@ def start_session(hub, now_ms: int) -> dict:
             "context_key": ctx["context_key"],
             "reason": reason,
             "features": {
+                "decision_id": decision_id,
                 "regime": ctx["regime"],
                 "pattern": ctx["pattern"],
                 "tools_used": ctx["tools_used"],
                 "tools": ctx["tools"],
                 "n": len(window),
-                "close": entry,
+                "close_at_decision": entry,
+                "exit_close": exit_close,
+                "due_at_ms": due_at,
+                "exit_close_at_ms": exit_close_at,
             },
             "entry_close": entry,
             "exit_close": exit_close,
