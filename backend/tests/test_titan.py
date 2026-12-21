@@ -458,3 +458,78 @@ def test_rest_candle_rejects_missing_volume_but_accepts_explicit_zero():
     assert "volume inválido" in missing.issues
     assert explicit_zero.integrity_ok is True
     assert explicit_zero.volume == 0.0
+
+
+
+def test_diagnostic_export_snapshot_can_resume_on_another_thread(tmp_path):
+    store = Store(tmp_path / "diagnostic-thread-handoff.db")
+    candle = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
+    )
+    assert store.insert_candle(candle)
+    export = store.iter_diagnostic_export()
+
+    # StreamingResponse pode pedir o próximo bloco em outra thread do pool.
+    with ThreadPoolExecutor(max_workers=1) as first_pool:
+        first_chunk = first_pool.submit(next, export).result(timeout=2.0)
+    with ThreadPoolExecutor(max_workers=1) as second_pool:
+        remaining = second_pool.submit(lambda: "".join(export)).result(timeout=2.0)
+
+    payload = json.loads(first_chunk + remaining)
+    assert payload["tables"]["candles"]["row_count"] == 1
+    assert payload["tables"]["candles"]["rows"][0]["symbol"] == "BTCUSDT.OTC"
+    store.close()
+
+
+def test_probability_panel_distinguishes_historical_from_live(tmp_path):
+    from app.service import Hub
+
+    store = Store(tmp_path / "probability-source.db")
+    hub = Hub(store)
+    hub.probabilities = {
+        "version": "test",
+        "generated_at_ms": 1_700_000_000_000,
+        "assets": {
+            "BTCUSDT.OTC": {
+                "1m": {
+                    "p_up": 0.72,
+                    "threshold": 0.60,
+                    "method": "platt",
+                    "interval": "1m",
+                    "horizon": 1,
+                }
+            }
+        },
+    }
+    hub.limit = {"survivors": ["BTCUSDT.OTC"]}
+    historical = next(
+        row for row in hub.probability_panel("1m")["rows"]
+        if row["symbol"] == "BTCUSDT.OTC"
+    )
+    assert historical["probability_source"] == "HISTORICA"
+    assert historical["live_probability"] is False
+    assert historical["suggestion"] == "AGUARDAR"
+    assert historical["p_up"] == pytest.approx(0.72)
+
+    hub._live_p[("BTCUSDT.OTC", "1m")] = 0.61
+    hub._live_p_at[("BTCUSDT.OTC", "1m")] = int(datetime.now(timezone.utc).timestamp() * 1000)
+    hub._prob_cache.clear()
+    live = next(
+        row for row in hub.probability_panel("1m")["rows"]
+        if row["symbol"] == "BTCUSDT.OTC"
+    )
+    assert live["probability_source"] == "AO_VIVO"
+    assert live["live_probability"] is True
+    assert live["p_up"] == pytest.approx(0.61)
+
+    hub._live_p_at[("BTCUSDT.OTC", "1m")] -= 120_000
+    hub._prob_cache.clear()
+    stale = next(
+        row for row in hub.probability_panel("1m")["rows"]
+        if row["symbol"] == "BTCUSDT.OTC"
+    )
+    assert stale["probability_source"] == "HISTORICA"
+    assert stale["live_probability"] is False
+    assert stale["p_up"] == pytest.approx(0.72)
+    assert stale["suggestion"] == "AGUARDAR"
+    store.close()

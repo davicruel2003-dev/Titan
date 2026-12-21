@@ -264,6 +264,25 @@ def test_websocket_without_auth_is_rejected(tmp_path, monkeypatch):
         assert client.get("/", headers=_basic("titan", PASSWORD)).status_code == 200
 
 
+def test_websocket_uses_same_site_session_cookie_from_http_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", PASSWORD)
+    app = _app(tmp_path)
+    with TestClient(app, base_url="https://testserver") as client:
+        page = client.get("/", headers=_basic("titan", PASSWORD))
+        assert page.status_code == 200
+        cookie = page.headers["set-cookie"]
+        assert "titan_session=" in cookie
+        assert "HttpOnly" in cookie
+        assert "SameSite=Strict" in cookie
+        assert "Secure" in cookie
+        # TestClient mantém o escopo WS como ws mesmo quando a página usa HTTPS;
+        # enviar o cookie explicitamente simula o navegador em wss://.
+        cookie_pair = cookie.split(";", 1)[0]
+        with client.websocket_connect("/ws", headers={"cookie": cookie_pair}) as socket:
+            payload = socket.receive_json()
+            assert payload["selected"] == "BTCUSDT.OTC"
+
+
 def test_websocket_with_auth_connects(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", PASSWORD)
     app = _app(tmp_path)

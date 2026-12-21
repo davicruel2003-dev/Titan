@@ -337,7 +337,7 @@ class Store:
                 finally:
                     target.close()
 
-            snapshot = sqlite3.connect(f"file:{snapshot_path}?mode=ro", uri=True)
+            snapshot = sqlite3.connect(f"file:{snapshot_path}?mode=ro", uri=True, check_same_thread=False)
             snapshot.row_factory = sqlite3.Row
 
             yield '{"schema_version":1,"tables":{'

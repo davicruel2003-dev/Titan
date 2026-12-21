@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - integration/audit-combined-2026-12-21
+      - audit/corrections-auth-export-live-probabilities-2026-12-21
   workflow_dispatch:
 
 permissions:
