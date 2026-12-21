@@ -153,7 +153,8 @@ def run_protocol(snapshot: dict) -> dict:
     p_up = snapshot.get("p_up")
     threshold = float(snapshot.get("threshold") or 0.55)
     model_side = _model_side(p_up, threshold)
-    ctx = describe(rows, symbol=symbol, expiry="1m", method="protocolo", direction=model_side, stats=stats)
+    primary_interval = str(snapshot.get("primary_interval") or "1m")
+    ctx = describe(rows, symbol=symbol, expiry=primary_interval, method="protocolo", direction=model_side, stats=stats)
     votes = _agent_votes(cards, ctx, stats, wilson_lb, model_side, p_up)
     chart_votes = [item for item in votes if item["id"] not in ("rede", "expectativa", "risco")]
     side, score = _consensus(chart_votes)
@@ -248,11 +249,13 @@ def run_protocol(snapshot: dict) -> dict:
         "reason": reason,
         "expiry": expiry,
         "context_key": context_key,
+        "primary_interval": primary_interval,
     }
     return {
         "verdict": verdict,
         "reason": reason,
         "expiry": expiry,
+        "primary_interval": primary_interval,
         "pause": pause_info,
         "consensus": score,
         "agreeing": sum(1 for item in votes if item["vote"] != ABSTAIN and ((item["vote"] == BUY and side == "COMPRA") or (item["vote"] == SELL and side == "VENDA"))),
