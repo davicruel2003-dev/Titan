@@ -54,11 +54,12 @@ def load_limit() -> dict | None:
 
 
 def resolve_due_decisions(store, candle: Candle) -> int:
-    """Rotula previsões vencidas sem depender de uma operação PAPER.
+    """Rotula previsões somente quando entrada e saída M1 coincidem com os horários exatos.
 
-    Usa o primeiro fechamento M1 íntegro no instante devido. Se faltar a vela
-    correspondente (lacuna superior a um minuto), mantém a previsão pendente
-    em vez de fabricar um preço de saída tardio.
+    O timestamp gravado pode refletir o recebimento do feed alguns milissegundos
+    depois do fechamento. A decisão é ancorada no limite do timeframe; se o preço
+    de entrada não corresponder ao candle M1 desse limite, ela permanece pendente.
+    Lacunas no candle de saída também permanecem pendentes: não se usa preço tardio.
     """
     resolved = 0
     for row in store.pending_decisions(candle.symbol):
@@ -67,22 +68,27 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         entry = row.get("close_at_decision")
         if interval_ms is None or horizon <= 0 or entry is None:
             continue
-        due_at_ms = int(row["decided_at_ms"]) + horizon * interval_ms
-        exit_candle = store.first_candle_close_at_or_after(candle.symbol, due_at_ms)
+
+        decided_at_ms = int(row["decided_at_ms"])
+        decision_close_at_ms = (decided_at_ms // interval_ms) * interval_ms
+        if decided_at_ms - decision_close_at_ms >= 60_000:
+            continue
+
+        entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
+        if entry_candle is None:
+            continue
+        entry_close = float(entry)
+        if not np.isclose(float(entry_candle["close"]), entry_close, rtol=1e-10, atol=1e-12):
+            continue
+
+        due_at_ms = decision_close_at_ms + horizon * interval_ms
+        exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
         if exit_candle is None:
             continue
-        close_at_ms = int(exit_candle["open_time_ms"]) + 60_000
-        if close_at_ms >= due_at_ms + 60_000:
-            continue
+
         exit_close = float(exit_candle["close"])
-        entry_close = float(entry)
         outcome = "empate" if exit_close == entry_close else ("alta" if exit_close > entry_close else "baixa")
-        store.resolve_decision(
-            int(row["id"]),
-            outcome,
-            exit_close,
-            int(exit_candle["received_at_ms"]),
-        )
+        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
         resolved += 1
     return resolved
 
@@ -247,7 +253,9 @@ class Hub:
         aligned = (candle.open_time_ms + 60_000) % bar == 0
         if aligned:
             frames = self._frames(candle.symbol, interval)
-            if len(frames) >= 30:
+            expected_close_at_ms = candle.open_time_ms + 60_000
+            frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
+            if len(frames) >= 30 and frames_are_current:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
@@ -259,11 +267,12 @@ class Hub:
                     quality,
                     allow_unlocked_paper=True,
                 )
-                decision["decided_at_ms"] = candle.received_at_ms
+                decision_close_at_ms = frames[-1].open_time_ms + bar
+                decision["decided_at_ms"] = decision_close_at_ms
                 decision["close_at_decision"] = frames[-1].close
                 decision_id = self.store.add_decision(
                     {
-                        "decided_at_ms": candle.received_at_ms,
+                        "decided_at_ms": decision_close_at_ms,
                         "symbol": candle.symbol,
                         "interval": interval,
                         "horizon": int(decision["horizon"]),
