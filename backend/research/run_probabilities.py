@@ -77,6 +77,7 @@ def audit_npz(path: Path) -> dict:
             unique, counts = np.unique(times, return_counts=True)
             deltas = np.diff(unique)
             duplicates = int(len(times) - len(unique))
+            non_monotonic = int(np.sum(np.diff(times) <= 0)) if len(times) > 1 else 0
             gaps = int(np.sum(deltas != 60_000)) if len(deltas) else 0
             missing_bars = int(sum(max(0, int(delta // 60_000) - 1) for delta in deltas if delta > 60_000 and delta % 60_000 == 0))
             irregular = int(np.sum(deltas % 60_000 != 0)) if len(deltas) else 0
@@ -96,6 +97,7 @@ def audit_npz(path: Path) -> dict:
                 "count": int(len(times)),
                 "unique": int(len(unique)),
                 "duplicate_timestamps": duplicates,
+                "non_monotonic_steps": non_monotonic,
                 "gaps_not_60s": gaps,
                 "missing_1m_bars": missing_bars,
                 "irregular_time_steps": irregular,
@@ -124,6 +126,8 @@ def data_quality_errors(audit: dict) -> list[str]:
             errors.append(f"{symbol}: amostra curta ({row.get('count', 0)} candles)")
         if int(row.get("duplicate_timestamps") or 0) > 0:
             errors.append(f"{symbol}: timestamps duplicados")
+        if int(row.get("non_monotonic_steps") or 0) > 0:
+            errors.append(f"{symbol}: timestamps fora de ordem")
         if int(row.get("missing_1m_bars") or 0) > MAX_MISSING_1M_BARS:
             errors.append(f"{symbol}: lacunas de {row.get('missing_1m_bars')} candles excedem o limite")
         if int(row.get("irregular_time_steps") or 0) > 0:
