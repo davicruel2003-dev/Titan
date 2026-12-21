@@ -448,7 +448,8 @@ class Scanner:
             "balance": float(hub.auto.store.auto_account().get("balance") or 0),
             "max_open": max_open,
             "market_closed": market_closed,
-            "unlocked_paper": bool(enabled),
+            # Não permitir que o modo automático contorne o veto de expectativa estatística.
+            "unlocked_paper": False,
             "blocked_keys": evo.blocked_keys() if evo is not None else set(),
             "loss_context_key": (getattr(hub, "_loss_context", {}) or {}).get(symbol),
         })
