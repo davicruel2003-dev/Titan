@@ -215,6 +215,54 @@ def test_api_and_android_shell(tmp_path, monkeypatch):
     store.close()
 
 
+def test_backfill_splits_12_hours_into_complete_sub_500_minute_windows(monkeypatch):
+    import app.service as service_module
+    from app.service import Hub
+
+    fixed_now = 1_700_000_000_000
+    fixed_now -= fixed_now % 60_000
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeStore:
+        def __init__(self):
+            self.audit_rows = []
+
+        def audit(self, kind, payload):
+            self.audit_rows.append((kind, payload))
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((symbol, interval, start_ms, end_ms))
+        return []
+
+    import httpx
+
+    monkeypatch.setattr(service_module.time, "time", lambda: fixed_now / 1000)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    monkeypatch.setattr(service_module, "ASSETS", ["BTCUSDT.OTC"])
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    asyncio.run(hub.backfill())
+
+    expected_start = fixed_now - 12 * 3_600_000
+    assert len(calls) == 2
+    assert calls[0] == ("BTCUSDT.OTC", "1m", expected_start, expected_start + 400 * 60_000)
+    assert calls[1] == ("BTCUSDT.OTC", "1m", expected_start + 400 * 60_000, fixed_now)
+    assert all((end - start) // 60_000 <= 400 for _, _, start, end in calls)
+    assert calls[0][3] == calls[1][2]
+
+
 def test_reconnect_watchdog_parse_roundtrip():
     async def scenario():
         from websockets.asyncio.server import serve

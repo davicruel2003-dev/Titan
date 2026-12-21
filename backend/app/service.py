@@ -415,16 +415,32 @@ class Hub:
     async def backfill(self) -> None:
         import httpx
 
-        now = int(time.time() * 1000)
-        start = now - 12 * 3_600_000
+        # O agregador limita a quantidade de candles por resposta. Janelas de
+        # 400 minutos ficam abaixo do limite observado de 500 e cobrem as 12h
+        # sem truncar silenciosamente as horas mais recentes.
+        window_ms = 400 * 60_000
+        end_ms = (int(time.time() * 1000) // 60_000) * 60_000
+        start_ms = end_ms - 12 * 3_600_000
         async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
             for symbol in ASSETS:
-                try:
-                    candles = await fetch_candles(client, symbol, "1m", start, now)
-                except Exception as exc:
-                    self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
-                    continue
-                await asyncio.to_thread(self._store_candles, candles)
+                cursor_ms = start_ms
+                while cursor_ms < end_ms:
+                    chunk_end_ms = min(cursor_ms + window_ms, end_ms)
+                    try:
+                        candles = await fetch_candles(client, symbol, "1m", cursor_ms, chunk_end_ms)
+                    except Exception as exc:
+                        self.store.audit(
+                            "backfill_error",
+                            {
+                                "symbol": symbol,
+                                "error": type(exc).__name__,
+                                "start_ms": cursor_ms,
+                                "end_ms": chunk_end_ms,
+                            },
+                        )
+                    else:
+                        await asyncio.to_thread(self._store_candles, candles)
+                    cursor_ms = chunk_end_ms
 
     def _store_candles(self, candles) -> None:
         for candle in candles:
