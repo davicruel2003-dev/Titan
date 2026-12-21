@@ -59,7 +59,11 @@ def parse_ws_message(raw: str) -> dict | None:
                 "high": float(payload["highPrice"]),
                 "low": float(payload["lowPrice"]),
                 "close": float(payload["closePrice"]),
-                "volume": float(payload.get("volume") or 0),
+                "volume": (
+                    float(payload["volume"])
+                    if payload.get("volume") is not None and payload.get("volume") != ""
+                    else float("nan")
+                ),
                 "volume_present": payload.get("volume") is not None and payload.get("volume") != "",
                 "processed_at": payload.get("processedAt"),
                 "provider": payload.get("provider"),
