@@ -1,0 +1,174 @@
+package ai.titanvision.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+
+class ScreenCaptureService : Service() {
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var worker: HandlerThread? = null
+    private var handler: Handler? = null
+    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    @Volatile private var processing = false
+    @Volatile private var lastProcessedAtMs = 0L
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        createNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification())
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+        val data = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (data == null || resultCode != RESULT_OK) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return try {
+            startProjection(resultCode, data)
+            START_NOT_STICKY
+        } catch (_: Exception) {
+            stopSelf()
+            START_NOT_STICKY
+        }
+    }
+
+    private fun startProjection(resultCode: Int, data: Intent) {
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projection = manager.getMediaProjection(resultCode, data)
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+        val width = metrics.widthPixels.coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtLeast(1)
+        worker = HandlerThread("TitanScreenOCR").also { it.start() }
+        handler = Handler(worker!!.looper)
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).also { reader ->
+            reader.setOnImageAvailableListener({ source -> processLatestImage(source) }, handler)
+        }
+        projection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                releaseCapture(stopProjection = false)
+                stopSelf()
+            }
+        }, handler)
+        virtualDisplay = projection?.createVirtualDisplay(
+            "TitanVisionCapture",
+            width,
+            height,
+            metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface,
+            null,
+            handler
+        )
+    }
+
+    private fun processLatestImage(source: ImageReader) {
+        val image = try { source.acquireLatestImage() } catch (_: Exception) { null } ?: return
+        val now = System.currentTimeMillis()
+        if (processing || now - lastProcessedAtMs < 1000L) {
+            image.close()
+            return
+        }
+        processing = true
+        lastProcessedAtMs = now
+        try {
+            val input = InputImage.fromMediaImage(image, 0)
+            recognizer.process(input)
+                .addOnSuccessListener { result ->
+                    sendBroadcast(
+                        Intent(ACTION_OCR_RESULT)
+                            .setPackage(packageName)
+                            .putExtra(EXTRA_TEXT, result.text)
+                    )
+                }
+                .addOnCompleteListener {
+                    image.close()
+                    processing = false
+                }
+        } catch (_: Exception) {
+            image.close()
+            processing = false
+        }
+    }
+
+    private fun buildNotification(): Notification =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("TITAN VISION AI")
+                .setContentText("Captura autorizada ativa. Use Parar captura no aplicativo para encerrar.")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("TITAN VISION AI")
+                .setContentText("Captura de tela autorizada ativa.")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setOngoing(true)
+                .build()
+        }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Captura de tela", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
+    private fun releaseCapture(stopProjection: Boolean = true) {
+        val currentProjection = projection
+        projection = null
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+        if (stopProjection) currentProjection?.stop()
+    }
+
+    override fun onDestroy() {
+        releaseCapture()
+        worker?.quitSafely()
+        worker = null
+        handler = null
+        runCatching { recognizer.close() }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?) = null
+
+    companion object {
+        const val ACTION_OCR_RESULT = "ai.titanvision.app.OCR_RESULT"
+        const val EXTRA_TEXT = "ocr_text"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        private const val CHANNEL_ID = "titan_screen_capture"
+        private const val NOTIFICATION_ID = 4101
+        private const val RESULT_OK = -1
+    }
+}
