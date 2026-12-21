@@ -217,6 +217,10 @@ class Hub:
         rows = self.store.candles(symbol, "1m")
         m1 = []
         for row in rows:
+            # Não reclassificar registros persistidos como íntegros: respeitar
+            # os marcadores gravados antes de reconstruir/verificar o candle.
+            if not bool(row.get("complete", 1)) or not bool(row.get("integrity_ok", 1)):
+                continue
             candle = Candle(
                 symbol=row["symbol"], interval="1m", open_time_ms=row["open_time_ms"],
                 open=row["open"], high=row["high"], low=row["low"], close=row["close"], volume=row["volume"],
