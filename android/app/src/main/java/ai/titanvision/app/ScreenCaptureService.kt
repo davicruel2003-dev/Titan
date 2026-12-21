@@ -102,8 +102,9 @@ class ScreenCaptureService : Service() {
             val paddedWidth = plane.rowStride / plane.pixelStride
             val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
             padded.copyPixelsFromBuffer(plane.buffer)
-            bitmap = if (paddedWidth == image.width) padded else Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
-            val input = InputImage.fromBitmap(bitmap, 0)
+            val frameBitmap = if (paddedWidth == image.width) padded else Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+            bitmap = frameBitmap
+            val input = InputImage.fromBitmap(frameBitmap, 0)
             recognizer.process(input)
                 .addOnSuccessListener { result ->
                     sendBroadcast(
