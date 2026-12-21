@@ -260,8 +260,10 @@ class Hub:
         if aligned:
             frames = self._frames(candle.symbol, interval)
             expected_close_at_ms = candle.open_time_ms + 60_000
+            received_lag_ms = candle.received_at_ms - expected_close_at_ms
+            feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
             frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
-            if len(frames) >= 30 and frames_are_current:
+            if len(frames) >= 30 and frames_are_current and feed_event_is_fresh:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
