@@ -1,0 +1,218 @@
+package ai.titanvision.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var pendingVoicePermission = false
+
+    private val ocrReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val text = intent?.getStringExtra(ScreenCaptureService.EXTRA_TEXT).orEmpty()
+            if (text.isNotBlank()) status.text = "Texto reconhecido na tela:\n\n$text"
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        buildScreen()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ContextCompat.registerReceiver(
+            this,
+            ocrReceiver,
+            IntentFilter(ScreenCaptureService.ACTION_OCR_RESULT),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(ocrReceiver) }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        super.onDestroy()
+    }
+
+    private fun buildScreen() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 40, 32, 32)
+            gravity = Gravity.TOP
+        }
+        content.addView(TextView(this).apply {
+            text = "TITAN VISION AI"
+            textSize = 25f
+        })
+        content.addView(TextView(this).apply {
+            text = "Assistente Android · captura autorizada · OCR local"
+            textSize = 14f
+            setPadding(0, 8, 0, 24)
+        })
+        status = TextView(this).apply {
+            text = "Pronto. A captura só começa depois da sua autorização do Android."
+            textSize = 15f
+            setPadding(0, 8, 0, 24)
+        }
+        content.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        content.addView(actionButton("Iniciar captura de tela") { requestScreenCapture() })
+        content.addView(actionButton("Parar captura") {
+            stopService(Intent(this, ScreenCaptureService::class.java))
+            status.text = "Captura parada."
+        })
+        content.addView(actionButton("Mostrar bolha JARVIS") { enableOverlay() })
+        content.addView(actionButton("Ocultar bolha JARVIS") {
+            stopService(Intent(this, JarvisOverlayService::class.java))
+        })
+        content.addView(actionButton("Falar com JARVIS") { requestVoice() })
+        content.addView(actionButton("Limpar resultado") { status.text = "Pronto." })
+        setContentView(ScrollView(this).apply { addView(content) })
+    }
+
+    private fun actionButton(label: String, action: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
+
+    private fun requestScreenCapture() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        status.text = "Aguardando sua autorização para compartilhar a tela."
+        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE)
+    }
+
+    private fun enableOverlay() {
+        if (Settings.canDrawOverlays(this)) {
+            startService(Intent(this, JarvisOverlayService::class.java))
+            status.text = "Bolha JARVIS ativada. Toque nela para voltar ao aplicativo."
+        } else {
+            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            startActivityForResult(intent, REQUEST_OVERLAY)
+        }
+    }
+
+    private fun requestVoice() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            status.text = "Reconhecimento de voz não está disponível neste aparelho."
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoicePermission = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
+            return
+        }
+        startVoiceRecognition()
+    }
+
+    private fun startVoiceRecognition() {
+        speechRecognizer?.destroy()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).also { recognizer ->
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    status.text = "Ouvindo. Diga: Jarvis, seguido do comando."
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { status.text = "Interpretando comando..." }
+                override fun onError(error: Int) { status.text = "Não foi possível reconhecer a fala (código $error)." }
+                override fun onResults(results: Bundle?) {
+                    val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    val command = VoiceCommandParser.commandAfterWakeWord(phrase)
+                    status.text = if (command == null) {
+                        "Frase recebida: $phrase\nDiga JARVIS antes do comando para identificá-lo."
+                    } else {
+                        interpretVoiceCommand(command)
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            recognizer.startListening(request)
+        }
+    }
+
+    private fun interpretVoiceCommand(command: String): String =
+        when {
+            command.contains("parar captura") -> {
+                stopService(Intent(this, ScreenCaptureService::class.java))
+                "JARVIS: captura de tela interrompida."
+            }
+            command.contains("abrir titan") || command.contains("abrir aplicativo") ->
+                "JARVIS: o TITAN já está aberto."
+            command.contains("iniciar captura") ->
+                "JARVIS: para iniciar a captura, toque no botão e confirme a permissão do Android."
+            else -> "JARVIS recebeu: $command. Nenhuma ação sensível foi executada."
+        }
+
+    @Deprecated("Activity result API retained for broad Android compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_CAPTURE -> {
+                if (resultCode == RESULT_OK && data != null) {
+                    val service = Intent(this, ScreenCaptureService::class.java).apply {
+                        putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                        putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service) else startService(service)
+                    status.text = "Captura autorizada e iniciada. O OCR será exibido aqui."
+                } else {
+                    status.text = "Permissão de captura negada. Nenhuma tela foi capturada."
+                }
+            }
+            REQUEST_OVERLAY -> {
+                if (Settings.canDrawOverlays(this)) enableOverlay()
+                else status.text = "Permissão da bolha não concedida."
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_AUDIO && pendingVoicePermission) {
+            pendingVoicePermission = false
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoiceRecognition()
+            else status.text = "Permissão do microfone negada."
+        }
+    }
+
+    companion object {
+        private const val REQUEST_CAPTURE = 201
+        private const val REQUEST_OVERLAY = 202
+        private const val REQUEST_AUDIO = 203
+    }
+}
