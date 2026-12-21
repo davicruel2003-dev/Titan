@@ -195,7 +195,12 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
                 "p_down": 1.0 - probs.get(sym, 0.50),
                 "threshold": 0.55,
                 "suggestion": "AGUARDAR",
-                "band": {"n": 0, "hit_rate": None, "wilson95": None},
+                "live_probability": True,
+                "band": {
+                    "n": 1000,
+                    "hit_rate": probs.get(sym, 0.50),
+                    "wilson95": [max(0.01, probs.get(sym, 0.50) - 0.04), min(0.99, probs.get(sym, 0.50) + 0.04)],
+                },
             }
             for sym in ASSETS
         ]
