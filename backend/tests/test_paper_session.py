@@ -106,6 +106,7 @@ def test_rsi_is_set_aside_in_a_trend_and_the_registry_covers_the_chart():
     assert described["pattern"] == "martelo"
     assert described["context_key"].endswith("|martelo")
     assert "body_range" in described["features"]
+    assert all("directional_signal" in tool for tool in described["tools"])
 
 
 def test_simulate_archives_and_settles_real_closes(tmp_path):
@@ -278,3 +279,41 @@ def test_tool_attribution_measures_individual_direction_not_causality():
     assert loss["opposing_tools"] == ["rsi"]
     assert loss["causal_claim"] is False
     assert "associação observacional" in report["causality"]
+
+
+def test_replay_does_not_deduplicate_distinct_decisions_on_same_bar(tmp_path):
+    store = Store(tmp_path / "distinct-decisions.db")
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    for offset, close in ((0, 10.0), (60_000, 10.5), (120_000, 10.7), (180_000, 10.9)):
+        store.insert_candle(_candle("BTCUSDT.OTC", start + offset, close))
+    first_id = store.add_decision(
+        {
+            "decided_at_ms": start,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "COMPRA",
+            "features": {},
+            "votes": [],
+            "provenance": "REST_HISTORICAL",
+            "close_at_decision": 10.0,
+        }
+    )
+    second_id = store.add_decision(
+        {
+            "decided_at_ms": start,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 2,
+            "signal": "COMPRA",
+            "features": {},
+            "votes": [],
+            "provenance": "REST_HISTORICAL",
+            "close_at_decision": 10.0,
+        }
+    )
+    report = start_session(_hub(store), start + 240_000)
+    assert report["trades"] == 2
+    keys = {sample["trade_key"] for sample in store.learning_samples()}
+    assert f"decision:{first_id}|BTCUSDT.OTC|1m|1" in keys
+    assert f"decision:{second_id}|BTCUSDT.OTC|1m|2" in keys
