@@ -158,6 +158,9 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     return out
 
 
+MAX_GAP_HISTORY = 1000
+
+
 class MinuteBuilder:
     """Acumula microbarras do WebSocket numa vela M1. Não inventa minutos faltantes."""
 
@@ -171,10 +174,15 @@ class MinuteBuilder:
         closed: list[Candle] = []
         if self.current is not None and bucket > self.current["open_time_ms"]:
             closed.append(self._finish(received_at_ms))
-            step = self.current["open_time_ms"] + 60_000
-            while step < bucket:
-                self.gaps.append(step)
-                step += 60_000
+            # Conserva somente os intervalos recentes usados pelo indicador de qualidade.
+            gap_count = (bucket - self.current["open_time_ms"]) // 60_000 - 1
+            if gap_count > 0:
+                first_missing = self.current["open_time_ms"] + 60_000
+                if gap_count >= MAX_GAP_HISTORY:
+                    first_missing = bucket - MAX_GAP_HISTORY * 60_000
+                self.gaps.extend(range(first_missing, bucket, 60_000))
+                if len(self.gaps) > MAX_GAP_HISTORY:
+                    del self.gaps[:-MAX_GAP_HISTORY]
             self.current = None
         if bucket < (self.current["open_time_ms"] if self.current else bucket):
             return closed
