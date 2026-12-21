@@ -32,7 +32,19 @@ class MainActivity : Activity() {
     private val ocrReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val text = intent?.getStringExtra(ScreenCaptureService.EXTRA_TEXT).orEmpty()
-            if (text.isNotBlank()) status.text = "Texto reconhecido na tela:\n\n$text"
+            if (text.isNotBlank()) {
+                val parsed = ScreenTextParser.parse(text)
+                status.text = buildString {
+                    append("OCR da tela (texto bruto):\n$text\n\n")
+                    append("Ativo visível: ${parsed.symbol ?: "não identificado"}\n")
+                    append("Período visível: ${parsed.timeframe ?: "não identificado"}\n")
+                    append("Valor decimal: ${parsed.decimalValue ?: "não identificado"}\n")
+                    append("Temporizador: ${parsed.timer ?: "não identificado"}\n")
+                    append("Rótulo COMPRA: ${if (parsed.showsBuy) "presente" else "ausente"}\n")
+                    append("Rótulo VENDA: ${if (parsed.showsSell) "presente" else "ausente"}\n")
+                    append("Extração visual apenas; nenhum sinal ou ordem foi gerado.")
+                }
+            }
         }
     }
 
