@@ -149,7 +149,9 @@ class Hub:
         symbol = micro["symbol"]
         self.last_rx[symbol] = received_at_ms
         self.volume_diagnostics[symbol].observe(
-            int(micro["time_ms"]), micro.get("volume", 0), int(received_at_ms)
+            int(micro["time_ms"]),
+            micro.get("volume") if micro.get("volume_present", True) else None,
+            int(received_at_ms)
         )
         closed = self.builders[symbol].update(micro, received_at_ms)
         self._emit_tick(micro, received_at_ms)
