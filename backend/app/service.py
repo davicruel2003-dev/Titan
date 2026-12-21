@@ -229,14 +229,21 @@ class Hub:
 
     def _quality(self, symbol: str) -> tuple[float, bool]:
         last = self.last_rx.get(symbol)
-        fresh = last is not None and (int(time.time() * 1000) - last) < 15_000
+        age_ms = None if last is None else int(time.time() * 1000) - int(last)
+        fresh = age_ms is not None and 0 <= age_ms < 15_000
+        frames = self._frames(symbol, "1m")
+        continuous = has_contiguous_tail(frames, "1m", 30)
+        fresh = fresh and continuous
         connected = self.status == "CONECTADO" and fresh
-        gaps = len(self.builders[symbol].gaps[-30:])
+        builder = getattr(self, "builders", {}).get(symbol)
+        gaps = len(builder.gaps[-30:]) if builder is not None else 0
         score = 1.0
         if self.status != "CONECTADO":
             score -= 0.45
         if not fresh:
             score -= 0.25
+        if not continuous:
+            score -= 0.30
         score -= min(0.3, gaps * 0.02)
         return max(0.0, score), connected
 
@@ -408,6 +415,9 @@ class Hub:
             self.experimental.settle(trade, float(candle.close), due_at_ms)
         bar = INTERVAL_MS.get(self.interval, INTERVAL_MS["1m"])
         if candle_close_at_ms % bar != 0:
+            return
+        _quality, feed_fresh = self._quality(candle.symbol)
+        if not feed_fresh:
             return
         frames = self._frames(candle.symbol, self.interval)
         if not has_contiguous_tail(frames, self.interval, min(30, len(frames))) or len(frames) < 30:
@@ -609,7 +619,7 @@ class Hub:
         self._scored_tip[symbol] = tip
         try:
             frames = self._frames(symbol, "1m")
-            if len(frames) < 80:
+            if len(frames) < 80 or not has_contiguous_tail(frames, "1m", 80):
                 return
             row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
             p_up = latest_probability(
@@ -845,10 +855,11 @@ class Hub:
             if len(frames) < 30:
                 frames = self._frames(symbol, "1m")
                 interval = "1m"
-            if len(frames) < 30:
+            if len(frames) < 30 or not has_contiguous_tail(frames, interval, 30):
                 continue
-            quality, _fresh = self._quality(symbol)
-            eff_quality = max(quality, 0.75) if len(frames) >= 30 else quality
+            quality, fresh = self._quality(symbol)
+            if not fresh:
+                continue
             dec = decide(
                 symbol,
                 np.array([c.open for c in frames]),
@@ -856,7 +867,7 @@ class Hub:
                 np.array([c.low for c in frames]),
                 np.array([c.close for c in frames]),
                 spec,
-                eff_quality,
+                quality,
                 allow_unlocked_paper=True,
                 market_closed=symbol in (getattr(self, "market_closed_symbols", None) or set()),
             )
