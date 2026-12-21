@@ -216,17 +216,12 @@ def run_protocol(snapshot: dict) -> dict:
         veto = veto or risk
     stages.append(_stage("g", "risco", risk is None, risk or "ok"))
 
-    unlocked_paper = bool(snapshot.get("unlocked_paper", False))
     edge = expectancy(wilson_lb)
     margin = float(pause_info.get("margin") or 0.0)
     expectancy_fail = edge is None or edge <= max(0.0, margin)
-    if unlocked_paper and expectancy_fail and model_side is not None:
-        expectancy_fail = False
-        exp_detail = "Modo Operação Liberada (Paper — sem trava de certificação)"
-    else:
-        if expectancy_fail:
-            veto = veto or ("E<=0" if edge is not None else "sem limite de Wilson")
-        exp_detail = "sem limite de Wilson" if edge is None else f"E={edge:.2f}"
+    if expectancy_fail:
+        veto = veto or ("E<=0" if edge is not None else "sem limite de Wilson")
+    exp_detail = "sem limite de Wilson" if edge is None else f"E={edge:.2f}"
     stages.append(_stage("h", "expectativa", not expectancy_fail, exp_detail))
 
     expiry = _expiry(snapshot.get("probs"), side or model_side)
