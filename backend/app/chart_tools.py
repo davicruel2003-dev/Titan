@@ -501,6 +501,8 @@ def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_
             legacy_aligned = features.get("tools_used") or []
             loss_rows.append({
                 "recorded_at_ms": int(sample.get("recorded_at_ms") or 0),
+                "trade_id": sample.get("trade_id") or features.get("trade_id"),
+                "source": sample.get("source") or features.get("source") or "replay_historico",
                 "symbol": sample.get("symbol"),
                 "timeframe": sample.get("expiry"),
                 "direction": sample.get("direction"),
@@ -512,6 +514,8 @@ def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_
                 "aligned_tools": aligned or legacy_aligned,
                 "opposing_tools": contrary,
                 "reason": sample.get("reason"),
+                "decision_trace": features.get("decision_trace"),
+                "probabilities": features.get("probabilities"),
                 "attribution_quality": "direcional_por_ferramenta" if directional else "parcial_legado",
                 "causal_claim": False,
             })
