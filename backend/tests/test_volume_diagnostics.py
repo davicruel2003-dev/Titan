@@ -1,0 +1,44 @@
+from app.volume_diagnostics import VolumeDiagnostics
+
+
+def test_incremental_pattern_is_observed_without_classification():
+    diag = VolumeDiagnostics()
+    for i, value in enumerate((2.0, 3.0, 1.0)):
+        diag.observe(60_000 + i * 1_000, value, 70_000 + i * 1_000)
+
+    result = diag.snapshot()
+    minute = result["minutes"][-1]
+    assert minute["updates"] == 3
+    assert minute["sum_received"] == 6.0
+    assert minute["last_received"] == 1.0
+    assert minute["decrease_count"] == 1
+    assert result["semantics"].startswith("UNKNOWN")
+
+
+def test_cumulative_pattern_is_observed_without_classification():
+    diag = VolumeDiagnostics()
+    for i, value in enumerate((2.0, 5.0, 9.0)):
+        diag.observe(120_000 + i * 1_000, value, 130_000 + i * 1_000)
+
+    minute = diag.snapshot()["minutes"][-1]
+    assert minute["sum_received"] == 16.0
+    assert minute["last_received"] == 9.0
+    assert minute["net_change"] == 7.0
+    assert minute["positive_delta_sum"] == 7.0
+    assert minute["monotonic_non_decreasing"] is True
+
+
+def test_repeats_invalid_values_and_bounded_window():
+    diag = VolumeDiagnostics(max_samples=3)
+    diag.observe(180_000, 4, 190_000)
+    diag.observe(181_000, 4, 191_000)
+    diag.observe(182_000, float("nan"), 192_000)
+    diag.observe(183_000, 7, 193_000)
+    diag.observe(184_000, 8, 194_000)
+
+    result = diag.snapshot()
+    assert result["sample_count"] == 3
+    assert result["invalid_sample_count"] == 1
+    assert result["window_limit"] == 3
+    assert result["minutes"][-1]["repeat_count"] == 0
+    assert [item["volume"] for item in result["last_samples"]] == [4.0, 7.0, 8.0]
