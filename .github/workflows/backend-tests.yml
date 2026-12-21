@@ -1,4 +1,4 @@
-name: Backend tests
+name: Backend and Android checks
 
 on:
   push:
@@ -28,3 +28,29 @@ jobs:
           TITAN_CONNECT: "0"
           APP_PASSWORD: "ci-test-password"
         run: python -m pytest -q
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obter código
+        uses: actions/checkout@v4
+      - name: Preparar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Preparar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Preparar SDK Android
+        uses: android-actions/setup-android@v3
+      - name: Compilar e testar aplicativo
+        working-directory: android
+        run: gradle --no-daemon assembleDebug testDebugUnitTest
+      - name: Publicar APK de teste
+        uses: actions/upload-artifact@v4
+        with:
+          name: titan-vision-ai-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
