@@ -134,6 +134,7 @@ def test_simulate_archives_and_settles_real_closes(tmp_path):
     )
     kept = len(store.all_decisions())
     start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    store.insert_candle(_candle("BTCUSDT.OTC", start - 60_000, 9.8))
     store.insert_candle(_candle("BTCUSDT.OTC", start, 10))
     store.insert_candle(_candle("BTCUSDT.OTC", start + 60_000, 11))
     _decision(store, "BTCUSDT.OTC", start + 1_000, "COMPRA")
