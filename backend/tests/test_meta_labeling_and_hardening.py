@@ -378,6 +378,8 @@ def test_filter_monitor_never_uses_later_or_forming_prices_and_is_timeframe_scop
         )))
 
     add_obs("BTCUSDT.OTC", "1m", t0, 100.0)
+    # Repetição do mesmo ativo/timeframe/bucket/etapa é descartada pelo índice único.
+    assert add_obs("BTCUSDT.OTC", "1m", t0, 100.0) is None
     add_candle("BTCUSDT.OTC", t0, 100.0)
     # Preço posterior não pode substituir o vencimento exato.
     add_candle("BTCUSDT.OTC", t0 + 120_000, 110.0)
