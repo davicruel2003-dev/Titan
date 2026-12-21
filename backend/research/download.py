@@ -19,23 +19,24 @@ OUT = DATA / "m1.npz"
 
 async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: int) -> list:
     bar = 60_000
+    windows = []
     cursor = start_ms
-    rows = []
     while cursor < end_ms:
         page_end = min(cursor + 500 * bar, end_ms)
-        # Falha de rede/API interrompe a coleta: não tratar página perdida como
-        # ausência legítima de candles nem produzir dataset parcial silenciosamente.
-        candles = await fetch_candles(client, symbol, "1m", cursor, page_end)
-        if not candles:
-            cursor = page_end
-            continue
-        rows.extend(candles)
-        nxt = candles[-1].open_time_ms + bar
-        cursor = nxt if nxt > cursor else page_end
-        if len(candles) < 500 and candles[-1].open_time_ms + bar >= page_end:
-            cursor = page_end
-    return rows
+        windows.append((cursor, page_end))
+        cursor = page_end
 
+    # Limita concorrência para acelerar o histórico sem pressionar o agregador.
+    semaphore = asyncio.Semaphore(4)
+
+    async def fetch_window(start: int, end: int) -> list:
+        async with semaphore:
+            return await fetch_candles(client, symbol, "1m", start, end)
+
+    batches = await asyncio.gather(
+        *(fetch_window(start, end) for start, end in windows)
+    )
+    return [candle for batch in batches for candle in batch]
 
 async def download(days: int = 40) -> Path:
     DATA.mkdir(parents=True, exist_ok=True)
