@@ -564,15 +564,15 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def first_candle_close_at_or_after(self, symbol: str, due_at_ms: int) -> dict | None:
-        """Busca o primeiro fechamento M1 íntegro no instante devido ou logo após."""
+    def candle_close_at(self, symbol: str, close_at_ms: int) -> dict | None:
+        """Busca o candle M1 íntegro cujo fechamento coincide exatamente com o horário."""
         with self._lock:
             row = self._conn.execute(
                 """SELECT * FROM candles
                    WHERE symbol=? AND interval='1m' AND complete=1 AND integrity_ok=1
-                     AND open_time_ms + 60000 >= ?
-                   ORDER BY open_time_ms ASC LIMIT 1""",
-                (str(symbol), int(due_at_ms)),
+                     AND open_time_ms + 60000 = ?
+                   LIMIT 1""",
+                (str(symbol), int(close_at_ms)),
             ).fetchone()
         return None if row is None else dict(row)
 
