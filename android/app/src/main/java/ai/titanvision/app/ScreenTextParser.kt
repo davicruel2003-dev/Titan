@@ -10,10 +10,10 @@ data class ScreenSnapshot(
 )
 
 object ScreenTextParser {
-    private val symbolPattern = Regex("""\\b[A-Z]{3}/[A-Z]{3}\\b|\\b[A-Z0-9]{3,12}(?:[-.]OTC)?\\b""", RegexOption.IGNORE_CASE)
-    private val timeframePattern = Regex("""\\b\\d{1,2}\\s?(?:s|m|h|d|min|sec|hr)\\b""", RegexOption.IGNORE_CASE)
-    private val decimalPattern = Regex("""(?<![\\w])\\d{1,8}[.,]\\d{1,10}(?![\\w])""")
-    private val timerPattern = Regex("""\\b\\d{1,2}:\\d{2}\\b""")
+    private val symbolPattern = Regex("""\b[A-Z]{3}/[A-Z]{3}\b|\b[A-Z0-9]{3,12}(?:[-.]OTC)?\b""", RegexOption.IGNORE_CASE)
+    private val timeframePattern = Regex("""\b\d{1,2}\s?(?:s|m|h|d|min|sec|hr)\b""", RegexOption.IGNORE_CASE)
+    private val decimalPattern = Regex("""(?<![\w])\d{1,8}[.,]\d{1,10}(?![\w])""")
+    private val timerPattern = Regex("""\b\d{1,2}:\d{2}\b""")
     private val nonSymbols = setOf("BUY", "SELL", "COMPRA", "VENDA", "CALL", "PUT", "OTC", "PRICE", "TIME")
 
     fun parse(text: String): ScreenSnapshot {
