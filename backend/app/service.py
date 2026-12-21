@@ -392,27 +392,7 @@ class Hub:
             return
 
     def _touch_experimental(self, candle: Candle) -> None:
-        candle_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
-        for trade in self.store.open_experimental():
-            if trade["symbol"] != candle.symbol:
-                continue
-            interval_ms = INTERVAL_MS.get(str(trade.get("interval") or ""))
-            horizon = int(trade.get("horizon") or 0)
-            if interval_ms is None or horizon <= 0:
-                continue
-            recorded_opened_at_ms = int(trade["opened_at_ms"])
-            entry_close_at_ms = (recorded_opened_at_ms // INTERVAL_MS["1m"]) * INTERVAL_MS["1m"]
-            if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
-                continue
-            entry_candle = self.store.candle_close_at(candle.symbol, entry_close_at_ms)
-            if entry_candle is None or not np.isclose(
-                float(entry_candle["close"]), float(trade["entry_close"]), rtol=1e-10, atol=1e-12
-            ):
-                continue
-            due_at_ms = entry_close_at_ms + horizon * interval_ms
-            if candle_close_at_ms != due_at_ms:
-                continue
-            self.experimental.settle(trade, float(candle.close), due_at_ms)
+        self.experimental.settle_due_candle(candle)
         bar = INTERVAL_MS.get(self.interval, INTERVAL_MS["1m"])
         if candle_close_at_ms % bar != 0:
             return
