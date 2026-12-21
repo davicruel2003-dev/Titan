@@ -1,4 +1,5 @@
 name: Validacao integrada do TITAN VISION AI
+# Suite integral obrigatória para mudanças de continuidade e qualidade de candles.
 
 on:
   push:
