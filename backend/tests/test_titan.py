@@ -699,3 +699,57 @@ def test_paper_settlement_uses_exact_m1_horizon_close_not_later_candle():
     )
     hub._settle_due(later)
     assert hub.paper.settled == [(1, 101, due)]
+
+
+def test_ensure_recent_candles_requests_backfill_when_recent_history_has_gap():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000 + (60_000 if i >= 80 else 0),
+            "complete": 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+
+    class FakeStore:
+        def candles(self, symbol, interval):
+            assert symbol == "BTCUSDT.OTC"
+            assert interval == "1m"
+            return rows
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == ["BTCUSDT.OTC"]
+
+
+def test_ensure_recent_candles_skips_backfill_for_contiguous_recent_history():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000,
+            "complete": 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+
+    class FakeStore:
+        def candles(self, symbol, interval):
+            return rows
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == []
