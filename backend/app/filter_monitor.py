@@ -217,16 +217,19 @@ def _loss_audit_samples(store) -> list[dict]:
         for row in decisions
         if row.get("action") == "ENTER" and row.get("trade_id") is not None
     }
-    traces = {
-        (str(row.get("symbol")), int(row.get("decided_at_ms") or 0)): row.get("trace") or {}
-        for row in store.recent_traces(limit=100_000)
-    }
+    traces = {}
+    for row in store.recent_traces(limit=100_000):
+        traces.setdefault(
+            (str(row.get("symbol")), int(row.get("decided_at_ms") or 0)),
+            {"reason": row.get("reason"), "trace": row.get("trace") or {}},
+        )
     for trade in store.settled_auto_trades():
         if trade.get("result") != "LOSS" or trade.get("signal_source") == "SIMULACAO":
             continue
         trade_id = int(trade["id"])
         decision = entries.get(trade_id) or {}
-        trace = traces.get((str(trade.get("symbol")), int(trade.get("opened_at_ms") or 0)), {})
+        trace_row = traces.get((str(trade.get("symbol")), int(trade.get("opened_at_ms") or 0)), {})
+        trace = trace_row.get("trace") or {}
         interval = str(trade.get("interval") or "1m")
         horizon = max(1, int(trade.get("horizon") or 1))
         samples.append({
@@ -241,7 +244,7 @@ def _loss_audit_samples(store) -> list[dict]:
             "regime": trace.get("regime") or "desconhecido",
             "pattern": trace.get("pattern") or "desconhecido",
             "context_key": None,
-            "reason": decision.get("reason") or trade.get("label") or "motivo não registrado",
+            "reason": decision.get("reason") or trace_row.get("reason") or trade.get("label") or "motivo não registrado",
             "entry_close": trade.get("entry_close"),
             "exit_close": trade.get("exit_close"),
             "features": {
