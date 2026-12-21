@@ -1,9 +1,11 @@
 """Diagnóstico de perdas e o portão que não ativa regra sem evidência."""
 
 import base64
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
+from app.candles import Candle
 from app.evolution import Evolution, diagnose_loss, promotion_gate
 from app.safety import EXTERNAL_FALLBACKS_DISABLED, safety_snapshot
 from app.store import Store
@@ -102,3 +104,74 @@ def test_evolution_endpoints_require_auth_and_keep_fallbacks_off(tmp_path, monke
         assert "Mesa avançada" not in script
         assert "Análise com IA" not in script
         assert "localSuggestion" in script
+
+
+def test_ingest_settled_uses_closed_history_and_unique_trade_identity(tmp_path):
+    store = Store(tmp_path / "ingest.db")
+    evo = Evolution(store)
+    symbol = "BTCUSDT.OTC"
+    opened = 1_700_000_000_000
+    for interval, bar_ms in (("1m", 60_000), ("5m", 300_000)):
+        for offset, close in ((-bar_ms, 99.0), (0, 105.0)):
+            candle = Candle(
+                symbol=symbol,
+                interval=interval,
+                open_time_ms=opened + offset,
+                open=close,
+                high=close,
+                low=close,
+                close=close,
+                volume=10.0,
+                source="REST_HISTORICAL",
+                received_at_ms=opened + offset + bar_ms,
+            )
+            assert store.insert_candle(candle)
+
+    trade_ids = []
+    for interval, horizon, closed_at in (("1m", 1, opened + 120_000), ("5m", 1, opened + 600_000)):
+        trade_id = store.add_auto_trade({
+            "symbol": symbol,
+            "direction": "VENDA",
+            "stake": 1.0,
+            "label": "TESTE PAPER",
+            "certified": False,
+            "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+            "payout_rate": 0.8,
+            "payout_label": "PAYOUT SUPOSTO",
+            "result": "LOSS",
+            "pnl": -1.0,
+            "balance_after": 19.0,
+            "opened_at_ms": opened,
+            "closed_at_ms": closed_at,
+            "horizon": horizon,
+            "entry_close": 100.0,
+            "interval": interval,
+            "signal_source": "PILOT_AUTO",
+            "exit_close": 101.0,
+        })
+        trade_ids.append(trade_id)
+        store.add_auto_decision({
+            "decided_at_ms": opened,
+            "symbol": symbol,
+            "action": "ENTER",
+            "direction": "VENDA",
+            "reason": f"entrada {interval}",
+            "trade_id": trade_id,
+            "p_up_1m": 0.4,
+        })
+    store.add_trace({
+        "decided_at_ms": opened,
+        "symbol": symbol,
+        "verdict": "VENDA",
+        "reason": "protocolo",
+        "trace": {"primary_interval": "1m", "gates": ["freshness", "expectancy"]},
+    })
+    hub = SimpleNamespace(store=store, auto=SimpleNamespace(store=store))
+    assert evo.ingest_settled(hub, opened + 700_000) == 2
+    samples = store.learning_samples()
+    assert len(samples) == 2
+    assert len({sample["trade_key"] for sample in samples}) == 2
+    assert {sample["features"]["trade_id"] for sample in samples} == set(trade_ids)
+    assert all(sample["features"]["n"] == 1 for sample in samples)
+    assert all(sample["features"]["decision_trace"]["gates"] == ["freshness", "expectancy"] for sample in samples)
+    assert evo.ingest_settled(hub, opened + 800_000) == 0
