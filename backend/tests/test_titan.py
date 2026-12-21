@@ -3,6 +3,7 @@ import base64
 import gzip
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -309,3 +310,31 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
         assert "filter_observations" in payload["tables"]
         assert store._conn.total_changes == before_changes
 
+
+def test_diagnostic_export_snapshot_does_not_block_writes(tmp_path):
+    store = Store(tmp_path / "diagnostic-snapshot.db")
+    original = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
+    )
+    added = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 120_000, 1.05, 1.2, 1.0, 1.15, 4.0, "LIVE_WS", 180_000)
+    )
+    assert store.insert_candle(original)
+
+    export = store.iter_diagnostic_export()
+    first_chunk = next(export)
+    assert first_chunk.startswith('{"schema_version":1')
+
+    # A gravação precisa terminar enquanto o exportador ainda está aberto.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        write = pool.submit(store.insert_candle, added)
+        assert write.result(timeout=2.0) is True
+
+    payload = json.loads(first_chunk + "".join(export))
+    snapshot_rows = payload["tables"]["candles"]["rows"]
+    assert payload["tables"]["candles"]["row_count"] == 1
+    assert len(snapshot_rows) == 1
+    assert snapshot_rows[0]["open_time_ms"] == 60_000
+
+    live_count = store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0]
+    assert live_count == 2
