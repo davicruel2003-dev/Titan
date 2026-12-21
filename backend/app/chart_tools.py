@@ -459,7 +459,7 @@ def describe(rows: list[dict], *, symbol: str, expiry: str, method: str, directi
 
 
 
-def tool_attribution_report(samples: list[dict]) -> dict:
+def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_offset: int = 0) -> dict:
     """Avalia o sinal direcional próprio de cada ferramenta; não infere causalidade."""
     buckets: dict[tuple[str, str, str], list[dict]] = {}
     loss_rows = []
@@ -544,7 +544,8 @@ def tool_attribution_report(samples: list[dict]) -> dict:
         "samples_with_directional_tool_signals": scored_samples,
         "legacy_or_unscored_samples": partial_samples,
         "by_tool": by_tool,
-        "loss_audit": loss_rows[:100],
+        "loss_audit_total": len(loss_rows),
+        "loss_audit": loss_rows[max(0, int(loss_offset)):max(0, int(loss_offset)) + max(1, int(loss_limit))],
         "causality": "associação observacional; não identifica causa por si só",
     }
 
