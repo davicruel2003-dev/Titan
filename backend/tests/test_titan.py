@@ -338,3 +338,55 @@ def test_diagnostic_export_snapshot_does_not_block_writes(tmp_path):
 
     live_count = store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0]
     assert live_count == 2
+
+
+
+def test_diagnostic_export_snapshot_isolated_from_decision_writes(tmp_path):
+    store = Store(tmp_path / "diagnostic-decisions.db")
+    original_id = store.add_decision(
+        {
+            "decided_at_ms": 60_000,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "AGUARDAR",
+            "features": {"snapshot_marker": "original"},
+            "votes": [],
+        }
+    )
+
+    export = store.iter_diagnostic_export()
+    first_chunk = next(export)  # Cria o snapshot antes das alterações concorrentes.
+
+    def add_and_resolve():
+        new_id = store.add_decision(
+            {
+                "decided_at_ms": 120_000,
+                "symbol": "ETHUSDT.OTC",
+                "interval": "1m",
+                "horizon": 1,
+                "signal": "AGUARDAR",
+                "features": {"snapshot_marker": "new"},
+                "votes": [],
+            }
+        )
+        store.resolve_decision(original_id, "alta", 1.25, 180_000)
+        return new_id
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        new_id = pool.submit(add_and_resolve).result(timeout=2.0)
+
+    payload = json.loads(first_chunk + "".join(export))
+    snapshot = payload["tables"]["decisions"]
+    assert snapshot["row_count"] == 1
+    assert len(snapshot["rows"]) == 1
+    assert snapshot["rows"][0]["id"] == original_id
+    assert snapshot["rows"][0]["outcome"] == "pending"
+    assert json.loads(snapshot["rows"][0]["features_json"]) == {
+        "snapshot_marker": "original"
+    }
+
+    live = {row["id"]: row for row in store.recent_decisions(10)}
+    assert len(live) == 2
+    assert live[original_id]["outcome"] == "alta"
+    assert live[new_id]["outcome"] == "pending"
