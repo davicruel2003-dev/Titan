@@ -600,9 +600,12 @@ class Hub:
             raise
         finally:
             self._stop_scan = True
-            ping.cancel()
+            pending = [ping]
             if feed is not None:
-                feed.cancel()
+                pending.append(feed)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _feed(self) -> None:
         self.started_at_ms = int(time.time() * 1000)
@@ -617,8 +620,11 @@ class Hub:
         self._stop_scan = True
         if self.socket:
             self.socket.stop()
-        if self.task:
-            self.task.cancel()
+        task = self.task
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.task = None
         self.status = "PARADO"
 
     def monitoring(self) -> dict:
