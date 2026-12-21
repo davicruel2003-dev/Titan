@@ -191,3 +191,37 @@ def test_simulate_endpoint_keeps_auth_and_renames_the_button(tmp_path, monkeypat
         assert "O modelo leu" in script
         csv_response = client.get("/api/auto/decisions.csv", headers=_auth())
         assert csv_response.text.splitlines()[0].startswith("decided_at_ms,symbol,")
+
+
+def test_replay_uses_decision_price_and_post_expiry_closed_candle_only(tmp_path):
+    store = Store(tmp_path / "no-lookahead.db")
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    # A decisão ocorre 10s após a abertura. O fechamento da vela atual é futuro
+    # em relação à decisão e não pode ser usado como preço de entrada.
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 11.0, open_=10.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", start + 60_000, 11.2, open_=11.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", start + 120_000, 11.0, open_=11.2))
+    decision_id = store.add_decision(
+        {
+            "decided_at_ms": start + 10_000,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "COMPRA",
+            "p_up": 0.7,
+            "p_down": 0.3,
+            "features": {},
+            "votes": [],
+            "provenance": "REST_HISTORICAL",
+            "close_at_decision": 11.5,
+        }
+    )
+    report = start_session(_hub(store), start + 200_000)
+    assert report["trades"] == 1
+    assert report["losses"] == 1
+    sample = store.learning_samples()[0]
+    assert sample["entry_close"] == 11.5
+    assert sample["exit_close"] == 11.0
+    assert sample["features"]["decision_id"] == decision_id
+    assert sample["features"]["exit_close_at_ms"] == start + 180_000
+    assert sample["trade_key"].startswith(f"decision:{decision_id}|")
