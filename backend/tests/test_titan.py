@@ -663,3 +663,62 @@ def test_experimental_settles_only_exact_expiry_candle(tmp_path):
     assert settled and settled[0]["result"] == "WIN"
     assert store.open_experimental() == []
     store.close()
+
+
+
+def test_live_decisions_use_measured_quality_without_artificial_floor(monkeypatch):
+    import app.service as service_module
+
+    start = 1_700_000_000_000
+    frames = [
+        Candle("BTCUSDT.OTC", "1m", start + i * 60_000, 100, 101, 99, 100 + i * 0.01, 1, "LIVE_WS", start + (i + 1) * 60_000)
+        for i in range(40)
+    ]
+    seen_quality = []
+
+    def fake_decide(symbol, opens, highs, lows, closes, spec, quality, **kwargs):
+        seen_quality.append(quality)
+        return {
+            "p_up": 0.51, "p_down": 0.49, "confidence": 0.1,
+            "signal": "AGUARDAR", "approved": False,
+        }
+
+    monkeypatch.setattr(service_module, "decide", fake_decide)
+    hub = object.__new__(Hub)
+    hub.store = type("StoreStub", (), {"recent_decisions": lambda self, limit: []})()
+    hub.artifact = {"assets": {symbol: {"timeframe": "1m"} for symbol in __import__("app.safety", fromlist=["ASSETS"]).ASSETS}}
+    hub._frames = lambda symbol, interval: [
+        Candle(symbol, "1m", frame.open_time_ms, frame.open, frame.high, frame.low, frame.close, frame.volume, frame.source, frame.received_at_ms)
+        for frame in frames
+    ]
+    hub._quality = lambda symbol: (0.20, True)
+    hub.market_closed_symbols = set()
+    hub.decisions = {}
+
+    rows = hub.live_decisions()
+    assert rows
+    assert seen_quality
+    assert set(seen_quality) == {0.20}
+    assert all(row["data_quality"] == 0.20 for row in rows)
+
+
+def test_live_decisions_do_not_emit_when_feed_is_not_fresh(monkeypatch):
+    import app.service as service_module
+
+    start = 1_700_000_000_000
+    frames = [
+        Candle("BTCUSDT.OTC", "1m", start + i * 60_000, 100, 101, 99, 100, 1, "LIVE_WS", start + (i + 1) * 60_000)
+        for i in range(40)
+    ]
+    monkeypatch.setattr(service_module, "decide", lambda *args, **kwargs: pytest.fail("não deve decidir com feed atrasado"))
+    hub = object.__new__(Hub)
+    hub.store = type("StoreStub", (), {"recent_decisions": lambda self, limit: []})()
+    hub.artifact = {"assets": {symbol: {"timeframe": "1m"} for symbol in __import__("app.safety", fromlist=["ASSETS"]).ASSETS}}
+    hub._frames = lambda symbol, interval: [
+        Candle(symbol, "1m", frame.open_time_ms, frame.open, frame.high, frame.low, frame.close, frame.volume, frame.source, frame.received_at_ms)
+        for frame in frames
+    ]
+    hub._quality = lambda symbol: (0.20, False)
+    hub.market_closed_symbols = set()
+    hub.decisions = {}
+    assert hub.live_decisions() == []
