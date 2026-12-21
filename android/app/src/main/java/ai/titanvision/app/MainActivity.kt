@@ -107,7 +107,7 @@ class MainActivity : Activity() {
         content.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         content.addView(actionButton("Iniciar captura de tela") { requestScreenCapture() })
         content.addView(actionButton("Parar captura") {
-            stopService(Intent(this, ScreenCaptureService::class.java))
+            startService(Intent(this, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_STOP))
             status.text = "Solicitando encerramento da captura..."
         })
         content.addView(actionButton("Mostrar bolha JARVIS") { enableOverlay() })
