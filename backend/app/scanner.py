@@ -121,6 +121,38 @@ def _best_expiry(probs: dict[str, float | None], side: str) -> tuple[str | None,
     return best_interval, best_ev
 
 
+def select_primary_timeframe(
+    probs: dict[str, float | None],
+    thresholds: dict[str, float],
+    live_flags: dict[str, bool],
+) -> tuple[str | None, float | None, float, str | None]:
+    """Escolhe direção apenas com concordância de pelo menos 2 previsões MTF ao vivo."""
+    votes: list[tuple[str, str, float, float]] = []
+    for interval in ("1m", "5m", "15m"):
+        raw = probs.get(interval)
+        if not live_flags.get(interval) or raw is None:
+            continue
+        p_up = float(raw)
+        threshold = float(thresholds.get(interval, 0.55))
+        if p_up >= threshold and p_up >= 0.5:
+            votes.append((interval, "COMPRA", p_up, threshold))
+        elif (1.0 - p_up) >= threshold and p_up < 0.5:
+            votes.append((interval, "VENDA", p_up, threshold))
+    buys = [vote for vote in votes if vote[1] == "COMPRA"]
+    sells = [vote for vote in votes if vote[1] == "VENDA"]
+    if len(buys) >= 2 and len(buys) > len(sells):
+        aligned = buys
+        side = "COMPRA"
+    elif len(sells) >= 2 and len(sells) > len(buys):
+        aligned = sells
+        side = "VENDA"
+    else:
+        return None, None, 0.55, None
+    # A timeframe com maior margem acima do próprio limiar define a probabilidade-base.
+    primary = max(aligned, key=lambda vote: (abs(vote[2] - 0.5) - (vote[3] - 0.5), ("1m", "5m", "15m").index(vote[0])))
+    return primary[0], primary[2], primary[3], side
+
+
 class Scanner:
     def __init__(self) -> None:
         self.last: dict | None = None
@@ -355,7 +387,8 @@ class Scanner:
         is_sniper: bool = False,
     ) -> dict:
         probs: dict[str, float | None] = {}
-        threshold = 0.55
+        thresholds: dict[str, float] = {}
+        live_flags: dict[str, bool] = {}
         market_closed = False
         for interval, panel in panels.items():
             found = next((row for row in panel.get("rows") or [] if row.get("symbol") == symbol), {})
@@ -363,8 +396,8 @@ class Scanner:
                 market_closed = True
             raw = found.get("p_up")
             probs[interval] = None if raw is None else float(raw)
-            if interval == "1m" and found.get("threshold") is not None:
-                threshold = float(found["threshold"])
+            thresholds[interval] = float(found.get("threshold") or 0.55)
+            live_flags[interval] = bool(found.get("live_probability"))
         closed_set = getattr(hub, "market_closed_symbols", None) or set()
         if symbol in closed_set:
             market_closed = True
@@ -386,18 +419,21 @@ class Scanner:
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
-        row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
+        primary_interval, primary_p_up, threshold, primary_side = select_primary_timeframe(probs, thresholds, live_flags)
+        primary_row = next((item for item in (panels.get(primary_interval or "1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
+        tool_frames = frames_by_tf.get(primary_interval or "1m") or frames_by_tf.get("1m") or []
         tool_rows = [
             {"open": candle.open, "high": candle.high, "low": candle.low, "close": candle.close, "volume": candle.volume}
-            for candle in (hub._frames(symbol, "1m")[-80:])
+            for candle in tool_frames[-80:]
         ]
         decision = run_protocol({
             "symbol": symbol,
             "rows": tool_rows,
             "stats": getattr(hub, "_tool_stats", None) or {},
-            "wilson_lb": wilson_lower(row1),
-            "p_up": probs.get("1m"),
+            "wilson_lb": wilson_lower(primary_row),
+            "p_up": primary_p_up,
             "threshold": threshold,
+            "primary_interval": primary_interval,
             "probs": probs,
             "enabled": enabled,
             "fresh": fresh,
@@ -415,8 +451,8 @@ class Scanner:
         if not hasattr(hub, "_tool_context"):
             hub._tool_context = {}
         hub._tool_context[symbol] = {"context_key": decision["trace"].get("context_key")}
-        p_up_1m = probs.get("1m")
-        rank_prob = None if p_up_1m is None else max(float(p_up_1m), 1.0 - float(p_up_1m))
+        p_up_primary = primary_p_up
+        rank_prob = None if p_up_primary is None else max(float(p_up_primary), 1.0 - float(p_up_primary))
         consensus = decision.get("consensus")
         confidence = None if rank_prob is None else abs(rank_prob - 0.5) * 2.0 * float(consensus or 0.0)
         candidate_dir = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
@@ -435,7 +471,7 @@ class Scanner:
         else:
             chosen_exp = decision.get("expiry") or "1m"
             primary_meta_tf = chosen_exp if chosen_exp in frames_by_tf else "1m"
-            meta_prob = p_up_1m
+            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else primary_p_up
             cert_frames = frames_by_tf.get(chosen_exp) or hub._frames(symbol, chosen_exp) or frames_by_tf.get("1m") or []
             cert_lock = evaluate_certification_lock(
                 symbol=symbol,
