@@ -5,7 +5,7 @@ import base64
 from fastapi.testclient import TestClient
 
 from app.candles import Candle
-from app.chart_tools import describe, registry, select_tools, tool_attribution_report
+from app.chart_tools import describe, registry, select_tools, tool_attribution_report, usefulness
 from app.evolution import MIN_SHADOW, Evolution
 from app.main import build_app
 from app.paper_session import start_session
@@ -324,3 +324,51 @@ def test_replay_does_not_deduplicate_distinct_decisions_on_same_bar(tmp_path):
     keys = {sample["trade_key"] for sample in store.learning_samples()}
     assert f"decision:{first_id}|BTCUSDT.OTC|1m|1" in keys
     assert f"decision:{second_id}|BTCUSDT.OTC|1m|2" in keys
+
+
+def test_tool_usefulness_is_independent_time_split_and_detects_drift():
+    samples = []
+    for i in range(100):
+        samples.append({
+            "recorded_at_ms": i + 1,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m:1",
+            "direction": "COMPRA",
+            "result": "WIN" if i < 70 else "LOSS",
+            "regime": "trend",
+            "features": {"regime": "trend", "tools": [{"id": "ema", "directional_signal": "COMPRA"}]},
+        })
+    for i in range(100):
+        samples.append({
+            "recorded_at_ms": 101 + i,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "5m:1",
+            "direction": "COMPRA",
+            "result": "WIN",
+            "regime": "trend",
+            "features": {"regime": "trend", "tools": [{"id": "ema", "directional_signal": "COMPRA"}]},
+        })
+    stats = usefulness(samples)
+    one_minute = stats[("ema", "trend", "1m")]
+    five_minute = stats[("ema", "trend", "5m")]
+    assert one_minute["n_train"] == 70 and one_minute["n_oos"] == 30
+    assert one_minute["drift_detected"] is True
+    assert five_minute["drift_detected"] is False
+    features = {"ema_spread": 0.2}
+    one_minute_tools = select_tools("trend", features, stats, expiry="1m")
+    five_minute_tools = select_tools("trend", features, stats, expiry="5m")
+    ema_1m = next(tool for tool in one_minute_tools if tool["id"] == "ema")
+    ema_5m = next(tool for tool in five_minute_tools if tool["id"] == "ema")
+    assert ema_1m["state"] == "ignorada"
+    assert "degradação" in ema_1m["why"]
+    assert ema_5m["state"] == "usada"
+
+
+def test_usefulness_ignores_legacy_agreement_only_samples():
+    legacy = [{
+        "recorded_at_ms": 1,
+        "direction": "COMPRA",
+        "result": "WIN",
+        "features": {"regime": "trend", "tools_used": ["ema"]},
+    }]
+    assert usefulness(legacy) == {}
