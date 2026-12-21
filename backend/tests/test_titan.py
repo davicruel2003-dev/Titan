@@ -955,3 +955,57 @@ def test_frames_never_promotes_persisted_incomplete_or_invalid_candles():
     hub._frame_cache = {}
     frames = hub._frames("BTCUSDT.OTC", "1m")
     assert [item.open_time_ms for item in frames] == [start]
+
+
+def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, monkeypatch):
+    from app import service as service_module
+
+    store = Store(tmp_path / "backfill-proof.db")
+    hub = object.__new__(Hub)
+    hub.store = store
+    hub._candle_backfill_failed_at = {}
+    hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
+
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start = now - (now % 60_000) - 120 * 60_000
+    candles = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=start + i * 60_000,
+            open=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            close=100.5 + i,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=start + (i + 1) * 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for i in range(120)
+    ]
+
+    async def fake_fetch_candles(client, symbol, interval, start_ms, end_ms):
+        assert symbol == "BTCUSDT.OTC"
+        assert interval == "1m"
+        return candles
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch_candles)
+    asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+
+    tail = store.recent_candles("BTCUSDT.OTC", "1m", 120)
+    assert len(tail) == 120
+    assert all(
+        int(current["open_time_ms"]) - int(previous["open_time_ms"]) == 60_000
+        for previous, current in zip(tail, tail[1:])
+    )
+    audits = store._conn.execute("SELECT kind, payload_json FROM audit ORDER BY rowid").fetchall()
+    events = {row["kind"]: json.loads(row["payload_json"]) for row in audits}
+    assert events["backfill_started"]["symbol"] == "BTCUSDT.OTC"
+    assert events["backfill_completed"]["fetched_count"] == 120
+    assert events["backfill_completed"]["inserted_count"] == 120
+    assert events["backfill_completed"]["tail_contiguous"] is True
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
+    store.close()
