@@ -54,10 +54,11 @@ def load_limit() -> dict | None:
 
 
 def resolve_due_decisions(store, candle: Candle) -> int:
-    """Rotula previsões vencidas independentemente de terem virado operações PAPER.
+    """Rotula previsões vencidas sem depender de uma operação PAPER.
 
-    O primeiro fechamento M1 recebido no instante devido ou depois dele é usado
-    como preço de saída. O registro original da decisão permanece imutável.
+    Usa o primeiro fechamento M1 íntegro no instante devido. Se faltar a vela
+    correspondente (lacuna superior a um minuto), mantém a previsão pendente
+    em vez de fabricar um preço de saída tardio.
     """
     resolved = 0
     for row in store.pending_decisions(candle.symbol):
@@ -67,16 +68,20 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         if interval_ms is None or horizon <= 0 or entry is None:
             continue
         due_at_ms = int(row["decided_at_ms"]) + horizon * interval_ms
-        if int(candle.received_at_ms) < due_at_ms:
+        exit_candle = store.first_candle_close_at_or_after(candle.symbol, due_at_ms)
+        if exit_candle is None:
             continue
-        exit_close = float(candle.close)
+        close_at_ms = int(exit_candle["open_time_ms"]) + 60_000
+        if close_at_ms >= due_at_ms + 60_000:
+            continue
+        exit_close = float(exit_candle["close"])
         entry_close = float(entry)
         outcome = "empate" if exit_close == entry_close else ("alta" if exit_close > entry_close else "baixa")
         store.resolve_decision(
             int(row["id"]),
             outcome,
             exit_close,
-            int(candle.received_at_ms),
+            int(exit_candle["received_at_ms"]),
         )
         resolved += 1
     return resolved
