@@ -452,19 +452,30 @@ class AutoPaper:
         )
         return {"opened": True, "trade_id": trade_id, "label": label, "stake": FIXED_STAKE, "direction": direction}
 
-    def _settle_due(self, symbol: str, exit_close: float | None, now_ms: int, interval: str) -> list[dict]:
-        if not self.store.auto_enabled() or exit_close is None:
+    def _settle_due(self, symbol: str, candle, interval: str) -> list[dict]:
+        """Liquida somente com candle M1 exato do vencimento e entrada confirmada."""
+        if not self.store.auto_enabled() or candle is None:
             return []
-        bar = INTERVAL_MS.get(interval, 60_000)
+        candle_close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
         done = []
         for trade in self.store.open_auto_trades():
             if trade["symbol"] != symbol:
                 continue
-            trade_bar = INTERVAL_MS.get(trade.get("interval") or interval, bar)
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * trade_bar
-            if now_ms < due:
+            trade_bar = INTERVAL_MS.get(str(trade.get("interval") or interval))
+            horizon = int(trade.get("horizon") or 0)
+            if trade_bar is None or horizon <= 0:
                 continue
-            done.append(self._settle_one(trade, float(exit_close), now_ms))
+            recorded_opened_at_ms = int(trade["opened_at_ms"])
+            entry_close_at_ms = (recorded_opened_at_ms // trade_bar) * trade_bar
+            if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
+                continue
+            entry_candle = self.store.candle_close_at(symbol, entry_close_at_ms)
+            if entry_candle is None or abs(float(entry_candle["close"]) - float(trade["entry_close"])) > max(1e-12, abs(float(trade["entry_close"])) * 1e-10):
+                continue
+            due_at_ms = entry_close_at_ms + horizon * trade_bar
+            if candle_close_at_ms != due_at_ms:
+                continue
+            done.append(self._settle_one(trade, float(candle.close), due_at_ms))
         return done
 
     def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict:
