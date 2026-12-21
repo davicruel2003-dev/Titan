@@ -94,10 +94,10 @@ class MainActivity : Activity() {
         })
         content.addView(actionButton("Falar com JARVIS") { requestVoice() })
         content.addView(actionButton("Ver memórias do JARVIS") {
-            status.text = jarvisMemory.memories().takeLast(10).joinToString("\\n").ifBlank { "Ainda não há memórias salvas." }
+            status.text = jarvisMemory.memories().takeLast(10).joinToString("\n").ifBlank { "Ainda não há memórias salvas." }
         })
         content.addView(actionButton("Ver tarefas do JARVIS") {
-            status.text = jarvisMemory.tasks().joinToString("\\n").ifBlank { "Nenhuma tarefa registrada." }
+            status.text = jarvisMemory.tasks().joinToString("\n").ifBlank { "Nenhuma tarefa registrada." }
         })
         content.addView(actionButton("Limpar resultado") { status.text = "Pronto." })
         setContentView(ScrollView(this).apply { addView(content) })
@@ -185,9 +185,9 @@ class MainActivity : Activity() {
                 "JARVIS: tarefa registrada."
             }
             command.contains("o que voce lembra") || command.contains("minhas memorias") ->
-                jarvisMemory.memories().takeLast(10).joinToString("\\n").ifBlank { "JARVIS: ainda não há memórias salvas." }
+                jarvisMemory.memories().takeLast(10).joinToString("\n").ifBlank { "JARVIS: ainda não há memórias salvas." }
             command.contains("minhas tarefas") || command.contains("listar tarefas") ->
-                jarvisMemory.tasks().joinToString("\\n").ifBlank { "JARVIS: nenhuma tarefa registrada." }
+                jarvisMemory.tasks().joinToString("\n").ifBlank { "JARVIS: nenhuma tarefa registrada." }
             command.contains("parar captura") -> {
                 stopService(Intent(this, ScreenCaptureService::class.java))
                 "JARVIS: captura de tela interrompida."
