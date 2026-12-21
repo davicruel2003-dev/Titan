@@ -9,9 +9,11 @@ on:
       - audit/seven-accuracy-corrections-final-2026-12-21
       - audit/seven-accuracy-corrections-diagnostic-2026-12-21
       - audit/fix-experimental-candle-close-time-2026-12-21
+      - audit/filter-monitor-exact-candle-and-error-audit-2026-12-21
   pull_request:
     branches:
       - main
+      - audit/fix-experimental-candle-close-time-2026-12-21
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 

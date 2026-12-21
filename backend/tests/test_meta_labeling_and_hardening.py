@@ -239,6 +239,16 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
     bal_before = float(store.auto_account()["balance"])
 
     t0 = 1_700_000_000_000
+    t0 -= t0 % 300_000
+
+    def insert_m1(symbol, close_at_ms, close):
+        candle = Candle(
+            symbol, "1m", close_at_ms - 60_000,
+            close, close + 0.01, close - 0.01, close, 1.0,
+            "REST_HISTORICAL", close_at_ms,
+        )
+        store.insert_candle(check_integrity(candle))
+
     # 1 entrada aprovada que vence (+0.80)
     record_filter_observation(
         store,
@@ -293,10 +303,16 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         trade_id=None,
     )
 
-    # Liquida no vencimento com preços reais simulados (BTC sobe=WIN, EURUSD sobe=LOSS na VENDA, ADA sobe=LOSS na VENDA)
-    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_close=101.0, now_ms=t0 + 65_000)
-    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_close=1.1050, now_ms=t0 + 185_000)
-    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_close=0.7050, now_ms=t0 + 490_000)
+    # A liquidação exige candles M1 exatos de entrada e vencimento.
+    insert_m1("BTCUSDT.OTC", t0, 100.0)
+    insert_m1("BTCUSDT.OTC", t0 + 60_000, 101.0)
+    insert_m1("EURUSD.OTC", t0 + 120_000, 1.1000)
+    insert_m1("EURUSD.OTC", t0 + 180_000, 1.1050)
+    insert_m1("ADAUSDT.OTC", t0 + 180_000, 0.7000)
+    insert_m1("ADAUSDT.OTC", t0 + 480_000, 0.7050)
+    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", now_ms=t0 + 65_000)
+    settle_due_filter_observations(store, symbol="EURUSD.OTC", now_ms=t0 + 185_000)
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", now_ms=t0 + 490_000)
 
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
@@ -313,6 +329,7 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
     assert rep["vetoed_shadow"]["losses"] == 2
     assert rep["delta"]["losses_avoided"] == 2
     assert rep["delta"]["pnl_diff"] == 2.0
+    assert rep["history"] == {"observations_analyzed": 3, "truncated": False, "limit": None}
     assert "BTCUSDT.OTC" in rep["by_asset"]
     assert "1m" in rep["by_timeframe"] and "5m" in rep["by_timeframe"]
 
@@ -328,6 +345,124 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         auto_r = client.get("/api/auto", headers=_auth())
         assert auto_r.status_code == 200
         assert auto_r.json()["statistical_seal"] == STATISTICAL_SEAL
+
+
+def test_filter_monitor_never_uses_later_or_forming_prices_and_is_timeframe_scoped(tmp_path):
+    store = Store(tmp_path / "exact-monitor.db")
+    t0 = 1_700_000_000_000
+    t0 -= t0 % 300_000
+
+    def add_obs(symbol, tf, at, entry):
+        return record_filter_observation(
+            store,
+            decided_at_ms=at,
+            symbol=symbol,
+            timeframe=tf,
+            direction="COMPRA",
+            stage="VETOED_META",
+            veto_reason="teste",
+            meta_label_score=0.5,
+            mtf_score=0.5,
+            regime_state="STABLE",
+            cert_positive=False,
+            cert_expectancy=-0.1,
+            entry_close=entry,
+            horizon=1,
+        )
+
+    def add_candle(symbol, close_at, close):
+        store.insert_candle(check_integrity(Candle(
+            symbol, "1m", close_at - 60_000,
+            close, close + 0.01, close - 0.01, close, 1.0,
+            "LIVE_WS", close_at,
+        )))
+
+    add_obs("BTCUSDT.OTC", "1m", t0, 100.0)
+    # Repetição do mesmo ativo/timeframe/bucket/etapa é descartada pelo índice único.
+    assert add_obs("BTCUSDT.OTC", "1m", t0, 100.0) is None
+    add_candle("BTCUSDT.OTC", t0, 100.0)
+    # Preço posterior não pode substituir o vencimento exato.
+    add_candle("BTCUSDT.OTC", t0 + 120_000, 110.0)
+    assert settle_due_filter_observations(
+        store, symbol="BTCUSDT.OTC", now_ms=t0 + 120_000, exit_close=999.0
+    ) == 0
+    assert store.open_filter_observations("BTCUSDT.OTC")[0]["result"] is None
+    add_candle("BTCUSDT.OTC", t0 + 60_000, 101.0)
+    assert settle_due_filter_observations(
+        store, symbol="BTCUSDT.OTC", now_ms=t0 + 120_000
+    ) == 1
+    btc = store.filter_observations(limit=None)[0]
+    assert btc["exit_close"] == 101.0
+    assert btc["settled_at_ms"] == t0 + 60_000
+
+    # M5 só pode resolver no seu vencimento nominal, não no M1 intermediário.
+    add_obs("ETHUSDT.OTC", "5m", t0, 200.0)
+    add_candle("ETHUSDT.OTC", t0, 200.0)
+    add_candle("ETHUSDT.OTC", t0 + 60_000, 250.0)
+    assert settle_due_filter_observations(
+        store, symbol="ETHUSDT.OTC", now_ms=t0 + 60_000, timeframe="1m"
+    ) == 0
+    add_candle("ETHUSDT.OTC", t0 + 300_000, 201.0)
+    assert settle_due_filter_observations(
+        store, symbol="ETHUSDT.OTC", now_ms=t0 + 300_000, timeframe="5m"
+    ) == 1
+
+    # M15 permanece pendente quando o candle de entrada não corresponde ao preço salvo.
+    add_obs("ADAUSDT.OTC", "15m", t0, 0.70)
+    add_candle("ADAUSDT.OTC", t0, 0.71)
+    add_candle("ADAUSDT.OTC", t0 + 900_000, 0.72)
+    assert settle_due_filter_observations(
+        store, symbol="ADAUSDT.OTC", now_ms=t0 + 900_000, timeframe="15m"
+    ) == 0
+    assert store.open_filter_observations("ADAUSDT.OTC")[0]["result"] is None
+
+
+def test_scanner_failure_is_written_to_audit_without_crashing_candle_flow(tmp_path):
+    hub = Hub(Store(tmp_path / "scanner-audit.db"))
+    hub.auto.set_enabled(True)
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start,
+        100.0, 100.2, 99.8, 100.1, 1.0,
+        "LIVE_WS", start + 60_000,
+    ))
+
+    def fail_scan(*args, **kwargs):
+        raise RuntimeError("falha simulada do scanner")
+
+    hub.scanner.scan = fail_scan
+    hub._auto_consider(candle, {"signal": "AGUARDAR"}, fresh=True)
+    rows = hub.store._conn.execute(
+        "SELECT kind, payload_json FROM audit WHERE kind='scanner_closed_candle_error'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "scanner_closed_candle_error"
+    assert "RuntimeError" in rows[0]["payload_json"]
+
+
+def test_filter_monitor_report_reads_full_history_without_2000_row_cap(tmp_path):
+    store = Store(tmp_path / "full-history.db")
+    for i in range(2001):
+        record_filter_observation(
+            store,
+            decided_at_ms=1_700_000_000_000 + i * 60_000,
+            symbol="BTCUSDT.OTC",
+            timeframe="1m",
+            direction="COMPRA",
+            stage="VETOED_META",
+            veto_reason="teste",
+            meta_label_score=0.5,
+            mtf_score=0.5,
+            regime_state="STABLE",
+            cert_positive=False,
+            cert_expectancy=-0.1,
+            entry_close=100.0,
+            horizon=1,
+        )
+    report = build_filter_monitor_report(store)
+    assert report["history"]["observations_analyzed"] == 2001
+    assert report["history"]["truncated"] is False
 
 
 def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(tmp_path):
@@ -546,8 +681,17 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     report = hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
-    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
+    # Liquida a sombra somente depois de persistir o candle M1 exato do vencimento.
+    shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
+    assert shadow
+    due_at_ms = int(shadow[0]["due_at_ms"])
+    exit_price = max(0.01, prev_close - 1.0)
+    hub.store.insert_candle(check_integrity(Candle(
+        sym, "1m", due_at_ms - 60_000,
+        exit_price, exit_price + 0.01, exit_price - 0.01, exit_price,
+        1.0, "LIVE_WS", due_at_ms,
+    )))
+    settle_due_filter_observations(hub.store, symbol=sym, now_ms=due_at_ms)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META", [

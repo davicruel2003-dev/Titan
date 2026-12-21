@@ -1170,10 +1170,16 @@ class Store:
             )
             self._conn.commit()
 
-    def filter_observations(self, limit: int = 2000) -> list[dict]:
+    def filter_observations(self, limit: int | None = 2000) -> list[dict]:
+        """Lista observações; limit=None retorna o histórico completo."""
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM filter_observations ORDER BY id DESC LIMIT ?",
-                (int(limit),),
-            ).fetchall()
+            if limit is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM filter_observations ORDER BY id DESC"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM filter_observations ORDER BY id DESC LIMIT ?",
+                    (max(0, int(limit)),),
+                ).fetchall()
         return [dict(row) for row in rows]

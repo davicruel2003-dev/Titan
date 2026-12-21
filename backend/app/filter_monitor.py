@@ -66,23 +66,37 @@ def settle_due_filter_observations(
     store,
     *,
     symbol: str,
-    exit_close: float | None,
     now_ms: int,
     timeframe: str | None = None,
+    exit_close: float | None = None,
     payout_rate: float = ASSUMED_PAYOUT_RATE,
 ) -> int:
-    """Liquida observações vencidas usando preço real da XGlobal. Impacto ZERO na banca."""
-    if exit_close is None:
-        return 0
+    """Liquida somente com candle M1 íntegro no vencimento nominal exato.
+
+    exit_close é mantido apenas para compatibilidade com chamadas antigas e é
+    deliberadamente ignorado: preço avulso, intrabar ou posterior nunca liquida.
+    """
+    del exit_close
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
     for obs in pending:
-        if timeframe and obs.get("timeframe") != timeframe:
+        obs_timeframe = str(obs.get("timeframe") or "")
+        interval_ms = INTERVAL_MS.get(obs_timeframe)
+        if interval_ms is None or (timeframe and obs_timeframe != timeframe):
             continue
-        if int(now_ms) < int(obs["due_at_ms"]):
+        due_at_ms = int(obs["due_at_ms"])
+        if int(now_ms) < due_at_ms:
+            continue
+        entry_candle = store.candle_close_at(symbol, int(obs["decided_at_ms"]))
+        if entry_candle is None:
             continue
         entry = float(obs["entry_close"])
-        exit_val = float(exit_close)
+        if abs(float(entry_candle["close"]) - entry) > max(1e-12, abs(entry) * 1e-10):
+            continue
+        exit_candle = store.candle_close_at(symbol, due_at_ms)
+        if exit_candle is None:
+            continue
+        exit_val = float(exit_candle["close"])
         if exit_val == entry:
             result = "EMPATE"
             pnl = 0.0
@@ -96,7 +110,7 @@ def settle_due_filter_observations(
             int(obs["id"]),
             result=result,
             hypothetical_pnl=pnl,
-            settled_at_ms=int(now_ms),
+            settled_at_ms=due_at_ms,
             exit_close=exit_val,
         )
         settled_count += 1
@@ -187,7 +201,7 @@ def build_filter_monitor_report(
     market_closed_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     """Monta o relatório completo Antes vs. Depois por ativo e por timeframe."""
-    rows = store.filter_observations(limit=2000)
+    rows = store.filter_observations(limit=None)
     overall = _group_report(rows)
 
     by_asset_rows: dict[str, list[dict]] = defaultdict(list)
@@ -208,6 +222,7 @@ def build_filter_monitor_report(
         "payout_seal": ASSUMED_PAYOUT_LABEL,
         "holdout": HOLDOUT,
         "governance": governance_snapshot(),
+        "history": {"observations_analyzed": len(rows), "truncated": False, "limit": None},
         "summary": overall,
         "before_filters": overall["before_filters"],
         "after_filters": overall["after_filters"],
