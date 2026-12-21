@@ -655,8 +655,17 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     report = hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
-    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
+    # Liquida a sombra somente depois de persistir o candle M1 exato do vencimento.
+    shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
+    assert shadow
+    due_at_ms = int(shadow[0]["due_at_ms"])
+    exit_price = max(0.01, prev_close - 1.0)
+    hub.store.insert_candle(check_integrity(Candle(
+        sym, "1m", due_at_ms - 60_000,
+        exit_price, exit_price + 0.01, exit_price - 0.01, exit_price,
+        1.0, "LIVE_WS", due_at_ms,
+    )))
+    settle_due_filter_observations(hub.store, symbol=sym, now_ms=due_at_ms)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META", [
