@@ -179,10 +179,13 @@ def causal_matrix(
     if bar_ms <= 0 or n == 0:
         return result
     breaks = np.flatnonzero(np.diff(times) != int(bar_ms)) + 1
-    starts = np.concatenate(([0], breaks))
-    ends = np.concatenate((breaks, [n]))
+    misaligned = np.flatnonzero(times % int(bar_ms) != 0)
+    boundaries = np.unique(np.concatenate((breaks, misaligned, misaligned + 1)))
+    boundaries = boundaries[(boundaries > 0) & (boundaries < n)]
+    starts = np.concatenate(([0], boundaries))
+    ends = np.concatenate((boundaries, [n]))
     for start, end in zip(starts, ends):
-        if end <= start:
+        if end <= start or times[start] % int(bar_ms) != 0:
             continue
         result[start:end] = _causal_matrix_segment(times[start:end], *(values[start:end] for values in arrays))
     return result
@@ -211,8 +214,11 @@ def vertical_labels(
         timestamps = np.asarray(times, dtype=np.int64)
         if len(timestamps) != len(close) or bar_ms is None or bar_ms <= 0:
             raise ValueError("times/bar_ms inválidos para rotulagem temporal")
+        valid &= timestamps[:len(valid)] % int(bar_ms) == 0
         for step in range(1, horizon + 1):
-            valid &= (timestamps[step:step + len(valid)] - timestamps[:len(valid)]) == step * int(bar_ms)
+            future_times = timestamps[step:step + len(valid)]
+            valid &= (future_times - timestamps[:len(valid)]) == step * int(bar_ms)
+            valid &= future_times % int(bar_ms) == 0
     future = close[horizon:]
     base = close[:-horizon]
     diff = future - base
