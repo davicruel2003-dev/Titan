@@ -552,6 +552,7 @@ class Hub:
                     np.array([c.close for c in frames]),
                     np.array([c.volume for c in frames]),
                     row.get("method") or "platt",
+                    interval=interval,
                 )
                 self._live_p[key] = float(p_up)
                 self._live_p_at[key] = int(frames[-1].open_time_ms) + bar_ms
