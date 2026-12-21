@@ -389,6 +389,7 @@ class Scanner:
             symbol in hub.last_rx
             and 0 <= int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
             and has_contiguous_tail(m1_frames, "1m", 30)
+            and -5_000 <= int(now_ms) - (int(m1_frames[-1].open_time_ms) + 60_000) <= 120_000
         )
         selected_interval = "5m" if is_sniper else "1m"
         selected_frames = frames_by_tf.get(selected_interval) or []
