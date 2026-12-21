@@ -215,6 +215,12 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
                         "hit_rate": p_up,
                         "wilson95": [max(0.01, p_up - 0.04), min(0.99, p_up + 0.04)],
                     },
+                    "holdout_suggestions": {
+                        "n": 1000,
+                        "hits": int(p_up * 1000),
+                        "hit_rate": p_up,
+                        "wilson95": [max(0.01, p_up - 0.04), min(0.99, p_up + 0.04)],
+                    },
                 }
             )
         return {"rows": rows}
