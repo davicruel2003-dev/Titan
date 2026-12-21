@@ -521,4 +521,15 @@ def test_probability_panel_distinguishes_historical_from_live(tmp_path):
     assert live["probability_source"] == "AO_VIVO"
     assert live["live_probability"] is True
     assert live["p_up"] == pytest.approx(0.61)
+
+    hub._live_p_at[("BTCUSDT.OTC", "1m")] -= 120_000
+    hub._prob_cache.clear()
+    stale = next(
+        row for row in hub.probability_panel("1m")["rows"]
+        if row["symbol"] == "BTCUSDT.OTC"
+    )
+    assert stale["probability_source"] == "HISTORICA"
+    assert stale["live_probability"] is False
+    assert stale["p_up"] == pytest.approx(0.72)
+    assert stale["suggestion"] == "AGUARDAR"
     store.close()
