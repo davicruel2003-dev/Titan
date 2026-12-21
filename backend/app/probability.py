@@ -455,7 +455,7 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         x_tr, y_tr = _rows(X, y, tr)
         x_cal, y_cal = _rows(X, y, cal)
         x_tau, y_tau = _rows(X, y, tau_m)
-        idx = np.where(te & np.isfinite(X).all(axis=1))[0]
+        idx = np.where(te & np.isfinite(X).all(axis=1) & np.isfinite(y))[0]
         idx = idx[(idx + HORIZON) < len(close)]
         if len(y_tr) < 80 or len(y_cal) < 20 or len(idx) < 10:
             continue
