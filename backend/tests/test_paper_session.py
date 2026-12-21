@@ -223,6 +223,7 @@ def test_replay_uses_decision_price_and_post_expiry_closed_candle_only(tmp_path)
     sample = store.learning_samples()[0]
     assert sample["entry_close"] == 11.5
     assert sample["exit_close"] == 11.2
+    assert sample["features"]["n"] == 0  # a vela ainda aberta não entra nas features históricas
     assert sample["features"]["decision_id"] == decision_id
     assert sample["features"]["exit_close_at_ms"] == start + 120_000
     assert sample["trade_key"].startswith(f"decision:{decision_id}|")
@@ -279,6 +280,11 @@ def test_tool_attribution_measures_individual_direction_not_causality():
     assert loss["opposing_tools"] == ["rsi"]
     assert loss["causal_claim"] is False
     assert "associação observacional" in report["causality"]
+    first_page = tool_attribution_report(samples, loss_limit=1, loss_offset=0)
+    next_page = tool_attribution_report(samples, loss_limit=1, loss_offset=1)
+    assert first_page["loss_audit_total"] == 1
+    assert len(first_page["loss_audit"]) == 1
+    assert next_page["loss_audit"] == []
 
 
 def test_replay_does_not_deduplicate_distinct_decisions_on_same_bar(tmp_path):
