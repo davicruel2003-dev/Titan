@@ -688,7 +688,6 @@ def test_hub_does_not_emit_decision_when_latest_frame_is_current_but_history_has
     hub.store = FakeStore()
     hub._touch_experimental = lambda candle: None
     hub._settle_due = lambda candle: None
-    hub._settle_due = lambda candle: None
     hub._quality = lambda symbol: (1.0, True)
     hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
     old_frames = [
