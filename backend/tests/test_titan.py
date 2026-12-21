@@ -314,6 +314,27 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
         assert store._conn.total_changes == before_changes
 
 
+def test_diagnostic_export_snapshot_can_advance_across_worker_threads(tmp_path):
+    store = Store(tmp_path / "diagnostic-thread-hop.db")
+    candle = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
+    )
+    assert store.insert_candle(candle)
+    export = store.iter_diagnostic_export()
+    try:
+        # StreamingResponse pode executar cada next() em threads diferentes.
+        with ThreadPoolExecutor(max_workers=1) as first_worker:
+            first_chunk = first_worker.submit(next, export).result(timeout=2.0)
+        with ThreadPoolExecutor(max_workers=1) as second_worker:
+            second_chunk = second_worker.submit(next, export).result(timeout=2.0)
+            third_chunk = second_worker.submit(next, export).result(timeout=2.0)
+        assert first_chunk.startswith('{"schema_version":1')
+        assert second_chunk
+        assert third_chunk
+    finally:
+        export.close()
+
+
 def test_diagnostic_export_snapshot_does_not_block_writes(tmp_path):
     store = Store(tmp_path / "diagnostic-snapshot.db")
     original = check_integrity(
