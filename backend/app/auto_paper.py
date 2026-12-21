@@ -235,7 +235,8 @@ class AutoPaper:
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
-        settled = self._settle_due(symbol, entry_close, now_ms, interval)
+        # Uma entrada não é um candle de vencimento: liquidação exige candle M1 exato.
+        settled = []
         opened = self._maybe_open(
             symbol=symbol,
             certified_signal=certified_signal,
