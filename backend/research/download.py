@@ -23,12 +23,9 @@ async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: 
     rows = []
     while cursor < end_ms:
         page_end = min(cursor + 500 * bar, end_ms)
-        try:
-            candles = await fetch_candles(client, symbol, "1m", cursor, page_end)
-        except Exception as exc:
-            print(f"{symbol} falha {type(exc).__name__} em {cursor}", flush=True)
-            cursor = page_end
-            continue
+        # Falha de rede/API interrompe a coleta: não tratar página perdida como
+        # ausência legítima de candles nem produzir dataset parcial silenciosamente.
+        candles = await fetch_candles(client, symbol, "1m", cursor, page_end)
         if not candles:
             cursor = page_end
             continue
@@ -52,8 +49,9 @@ async def download(days: int = 40) -> Path:
             if not candles:
                 print(f"{symbol} sem candles", flush=True)
                 continue
-            uniq = {c.open_time_ms: c for c in candles}
-            ordered = [uniq[k] for k in sorted(uniq)]
+            # Preserva timestamps duplicados para que a auditoria os detecte.
+            # Deduplicar aqui esconderia defeitos da origem ou sobreposição de páginas.
+            ordered = sorted(candles, key=lambda candle: candle.open_time_ms)
             arrays[f"{symbol}_t"] = np.array([c.open_time_ms for c in ordered], dtype=np.int64)
             arrays[f"{symbol}_o"] = np.array([c.open for c in ordered], dtype=np.float64)
             arrays[f"{symbol}_h"] = np.array([c.high for c in ordered], dtype=np.float64)
