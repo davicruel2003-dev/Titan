@@ -97,6 +97,7 @@ def test_store_rejects_synthetic_and_keeps_decision_features(tmp_path):
 def test_pending_decisions_resolve_at_horizon_without_paper_trade(tmp_path):
     store = Store(tmp_path / "decisions.db")
     start = 1_700_000_000_000
+    start -= start % 60_000
     decision_id = store.add_decision({
         "decided_at_ms": start,
         "symbol": "BTCUSDT.OTC",
@@ -107,18 +108,47 @@ def test_pending_decisions_resolve_at_horizon_without_paper_trade(tmp_path):
         "votes": [],
         "close_at_decision": 100.0,
     })
-    early = Candle("BTCUSDT.OTC", "1m", start + 9 * 60_000, 100, 101, 99, 101, 1, "LIVE_WS", start + 9 * 60_000)
-    assert resolve_due_decisions(store, early) == 0
-    due = Candle("BTCUSDT.OTC", "1m", start + 10 * 60_000, 100, 102, 99, 102, 1, "LIVE_WS", start + 10 * 60_000)
-    assert resolve_due_decisions(store, due) == 1
+    exit_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 9 * 60_000, 100, 102, 99, 102, 1,
+        "LIVE_WS", start + 10 * 60_000,
+    ))
+    assert store.insert_candle(exit_candle)
+    later = Candle(
+        "BTCUSDT.OTC", "1m", start + 20 * 60_000, 102, 105, 101, 105, 1,
+        "LIVE_WS", start + 21 * 60_000,
+    )
+    assert resolve_due_decisions(store, later) == 1
     row = store.recent_decisions(1)[0]
     assert row["id"] == decision_id
     assert row["outcome"] == "alta"
     assert row["close_at_horizon"] == 102.0
     assert row["resolved_at_ms"] == start + 10 * 60_000
     assert json.loads(row["features_json"])["kept"] is True
-    assert resolve_due_decisions(store, due) == 0
+    assert resolve_due_decisions(store, later) == 0
     assert store.open_trades() == []
+
+
+def test_pending_decision_stays_unresolved_when_horizon_candle_is_missing(tmp_path):
+    store = Store(tmp_path / "missing-horizon.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    store.add_decision({
+        "decided_at_ms": start,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 2,
+        "signal": "VENDA",
+        "features": {},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    late = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 12 * 60_000, 100, 103, 99, 103, 1,
+        "LIVE_WS", start + 13 * 60_000,
+    ))
+    assert store.insert_candle(late)
+    assert resolve_due_decisions(store, late) == 0
+    assert store.recent_decisions(1)[0]["outcome"] == "pending"
 
 
 def test_causality_purge_and_hmm():
