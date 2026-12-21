@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 from .auto_paper import (
@@ -208,6 +209,42 @@ class Scanner:
         mtf = (meta.get("mtf_confluence") or {}).get("mtf_score")
         return (tier, -(wr if wr is not None else -1.0), -(mtf if mtf is not None else -1.0))
 
+    @staticmethod
+    def _audit_symbol_stage_error(hub, symbol: str, stage: str, now_ms: int, exc: Exception) -> dict:
+        error = {
+            "symbol": symbol,
+            "stage": stage,
+            "error": type(exc).__name__,
+            "at_ms": int(now_ms),
+        }
+        try:
+            hub.store.audit("scanner_symbol_stage_error", error)
+        except Exception:
+            logging.getLogger("titan.scanner").exception(
+                "Não foi possível registrar falha do scanner para %s na etapa %s",
+                symbol, stage,
+            )
+        return error
+
+    def _evaluate_assets(
+        self, hub, now_ms: int, enabled: bool, panels: dict, trades: list[dict],
+        open_symbols: set[str], max_open: int, is_sniper: bool,
+    ) -> tuple[list[dict], list[dict]]:
+        """Avalia cada ativo isoladamente; um ativo com falha não cancela os demais."""
+        evaluated = []
+        errors = []
+        for symbol in ASSETS:
+            try:
+                evaluated.append(self._evaluate_one(
+                    hub, symbol, now_ms, enabled, panels, trades,
+                    symbol in open_symbols, max_open, is_sniper=is_sniper,
+                ))
+            except Exception as exc:
+                errors.append(self._audit_symbol_stage_error(
+                    hub, symbol, "evaluation", now_ms, exc
+                ))
+        return evaluated, errors
+
     def scan(self, hub, now_ms: int, force: bool = False) -> dict:
         if not force and self._last_ms and 0 <= int(now_ms) - self._last_ms < 1000:
             return self.view()
@@ -232,10 +269,9 @@ class Scanner:
         portfolio_mode = hub.auto.portfolio_mode()
         is_sniper = portfolio_mode == PORTFOLIO_MODE_SNIPER
         max_allowed = hub.auto.max_assets_allowed()
-        evaluated = [
-            self._evaluate_one(hub, symbol, now_ms, enabled, panels, trades, symbol in open_symbols, max_allowed, is_sniper=is_sniper)
-            for symbol in ASSETS
-        ]
+        evaluated, scan_errors = self._evaluate_assets(
+            hub, int(now_ms), enabled, panels, trades, open_symbols, max_allowed, is_sniper
+        )
         shadow_wr = self._shadow_win_rates(hub)
         quarantined_buckets = self._quarantined_buckets(hub, int(now_ms))
         evaluated.sort(
@@ -254,7 +290,13 @@ class Scanner:
         sniper_selected_expiry = None
         for item in evaluated:
             is_top_asset = (item["symbol"] == top_open_symbol)
-            row = self._finalize_one(hub, item, now_ms, enabled, is_sniper=is_sniper, is_top_asset=is_top_asset)
+            try:
+                row = self._finalize_one(hub, item, now_ms, enabled, is_sniper=is_sniper, is_top_asset=is_top_asset)
+            except Exception as exc:
+                scan_errors.append(self._audit_symbol_stage_error(
+                    hub, item["symbol"], "finalization", now_ms, exc
+                ))
+                continue
             ranked.append(row)
             sym = row["symbol"]
             if is_sniper and is_top_asset:
@@ -308,6 +350,8 @@ class Scanner:
             "real_orders": REAL_ORDERS,
             "paper_only": True,
             "ranked": ranked,
+            "scan_error_count": len(scan_errors),
+            "scan_errors": scan_errors,
             "cadence_s": hub.scan_cadence_s(int(now_ms)) if hasattr(hub, "scan_cadence_s") else 3,
             "note": "Paper de US$ 1. Cadência atual: %ss. Com a página fechada fica em 12s; aberta, 3s. Sinal público não é forçado. Payout suposto de 80%% não está autenticado."
             % (hub.scan_cadence_s(int(now_ms)) if hasattr(hub, "scan_cadence_s") else 3),
