@@ -22,10 +22,13 @@ def role_cards() -> list[dict]:
     return data if isinstance(data, list) else []
 
 
-def _card_weight(card: dict, regime: str, stats: dict) -> float:
+def _card_weight(card: dict, regime: str, stats: dict, expiry: str | None = None) -> float:
     learned = []
+    timeframe = str(expiry or "").split(":")[0] or None
     for tool_id in card.get("tools") or []:
-        stat = stats.get((tool_id, regime))
+        stat = stats.get((tool_id, regime, timeframe)) if timeframe else None
+        if stat is None:
+            stat = stats.get((tool_id, regime))
         if stat and stat.get("n_oos", 0) >= 20 and stat.get("wilson_lb") is not None:
             learned.append(float(stat["wilson_lb"]))
     if learned:
@@ -63,7 +66,7 @@ def _agent_votes(cards: list[dict], ctx: dict, stats: dict, wilson_lb, model_sid
     edge = expectancy(wilson_lb)
     votes = []
     for card in cards:
-        weight = _card_weight(card, regime, stats)
+        weight = _card_weight(card, regime, stats, ctx.get("expiry"))
         agent_id = card["id"]
         if agent_id == "expectativa":
             if edge is None or model_side is None:
