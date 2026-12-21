@@ -3,7 +3,7 @@ services:
     name: titan-vision-ai
     runtime: python
     plan: free
-    region: oregon
+    region: virginia
     branch: main
     buildCommand: pip install -r requirements.txt
     startCommand: bash scripts/render_start.sh
