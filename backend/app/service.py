@@ -71,6 +71,7 @@ class Hub:
         self._prob_cache = {}
         self._frame_cache: dict[tuple, list] = {}
         self._live_p: dict[tuple, float] = {}
+        self._live_p_at: dict[tuple, int] = {}
         self._scored_tip: dict[str, tuple[int, int]] = {}
         self._score_i = 0
         self._last_live_score = 0.0
@@ -547,7 +548,9 @@ class Hub:
                 np.array([c.volume for c in frames]),
                 row.get("method") or "platt",
             )
-            self._live_p[(symbol, "1m")] = float(p_up)
+            key = (symbol, "1m")
+            self._live_p[key] = float(p_up)
+            self._live_p_at[key] = int(time.time() * 1000)
             self._prob_cache.clear()
         except Exception:
             return
@@ -699,14 +702,35 @@ class Hub:
         if cached and time.time() - cached[0] < 20:
             return self._hold_rows(cached[1])
         assets = (self.probabilities.get("assets") or {})
+        now_ms = int(time.time() * 1000)
+        historical_at = self.probabilities.get("generated_at_ms")
         rows = []
         for symbol in ASSETS:
             row = dict((assets.get(symbol) or {}).get(interval) or {})
             if not row:
-                rows.append({"symbol": symbol, "interval": interval, "suggestion": "AGUARDAR", "model_suggestion": "AGUARDAR", "live_probability": False, "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)", "p_up": None, "p_down": None, "certified_signal": "AGUARDAR"})
+                rows.append({
+                    "symbol": symbol,
+                    "interval": interval,
+                    "suggestion": "AGUARDAR",
+                    "model_suggestion": "AGUARDAR",
+                    "live_probability": False,
+                    "probability_source": "INDISPONIVEL",
+                    "probability_as_of_ms": None,
+                    "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
+                    "p_up": None,
+                    "p_down": None,
+                    "certified_signal": "AGUARDAR",
+                })
                 continue
-            live = self._live_p.get((symbol, interval))
-            if live is not None:
+            key = (symbol, interval)
+            live = self._live_p.get(key)
+            live_at = self._live_p_at.get(key)
+            is_live = (
+                live is not None
+                and live_at is not None
+                and 0 <= now_ms - live_at <= 90_000
+            )
+            if is_live:
                 row["_live"] = True
                 row["p_up"] = live
                 row["p_down"] = 1.0 - live
@@ -715,10 +739,16 @@ class Hub:
             view["symbol"] = symbol
             view["model_suggestion"] = model["suggestion"]
             view["model_reason"] = model.get("reason")
-            view["live_probability"] = bool(row.get("_live"))
+            view["live_probability"] = is_live
+            view["probability_source"] = "AO_VIVO" if is_live else "HISTORICA"
+            view["probability_as_of_ms"] = live_at if is_live else historical_at
             view["reliability"] = row.get("reliability") or []
             view["holdout_suggestions"] = row.get("holdout_suggestions")
             view["walkforward_suggestions"] = row.get("walkforward_suggestions")
+            if not is_live:
+                view["suggestion"] = "AGUARDAR"
+                view["certified_signal"] = "AGUARDAR"
+                view["reason"] = "Probabilidade histórica — não representa uma previsão ao vivo; aguardando atualização do modelo."
             if self.limit is not None and not (self.limit.get("survivors") or []):
                 view["suggestion"] = "AGUARDAR"
                 view["certified"] = False
