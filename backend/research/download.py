@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import time
 from pathlib import Path
@@ -15,6 +16,29 @@ from app.xglobal import fetch_candles
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "backend" / "data"
 OUT = DATA / "m1.npz"
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+MAX_ATTEMPTS = 4
+
+
+async def _fetch_window(client: httpx.AsyncClient, symbol: str, start: int, end: int) -> list:
+    """Retry limitado para falhas transitórias; erros permanentes continuam fail-closed."""
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            return await fetch_candles(client, symbol, "1m", start, end)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in RETRYABLE_STATUS or attempt + 1 >= MAX_ATTEMPTS:
+                raise
+            retry_after = exc.response.headers.get("Retry-After")
+            try:
+                delay = float(retry_after) if retry_after else 2 ** attempt
+            except ValueError:
+                delay = 2 ** attempt
+            await asyncio.sleep(min(max(delay, 0.5), 30.0))
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+            if attempt + 1 >= MAX_ATTEMPTS:
+                raise
+            await asyncio.sleep(min(2 ** attempt, 20))
+    raise RuntimeError("tentativas de coleta esgotadas")
 
 
 async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: int) -> list:
@@ -31,17 +55,20 @@ async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: 
 
     async def fetch_window(start: int, end: int) -> list:
         async with semaphore:
-            return await fetch_candles(client, symbol, "1m", start, end)
+            return await _fetch_window(client, symbol, start, end)
 
     batches = await asyncio.gather(
         *(fetch_window(start, end) for start, end in windows)
     )
     return [candle for batch in batches for candle in batch]
 
-async def download(days: int = 40) -> Path:
+
+async def download(days: int = 60) -> Path:
+    if not 10 <= int(days) <= 180:
+        raise ValueError("days deve estar entre 10 e 180")
     DATA.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
-    start = now - days * 86_400_000
+    start = now - int(days) * 86_400_000
     arrays = {}
     async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
         for symbol in ASSETS:
@@ -66,4 +93,7 @@ async def download(days: int = 40) -> Path:
 
 
 if __name__ == "__main__":
-    asyncio.run(download())
+    parser = argparse.ArgumentParser(description="Coleta histórica M1 auditável")
+    parser.add_argument("--days", type=int, default=60, help="dias solicitados (10 a 180)")
+    args = parser.parse_args()
+    asyncio.run(download(args.days))
