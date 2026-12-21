@@ -14,6 +14,7 @@ from app.probability import (
     expected_value,
     monte_carlo,
     suggest,
+    suggestion_record,
     with_suggestion,
 )
 from app.safety import (
@@ -132,3 +133,41 @@ def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
         assert "localhost" not in script
         assert "window.location" in script
         assert 'protocol === "https:"' in script
+
+
+
+def test_features_and_labels_do_not_cross_time_gaps():
+    from app.features import NAMES
+
+    times = np.array([0, 60_000, 120_000, 240_000, 300_000, 360_000], dtype=np.int64)
+    close = np.array([100, 101, 102, 103, 104, 105], dtype=float)
+    open_ = np.array([100, 100, 101, 102, 103, 104], dtype=float)
+    high = np.maximum(open_, close) + 1
+    low = np.minimum(open_, close) - 1
+    volume = np.ones(len(close))
+    matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=60_000)
+    ret_index = NAMES.index("ret_1")
+    assert np.isnan(matrix[3, ret_index])
+    assert matrix[4, ret_index] == pytest.approx(close[4] / close[3] - 1.0)
+    labels = vertical_labels(close, 1, times=times, bar_ms=60_000)
+    assert np.isnan(labels[2])
+    assert labels[3] == 1.0
+
+
+def test_vertical_labels_reject_gap_inside_multi_bar_horizon():
+    times = np.array([0, 60_000, 180_000, 240_000], dtype=np.int64)
+    close = np.array([100, 101, 102, 103], dtype=float)
+    labels = vertical_labels(close, 2, times=times, bar_ms=60_000)
+    assert np.isnan(labels[0])
+    assert np.isnan(labels[1])
+    assert labels[2] == 1.0
+
+
+def test_walkforward_suggestion_uses_each_folds_threshold():
+    prob = np.array([0.60, 0.60, 0.40, 0.40])
+    labels = np.array([1.0, 0.0, 0.0, 1.0])
+    thresholds = np.array([0.55, 0.65, 0.55, 0.35])
+    scored = suggestion_record(prob, labels, thresholds)
+    assert scored["n"] == 3
+    assert scored["hits"] == 2
+    assert scored["thresholds_by_fold"] == [0.35, 0.55, 0.65]
