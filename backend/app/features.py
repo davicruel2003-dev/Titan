@@ -81,7 +81,7 @@ def _rolling_min(x: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
-def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
+def _causal_matrix_segment(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
     close = np.asarray(close, dtype=float)
     high = np.asarray(high, dtype=float)
     low = np.asarray(low, dtype=float)
@@ -159,6 +159,35 @@ def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray,
     return matrix
 
 
+def causal_matrix(
+    open_time_ms: np.ndarray,
+    open_: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    volume: np.ndarray,
+    *,
+    bar_ms: int = 60_000,
+) -> np.ndarray:
+    """Calcula indicadores separadamente em cada segmento temporal contínuo."""
+    times = np.asarray(open_time_ms, dtype=np.int64)
+    arrays = [np.asarray(values) for values in (open_, high, low, close, volume)]
+    n = len(times)
+    if any(len(values) != n for values in arrays):
+        raise ValueError("timestamps e arrays OHLCV precisam ter o mesmo tamanho")
+    result = np.full((n, len(NAMES)), np.nan, dtype=float)
+    if bar_ms <= 0 or n == 0:
+        return result
+    breaks = np.flatnonzero(np.diff(times) != int(bar_ms)) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [n]))
+    for start, end in zip(starts, ends):
+        if end <= start:
+            continue
+        result[start:end] = _causal_matrix_segment(times[start:end], *(values[start:end] for values in arrays))
+    return result
+
+
 def chart_channels(matrix: np.ndarray) -> np.ndarray:
     index = {name: i for i, name in enumerate(NAMES)}
     # log return aproximado por ret_1; os demais canais já estão na matriz.
@@ -166,16 +195,29 @@ def chart_channels(matrix: np.ndarray) -> np.ndarray:
     return matrix[:, cols]
 
 
-def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
-    """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
+def vertical_labels(
+    close: np.ndarray,
+    horizon: int,
+    times: np.ndarray | None = None,
+    bar_ms: int | None = None,
+) -> np.ndarray:
+    """Rotula t+h apenas quando todos os candles intermediários são temporalmente consecutivos."""
     close = np.asarray(close, dtype=float)
     y = np.full(len(close), np.nan)
     if horizon <= 0 or len(close) <= horizon:
         return y
+    valid = np.ones(len(close) - horizon, dtype=bool)
+    if times is not None:
+        timestamps = np.asarray(times, dtype=np.int64)
+        if len(timestamps) != len(close) or bar_ms is None or bar_ms <= 0:
+            raise ValueError("times/bar_ms inválidos para rotulagem temporal")
+        for step in range(1, horizon + 1):
+            valid &= (timestamps[step:step + len(valid)] - timestamps[:len(valid)]) == step * int(bar_ms)
     future = close[horizon:]
     base = close[:-horizon]
     diff = future - base
-    y[:-horizon] = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    labels = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    y[:-horizon] = np.where(valid, labels, np.nan)
     return y
 
 
