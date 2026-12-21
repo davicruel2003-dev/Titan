@@ -107,10 +107,19 @@ def audit_npz(path: Path) -> dict:
             }
     return {
         "file": str(path.name),
+        "source": "XGlobal public historical candles endpoint (not independently verified as IQ Option execution feed)",
         "sha256": file_sha256(path),
         "bytes": path.stat().st_size,
         "symbols": symbols,
-        "note": "Auditoria de continuidade temporal e integridade OHLCV. Não altera m1.npz nem estudo.json.",
+        "coverage_days": {
+            symbol: (
+                round((row["last_ms"] - row["first_ms"]) / 86_400_000, 3)
+                if row.get("present") and row.get("first_ms") is not None and row.get("last_ms") is not None
+                else None
+            )
+            for symbol, row in symbols.items()
+        },
+        "note": "Auditoria de continuidade temporal e integridade OHLCV. Fonte XGlobal; não comprova equivalência com o feed de execução da IQ Option. Não altera m1.npz nem estudo.json.",
     }
 
 
