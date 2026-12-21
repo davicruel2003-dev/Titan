@@ -99,7 +99,7 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     assert hub.auto.store.auto_account()["stake"] == 1.0
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "OPERANDO"
-    expectancy_stage = next(stage for stage in btc["decision"]["trace"]["stages"] if stage["id"] == "h")
+    expectancy_stage = next(stage for stage in btc["trace"]["stages"] if stage["id"] == "h")
     assert expectancy_stage["pass"] is True
     assert not expectancy_stage["detail"].startswith("Modo Operação Liberada")
     assert btc["best_expiry"] in ("1m", "5m", "15m", "30m")
