@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private var speechRecognizer: SpeechRecognizer? = null
     private var pendingVoicePermission = false
+    private val jarvisMemory by lazy { JarvisMemory(applicationContext) }
 
     private val ocrReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -92,6 +93,12 @@ class MainActivity : Activity() {
             stopService(Intent(this, JarvisOverlayService::class.java))
         })
         content.addView(actionButton("Falar com JARVIS") { requestVoice() })
+        content.addView(actionButton("Ver memórias do JARVIS") {
+            status.text = jarvisMemory.memories().takeLast(10).joinToString("\\n").ifBlank { "Ainda não há memórias salvas." }
+        })
+        content.addView(actionButton("Ver tarefas do JARVIS") {
+            status.text = jarvisMemory.tasks().joinToString("\\n").ifBlank { "Nenhuma tarefa registrada." }
+        })
         content.addView(actionButton("Limpar resultado") { status.text = "Pronto." })
         setContentView(ScrollView(this).apply { addView(content) })
     }
@@ -167,6 +174,20 @@ class MainActivity : Activity() {
 
     private fun interpretVoiceCommand(command: String): String =
         when {
+            command.startsWith("lembrar que ") || command.startsWith("lembre que ") -> {
+                val note = command.substringAfter("que ").trim()
+                jarvisMemory.remember(note)
+                "JARVIS: informação salva na memória local deste aparelho."
+            }
+            command.startsWith("adicionar tarefa ") || command.startsWith("criar tarefa ") -> {
+                val task = command.substringAfter("tarefa ").trim()
+                jarvisMemory.addTask(task)
+                "JARVIS: tarefa registrada."
+            }
+            command.contains("o que voce lembra") || command.contains("minhas memorias") ->
+                jarvisMemory.memories().takeLast(10).joinToString("\\n").ifBlank { "JARVIS: ainda não há memórias salvas." }
+            command.contains("minhas tarefas") || command.contains("listar tarefas") ->
+                jarvisMemory.tasks().joinToString("\\n").ifBlank { "JARVIS: nenhuma tarefa registrada." }
             command.contains("parar captura") -> {
                 stopService(Intent(this, ScreenCaptureService::class.java))
                 "JARVIS: captura de tela interrompida."
