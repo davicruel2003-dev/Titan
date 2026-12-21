@@ -33,10 +33,12 @@ class ScreenCaptureService : Service() {
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     @Volatile private var processing = false
     @Volatile private var lastProcessedAtMs = 0L
+    @Volatile private var stopReason: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            sendStatus("Captura encerrada pelo usuário.")
+            stopReason = "Captura encerrada pelo usuário."
+            sendStatus(stopReason!!)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -79,7 +81,7 @@ class ScreenCaptureService : Service() {
         }
         projection?.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
-                sendStatus("Captura interrompida pelo Android.")
+                if (stopReason == null) sendStatus("Captura interrompida pelo Android.")
                 releaseCapture(stopProjection = false)
                 stopSelf()
             }
