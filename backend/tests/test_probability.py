@@ -149,3 +149,27 @@ def test_walkforward_metrics_keep_each_fold_threshold():
     assert result["hit_rate"] == 1.0
     assert result["thresholds_by_fold"] == [0.55, 0.65]
     assert result["threshold_policy"].startswith("limiar selecionado")
+
+
+
+def test_time_gaps_reset_features_and_invalidate_horizon_labels():
+    from app.features import NAMES
+
+    base = 1_700_000_000_000
+    times = np.concatenate([
+        base + np.arange(30, dtype=np.int64) * 60_000,
+        base + (40 + np.arange(25, dtype=np.int64)) * 60_000,
+    ])
+    close = np.linspace(100.0, 110.0, len(times))
+    open_ = np.concatenate(([close[0]], close[:-1]))
+    high = np.maximum(open_, close) * 1.001
+    low = np.minimum(open_, close) * 0.999
+    volume = np.full(len(times), 5.0)
+    matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=60_000)
+    ret20 = matrix[:, NAMES.index("ret_20")]
+    labels = vertical_labels(close, 1, times=times, bar_ms=60_000)
+    assert np.isnan(ret20[30:50]).all()
+    assert np.isfinite(ret20[50])
+    assert np.isfinite(labels[28])
+    assert np.isnan(labels[29])
+    assert np.isfinite(labels[30])
