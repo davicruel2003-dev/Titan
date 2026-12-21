@@ -314,6 +314,10 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
     due_ada = t0 + 480_000
     _seed_settlement_candle(store, "BTCUSDT.OTC", "1m", due_btc, 101.0)
     _seed_settlement_candle(store, "EURUSD.OTC", "1m", due_eur, 1.1050)
+    # Um candle M1 disponível não pode liquidar uma observação de 5m.
+    _seed_settlement_candle(store, "ADAUSDT.OTC", "1m", due_ada, 0.9000)
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", now_ms=due_ada + 300_000)
+    assert len(store.open_filter_observations(symbol="ADAUSDT.OTC")) == 1
     _seed_settlement_candle(store, "ADAUSDT.OTC", "5m", due_ada, 0.7050)
     settle_due_filter_observations(store, symbol="BTCUSDT.OTC", now_ms=due_btc + 60_000)
     settle_due_filter_observations(store, symbol="EURUSD.OTC", now_ms=due_eur + 60_000)
