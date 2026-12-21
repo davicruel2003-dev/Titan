@@ -118,7 +118,12 @@ class Hub:
             "high": float(micro["high"]),
             "low": float(micro["low"]),
             "close": float(micro["close"]),
-            "volume": float(micro.get("volume") or 0),
+            "volume": (
+                float(micro["volume"])
+                if micro.get("volume_present", True)
+                and isfinite(float(micro.get("volume")))
+                else None
+            ),
             "received_at_ms": int(received_at_ms),
             "forming": self.builders[symbol].snapshot_forming(),
         }
