@@ -396,10 +396,12 @@ class Scanner:
             found = next((row for row in panel.get("rows") or [] if row.get("symbol") == symbol), {})
             if found.get("marketClosed") or found.get("market_closed"):
                 market_closed = True
+            is_live = bool(found.get("live_probability"))
             raw = found.get("p_up")
-            probs[interval] = None if raw is None else float(raw)
+            # O scanner não pode escolher prazo com uma probabilidade histórica congelada.
+            probs[interval] = None if raw is None or not is_live else float(raw)
             thresholds[interval] = float(found.get("threshold") or 0.55)
-            live_flags[interval] = bool(found.get("live_probability"))
+            live_flags[interval] = is_live
         closed_set = getattr(hub, "market_closed_symbols", None) or set()
         if symbol in closed_set:
             market_closed = True
