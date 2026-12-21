@@ -458,3 +458,49 @@ def test_rest_candle_rejects_missing_volume_but_accepts_explicit_zero():
     assert "volume inválido" in missing.issues
     assert explicit_zero.integrity_ok is True
     assert explicit_zero.volume == 0.0
+
+
+
+def test_ws_missing_volume_is_rejected_but_explicit_zero_is_valid():
+    base = {
+        "pair": "BTCUSDT.OTC",
+        "slot": "mybroker-8",
+        "type": "otc",
+        "time": 60_000,
+        "openPrice": 1.0,
+        "highPrice": 1.1,
+        "lowPrice": 0.9,
+        "closePrice": 1.0,
+    }
+    missing = parse_ws_message(
+        json.dumps({"event": "symbol.price.update", "payload": base})
+    )
+    explicit_zero = parse_ws_message(
+        json.dumps({
+            "event": "symbol.price.update",
+            "payload": {**base, "volume": 0.0},
+        })
+    )
+
+    assert missing["kind"] == "price"
+    assert missing["volume_present"] is False
+    assert np.isnan(missing["volume"])
+    assert explicit_zero["volume_present"] is True
+    assert explicit_zero["volume"] == 0.0
+
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    assert builder.update(missing, 70_000) == []
+    closed = builder.update(
+        {
+            "time_ms": 120_000,
+            "open": 1.0,
+            "high": 1.1,
+            "low": 0.9,
+            "close": 1.0,
+            "volume": 0.0,
+        },
+        130_000,
+    )
+    assert len(closed) == 1
+    assert closed[0].integrity_ok is False
+    assert "volume inválido" in closed[0].issues
