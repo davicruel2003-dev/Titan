@@ -242,6 +242,7 @@ def test_hub_does_not_emit_decision_from_stale_aggregate_frames():
     hub = object.__new__(Hub)
     hub.store = FakeStore()
     hub._touch_experimental = lambda candle: None
+    hub._settle_due = lambda candle: None
     hub._quality = lambda symbol: (1.0, True)
     hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
     old_frame = Candle(
@@ -272,6 +273,7 @@ def test_hub_does_not_emit_decision_from_delayed_feed_candle():
     hub = object.__new__(Hub)
     hub.store = FakeStore()
     hub._touch_experimental = lambda candle: None
+    hub._settle_due = lambda candle: None
     hub._quality = lambda symbol: (1.0, True)
     hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
     current_frame = Candle(
@@ -685,6 +687,7 @@ def test_hub_does_not_emit_decision_when_latest_frame_is_current_but_history_has
     hub = object.__new__(Hub)
     hub.store = FakeStore()
     hub._touch_experimental = lambda candle: None
+    hub._settle_due = lambda candle: None
     hub._settle_due = lambda candle: None
     hub._quality = lambda symbol: (1.0, True)
     hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
