@@ -24,6 +24,10 @@ const state = {
   filterAudit: null,
   filterAuditLoading: false,
   filterAuditError: null,
+  lossAuditRows: [],
+  lossAuditOffset: 0,
+  lossAuditTotal: 0,
+  lossAuditLoading: false,
 };
 const BANCA_KEY = "titan.banca.xglobal";
 const GOAL_PAYOUT_KEY = "titan.goal.payout";
@@ -1477,10 +1481,29 @@ async function loadFilterAudit() {
   if (state.view === "estudo") renderEstudo();
   try {
     state.filterAudit = await api("/api/filter-monitor");
+    state.lossAuditRows = state.filterAudit.loss_audit || [];
+    state.lossAuditOffset = state.lossAuditRows.length;
+    state.lossAuditTotal = Number(state.filterAudit.loss_attribution_coverage?.total_loss_records || state.lossAuditRows.length);
   } catch (error) {
     state.filterAuditError = error?.message || "Não foi possível carregar a auditoria.";
   } finally {
     state.filterAuditLoading = false;
+    if (state.view === "estudo") renderEstudo();
+  }
+}
+
+async function loadMoreLosses() {
+  if (state.lossAuditLoading || state.lossAuditOffset >= state.lossAuditTotal) return;
+  state.lossAuditLoading = true;
+  if (state.view === "estudo") renderEstudo();
+  try {
+    const data = await api(`/api/loss-audit?limit=100&offset=${state.lossAuditOffset}`);
+    state.lossAuditRows = state.lossAuditRows.concat(data.rows || []);
+    state.lossAuditOffset += (data.rows || []).length;
+  } catch (error) {
+    state.filterAuditError = error?.message || "Não foi possível carregar as perdas anteriores.";
+  } finally {
+    state.lossAuditLoading = false;
     if (state.view === "estudo") renderEstudo();
   }
 }
@@ -1495,7 +1518,7 @@ function renderEstudo() {
   const vetoed = summary.vetoed_shadow || {};
   const delta = summary.delta || {};
   const coverage = audit?.loss_attribution_coverage || {};
-  const losses = audit?.loss_audit || [];
+  const losses = state.lossAuditRows || [];
   const tools = audit?.tool_attribution || [];
   const lossRows = losses.map((row) => `
     <article class="card">
@@ -1539,8 +1562,10 @@ function renderEstudo() {
         <p class="muted">Cobertura: ${coverage.samples_with_directional_tool_signals || 0} amostras com sinal individual · ${coverage.legacy_or_unscored_samples || 0} amostras antigas ou sem sinal. Wilson 95%; resultado descritivo, não certificado.</p>
         <p class="muted">${coverage.causality || "Associação observacional; não identifica causa por si só."}</p>
       </section>
-      <h3>Auditoria das perdas · últimas ${losses.length}</h3>
+      <h3>Auditoria das perdas · ${losses.length} de ${state.lossAuditTotal}</h3>
       ${lossRows || "<section class='card'><p class='muted'>Nenhuma LOSS com amostra de aprendizagem liquidada.</p></section>"}
+      ${state.lossAuditOffset < state.lossAuditTotal ? "<button type='button' class='btn ghost' id='load-more-losses'>Carregar perdas anteriores</button>" : ""}
+      ${state.lossAuditLoading ? "<p class='muted'>Carregando mais perdas…</p>" : ""}
     ` : ""}
     <section class="card">
       <h3>Metodologia e limites</h3>
@@ -1552,8 +1577,13 @@ function renderEstudo() {
   $("refresh-audit").onclick = () => {
     state.filterAudit = null;
     state.filterAuditError = null;
+    state.lossAuditRows = [];
+    state.lossAuditOffset = 0;
+    state.lossAuditTotal = 0;
     loadFilterAudit();
   };
+  const moreLosses = $("load-more-losses");
+  if (moreLosses) moreLosses.onclick = loadMoreLosses;
   if (!state.filterAudit && !state.filterAuditLoading && !state.filterAuditError) loadFilterAudit();
 }
 
