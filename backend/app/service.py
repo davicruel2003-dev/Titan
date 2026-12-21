@@ -163,8 +163,10 @@ class Hub:
         for fn in list(self._tick_listeners):
             try:
                 fn(event)
-            except Exception:
-                continue
+            except Exception as exc:
+                self.store.audit("tick_listener_error", {
+                    "symbol": event.get("symbol"), "error": type(exc).__name__
+                })
 
     def _run_closed(self, candles: list[Candle]) -> None:
         for candle in candles:
@@ -378,21 +380,29 @@ class Hub:
         }
 
     def _auto_consider(self, candle: Candle, decision: dict, fresh: bool) -> None:
-        # Liquida observações sombra do monitor de filtros (impacto ZERO na banca)
-        settle_due_filter_observations(
-            self.store,
-            symbol=candle.symbol,
-            exit_close=candle.close,
-            now_ms=candle.received_at_ms,
-        )
+        # Observações sombra usam somente candle M1 fechado e íntegro no horário nominal.
+        if candle.interval == "1m" and candle.complete and candle.integrity_ok:
+            try:
+                settle_due_filter_observations(
+                    self.store,
+                    symbol=candle.symbol,
+                    now_ms=int(candle.open_time_ms) + INTERVAL_MS["1m"],
+                )
+            except Exception as exc:
+                self.store.audit("filter_monitor_settlement_error", {
+                    "symbol": candle.symbol, "error": type(exc).__name__
+                })
         # Com OPERAR desligado (OFF): banca e P&L permanecem 100% congelados
         if not self.auto.store.auto_enabled():
             return
         # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
         self.auto._settle_due(candle.symbol, candle, "1m")
         try:
-            self.scanner.scan(self, candle.received_at_ms, force=True)
-        except Exception:
+            self.scanner.scan(self, int(candle.open_time_ms) + INTERVAL_MS["1m"], force=True)
+        except Exception as exc:
+            self.store.audit("scanner_closed_candle_error", {
+                "symbol": candle.symbol, "error": type(exc).__name__
+            })
             return
 
     def _touch_experimental(self, candle: Candle) -> None:
@@ -454,8 +464,12 @@ class Hub:
                 )
                 try:
                     self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, due_at_ms)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.store.audit("paper_decision_resolution_error", {
+                        "decision_id": int(trade["decision_id"]),
+                        "symbol": candle.symbol,
+                        "error": type(exc).__name__,
+                    })
 
     async def maybe_advisors(self, symbol: str) -> None:
         decision = self.decisions.get(symbol)
@@ -590,7 +604,8 @@ class Hub:
             return
         try:
             self.scanner.scan(self, now_ms)
-        except Exception:
+        except Exception as exc:
+            self.store.audit("scanner_scheduled_error", {"error": type(exc).__name__})
             return
         self._score_one_changed_asset()
 
