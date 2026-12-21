@@ -136,13 +136,13 @@ class MainActivity : Activity() {
 
     private fun renderSnapshot(snapshot: ScreenSnapshot, updatedAt: Long) {
         status.text = buildString {
-            append("Última leitura OCR (ms): $updatedAt\\n")
-            append("Ativo visível: ${snapshot.symbol ?: "não identificado"}\\n")
-            append("Período visível: ${snapshot.timeframe ?: "não identificado"}\\n")
-            append("Valor decimal: ${snapshot.decimalValue ?: "não identificado"}\\n")
-            append("Temporizador: ${snapshot.timer ?: "não identificado"}\\n")
-            append("Rótulo COMPRA: ${if (snapshot.showsBuy) "presente" else "ausente"}\\n")
-            append("Rótulo VENDA: ${if (snapshot.showsSell) "presente" else "ausente"}\\n")
+            append("Última leitura OCR (ms): $updatedAt\n")
+            append("Ativo visível: ${snapshot.symbol ?: "não identificado"}\n")
+            append("Período visível: ${snapshot.timeframe ?: "não identificado"}\n")
+            append("Valor decimal: ${snapshot.decimalValue ?: "não identificado"}\n")
+            append("Temporizador: ${snapshot.timer ?: "não identificado"}\n")
+            append("Rótulo COMPRA: ${if (snapshot.showsBuy) "presente" else "ausente"}\n")
+            append("Rótulo VENDA: ${if (snapshot.showsSell) "presente" else "ausente"}\n")
             append("Somente extração visual; nenhum sinal ou ordem foi gerado.")
         }
     }
