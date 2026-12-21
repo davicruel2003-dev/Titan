@@ -1,4 +1,4 @@
-name: Validacao integrada do TITAN VISION AI — auditoria
+name: Validacao integrada do TITAN VISION AI — auditoria de integridade
 
 on:
   push:
