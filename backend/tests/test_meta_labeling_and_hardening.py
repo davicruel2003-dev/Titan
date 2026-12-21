@@ -182,8 +182,16 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)]):
+        historical = _make_candles(sym, [100.0 + i * 0.4 for i in range(80)])
+        for c in historical:
             hub.store.insert_candle(c)
+        last = historical[-1]
+        live = Candle(
+            sym, "1m", last.open_time_ms + 60_000, last.close,
+            last.close + 0.2, last.close - 0.2, last.close + 0.1,
+            10.0, "LIVE_WS", last.received_at_ms + 60_000,
+        )
+        hub.store.insert_candle(live)
     now = hub._frames(ASSETS[0], "1m")[-1].open_time_ms + 61_000
     for sym in ASSETS[:5]:
         hub.last_rx[sym] = now
@@ -372,7 +380,14 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
     btc_candles = _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)])
     for candle in btc_candles:
         hub.store.insert_candle(candle)
-    hub.last_rx["BTCUSDT.OTC"] = btc_candles[-1].received_at_ms
+    last_btc = btc_candles[-1]
+    live_btc = Candle(
+        "BTCUSDT.OTC", "1m", last_btc.open_time_ms + 60_000, last_btc.close,
+        last_btc.close + 0.2, last_btc.close - 0.2, last_btc.close + 0.1,
+        10.0, "LIVE_WS", last_btc.received_at_ms + 60_000,
+    )
+    hub.store.insert_candle(live_btc)
+    hub.last_rx["BTCUSDT.OTC"] = live_btc.received_at_ms
     hub.probability_panel = lambda _i: {
         "rows": [
             {
@@ -388,7 +403,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
             for sym in ASSETS
         ]
     }
-    trigger_candle = btc_candles[-1]
+    trigger_candle = live_btc
     hub._auto_consider(trigger_candle, {"signal": "COMPRA", "approved": False}, fresh=True)
     assert hub.store.open_auto_trades() == []
     assert REAL_ORDERS == 0
