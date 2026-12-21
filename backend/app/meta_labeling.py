@@ -54,7 +54,7 @@ def _fit_cached_meta_model(
 ) -> tuple[StandardScaler, LogisticRegression]:
     """Reutiliza o modelo apenas quando features, rótulos e hiperparâmetros são idênticos."""
     digest = hashlib.sha256()
-    digest.update(b"meta-logreg-l2-C0.2-maxiter300-rs42-v2\\0")
+    digest.update(b"meta-logreg-l2-alpha5.0-maxiter300-rs42-v1\\0")
     digest.update(np.asarray(X_tr.shape, dtype=np.int64).tobytes())
     digest.update(np.asarray(y_tr.shape, dtype=np.int64).tobytes())
     digest.update(np.ascontiguousarray(X_tr, dtype=np.float64).tobytes())
@@ -67,7 +67,7 @@ def _fit_cached_meta_model(
         return cached
 
     scaler = StandardScaler().fit(X_tr)
-    clf = LogisticRegression(C=0.2, max_iter=300, random_state=42)
+    clf = LogisticRegression(alpha=5.0, max_iter=300, random_state=42)
     clf.fit(scaler.transform(X_tr), y_tr)
     _META_MODEL_CACHE[key] = (scaler, clf)
     _META_MODEL_CACHE.move_to_end(key)
