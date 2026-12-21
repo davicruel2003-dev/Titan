@@ -8,7 +8,7 @@ import math
 from fastapi.testclient import TestClient
 
 from app.auto_paper import AutoPaper, PORTFOLIO_MODE_3
-from app.candles import Candle
+from app.candles import Candle, check_integrity
 from app.filter_monitor import (
     build_filter_monitor_report,
     record_filter_observation,
@@ -326,6 +326,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
     # Com ON + stop diário 3% atingido (perda de US$ 1 em US$ 20 = 5% >= 3%), _auto_consider NÃO abre operação
     hub.auto.set_enabled(True)
     start = 1_700_000_000_000
+    start -= start % 60_000
     hub.auto.on_candle(
         symbol="EURUSD.OTC",
         certified_signal="AGUARDAR",
@@ -354,10 +355,22 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
         complete=True,
         has_live_probability=True,
     )
+    # Liquida a perda somente com o candle M1 exato de vencimento.
+    entry_candle = check_integrity(Candle(
+        "EURUSD.OTC", "1m", start - 60_000, 1.10, 1.11, 1.04, 1.10, 1.0, "LIVE_WS", start
+    ))
+    exit_candle = check_integrity(Candle(
+        "EURUSD.OTC", "1m", start, 1.10, 1.11, 1.04, 1.05, 1.0, "LIVE_WS", start + 60_000
+    ))
+    hub.store.insert_candle(entry_candle)
+    hub.store.insert_candle(exit_candle)
+    assert hub.auto._settle_due("EURUSD.OTC", exit_candle, "1m")[0]["result"] == "LOSS"
+
     # Agora perda diária é 5% (> 3% stop diário) -> _auto_consider NÃO pode abrir nada!
-    for candle in _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)]):
+    btc_candles = _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)])
+    for candle in btc_candles:
         hub.store.insert_candle(candle)
-    hub.last_rx["BTCUSDT.OTC"] = start + 120_000
+    hub.last_rx["BTCUSDT.OTC"] = btc_candles[-1].received_at_ms
     hub.probability_panel = lambda _i: {
         "rows": [
             {
@@ -373,18 +386,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
             for sym in ASSETS
         ]
     }
-    trigger_candle = Candle(
-        symbol="BTCUSDT.OTC",
-        interval="1m",
-        open_time_ms=start + 60_000,
-        open=131.5,
-        high=132.2,
-        low=131.4,
-        close=132.0,
-        volume=10.0,
-        source="LIVE_WS",
-        received_at_ms=start + 120_000,
-    )
+    trigger_candle = btc_candles[-1]
     hub._auto_consider(trigger_candle, {"signal": "COMPRA", "approved": False}, fresh=True)
     assert hub.store.open_auto_trades() == []
     assert REAL_ORDERS == 0
