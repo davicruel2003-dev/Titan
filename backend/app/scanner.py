@@ -592,6 +592,7 @@ class Scanner:
             and fresh
             and price is not None
             and meta_direction in ("COMPRA", "VENDA")
+            and not direction
             and meta_gate.get("meta_decision") == "VETO"
         ):
             vol_reason = meta_gate.get("reason") or "veto do meta-labeling"
