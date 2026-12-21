@@ -497,17 +497,20 @@ class Hub:
         """
         rows = self.store.candles(symbol, "1m")
         count = len(rows)
-        tail = rows[-minimum:] if minimum > 0 else []
-        contiguous = (
-            minimum > 0
-            and len(tail) == minimum
-            and all(
-                int(current["open_time_ms"]) - int(previous["open_time_ms"]) == INTERVAL_MS["1m"]
-                and bool(current.get("complete", 1))
-                and bool(current.get("integrity_ok", 1))
-                for previous, current in zip(tail, tail[1:])
+        if minimum <= 0:
+            return count
+        tail = rows[-minimum:]
+        try:
+            contiguous = (
+                len(tail) == minimum
+                and all(bool(row.get("complete", 1)) and bool(row.get("integrity_ok", 1)) for row in tail)
+                and all(
+                    int(current["open_time_ms"]) - int(previous["open_time_ms"]) == INTERVAL_MS["1m"]
+                    for previous, current in zip(tail, tail[1:])
+                )
             )
-        )
+        except (KeyError, TypeError, ValueError):
+            contiguous = False
         if contiguous:
             return count
         # A contagem total pode estar alta mesmo quando há um buraco recente
