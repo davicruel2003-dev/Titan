@@ -579,7 +579,7 @@ class Scanner:
                 suggestion=cand_dir,
                 fresh=True,
                 source="LIVE_WS",
-                entry_close=price,
+                entry_close=entry_close,
                 now_ms=event_at_ms,
                 interval=open_interval,
                 horizon=1,
