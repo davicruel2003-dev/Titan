@@ -15,6 +15,7 @@ on:
       - audit/isolate-scanner-per-asset-failures-2026-12-21
       - audit/isolate-filter-observation-settlement-failures-2026-12-21
       - audit/sniper-certification-contiguous-candles-2026-12-21
+      - audit/sniper-certification-edge-cases-2026-12-21
   pull_request:
     branches:
       - main

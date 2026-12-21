@@ -48,3 +48,47 @@ def test_certification_still_works_with_sufficient_contiguous_history():
 
     assert result["certified_positive"] is True
     assert result["backtest_samples"] >= result["min_samples"]
+
+
+def test_certification_does_not_join_samples_across_duplicate_timestamp():
+    start = 1_800_000_000_000
+    first_segment = _rising_bars(40, start)
+    # O primeiro candle do trecho novo duplica o timestamp do candle anterior.
+    second_segment = _rising_bars(20, start + 39 * 300_000, 104.0)
+
+    result = evaluate_certification_lock(
+        symbol="BTCUSDT.OTC",
+        timeframe="5m",
+        frames=first_segment + second_segment,
+    )
+
+    assert result["certified_positive"] is False
+    assert result["backtest_samples"] < result["min_samples"]
+
+
+def test_certification_does_not_join_samples_after_out_of_order_timestamp():
+    start = 1_800_000_000_000
+    first_segment = _rising_bars(40, start)
+    # O trecho posterior começa deliberadamente antes do último timestamp anterior.
+    second_segment = _rising_bars(20, start + 10 * 300_000, 104.0)
+
+    result = evaluate_certification_lock(
+        symbol="BTCUSDT.OTC",
+        timeframe="5m",
+        frames=first_segment + second_segment,
+    )
+
+    assert result["certified_positive"] is False
+    assert result["backtest_samples"] < result["min_samples"]
+
+
+def test_unsupported_timeframe_fails_closed_without_certification():
+    result = evaluate_certification_lock(
+        symbol="BTCUSDT.OTC",
+        timeframe="2m",
+        frames=_rising_bars(80, 1_800_000_000_000),
+    )
+
+    assert result["certified_positive"] is False
+    assert result["backtest_samples"] == 0
+    assert "não suportado" in result["veto_reason"]
