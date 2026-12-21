@@ -382,6 +382,8 @@ class Scanner:
             if interval == "1m" and frames:
                 price = float(frames[-1].close)
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
+        if forming and forming.get("close"):
+            price = float(forming["close"])
         m1_frames = frames_by_tf.get("1m") or []
         fresh = (
             symbol in hub.last_rx
