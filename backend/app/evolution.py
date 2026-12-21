@@ -319,11 +319,7 @@ class Evolution:
         added = 0
         known = self.store.learning_samples()
         seen_keys = {sample["trade_key"] for sample in known}
-        seen_trade_ids = {
-            int(sample.get("trade_id") or (sample.get("features") or {}).get("trade_id"))
-            for sample in known
-            if sample.get("trade_id") or (sample.get("features") or {}).get("trade_id")
-        }
+        seen_trade_ids = set()
         def fingerprint(sample):
             return (
                 str(sample.get("symbol")),
@@ -335,6 +331,16 @@ class Evolution:
                 sample.get("session_id"),
             )
         seen_fingerprints = {fingerprint(sample) for sample in known}
+        for sample in known:
+            features = sample.get("features") or {}
+            if isinstance(features, str):
+                try:
+                    features = json.loads(features)
+                except json.JSONDecodeError:
+                    features = {}
+            trade_id = sample.get("trade_id") or features.get("trade_id")
+            if trade_id is not None:
+                seen_trade_ids.add(int(trade_id))
         entries = {
             int(row["trade_id"]): row
             for row in self.store.auto_decisions()
@@ -362,6 +368,8 @@ class Evolution:
             opened = int(trade.get("opened_at_ms") or now_ms)
             closed = int(trade.get("closed_at_ms") or now_ms)
             direction = trade.get("direction") or "COMPRA"
+            decision = entries.get(trade_id) or {}
+            decision_at = int(decision.get("decided_at_ms") or opened)
             expiry = f"{interval}:{horizon}"
             entry_close = trade.get("entry_close")
             if entry_close is None or float(entry_close) <= 0:
@@ -386,7 +394,7 @@ class Evolution:
                 if candle.get("source") not in CANDLE_SOURCES or not candle.get("complete") or not candle.get("integrity_ok"):
                     continue
                 # Somente candles já fechados antes da entrada; nunca usar a vela em formação.
-                if int(candle["open_time_ms"]) + bar_ms <= opened:
+                if int(candle["open_time_ms"]) + bar_ms <= decision_at:
                     candles.append({
                         "open": float(candle["open"]),
                         "high": float(candle["high"]),
@@ -396,12 +404,11 @@ class Evolution:
                     })
             prior_samples = [
                 sample for sample in known
-                if int(sample.get("recorded_at_ms") or 0) < opened
+                if int(sample.get("recorded_at_ms") or 0) < decision_at
             ]
             stats = usefulness(prior_samples)
             ctx = describe(candles, symbol=symbol, expiry=expiry, method="auto", direction=direction, stats=stats)
-            decision = entries.get(trade_id) or {}
-            trace_row = trace_lookup.get((str(symbol), opened), {})
+            trace_row = trace_lookup.get((str(symbol), decision_at), {})
             decision_trace = trace_row.get("trace") or {}
             decision_reason = decision.get("reason") or trace_row.get("reason") or ""
             reason = ctx["pattern"]
