@@ -1,5 +1,5 @@
 name: TITAN backend and Android validation
-run-name: TITAN QA final — ${{ github.ref_name }}
+run-name: TITAN QA release check — ${{ github.ref_name }}
 
 on:
   push:
@@ -33,7 +33,7 @@ jobs:
         env:
           TITAN_CONNECT: "0"
           APP_PASSWORD: "ci-test-password"
-        run: python -W "'C' was deprecated:FutureWarning" -m pytest -q
+        run: python -W "error:'C' was deprecated:FutureWarning" -m pytest -q
 
   android-build:
     runs-on: ubuntu-latest
