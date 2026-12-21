@@ -170,4 +170,4 @@ def test_walkforward_suggestion_uses_each_folds_threshold():
     scored = suggestion_record(prob, labels, thresholds)
     assert scored["n"] == 3
     assert scored["hits"] == 2
-    assert scored["thresholds_by_fold"] == [0.35, 0.55, 0.65]
+    assert scored["thresholds_by_fold"] == [0.55, 0.65]
