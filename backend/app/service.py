@@ -236,7 +236,8 @@ class Hub:
         latest_close_at_ms = frames[-1].open_time_ms + INTERVAL_MS["1m"] if frames else None
         candle_age_ms = None if latest_close_at_ms is None else int(time.time() * 1000) - latest_close_at_ms
         current_candle = candle_age_ms is not None and -5_000 <= candle_age_ms <= 120_000
-        fresh = fresh and continuous and current_candle
+        live_provenance = bool(frames) and frames[-1].source == "LIVE_WS"
+        fresh = fresh and continuous and current_candle and live_provenance
         connected = self.status == "CONECTADO" and fresh
         builder = getattr(self, "builders", {}).get(symbol)
         gaps = len(builder.gaps[-30:]) if builder is not None else 0
