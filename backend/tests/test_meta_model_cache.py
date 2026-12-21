@@ -95,6 +95,34 @@ def test_meta_model_reuses_fit_until_training_samples_change(monkeypatch):
     assert classifier_fit_calls == 2
 
 
-def test_meta_model_cache_is_bounded():
+def test_meta_model_cache_is_bounded_and_evicts_oldest(monkeypatch):
+    class FakeScaler:
+        def fit(self, values):
+            return self
+
+        def transform(self, values):
+            return values
+
+    class FakeClassifier:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def fit(self, values, labels):
+            return self
+
+    monkeypatch.setattr(meta, "StandardScaler", FakeScaler)
+    monkeypatch.setattr(meta, "LogisticRegression", FakeClassifier)
+    meta._META_MODEL_CACHE.clear()
+
+    labels = np.array([0, 1], dtype=np.int64)
+    oldest_key = None
+    for index in range(meta._META_MODEL_CACHE_MAX + 1):
+        features = np.array([[float(index), 0.0], [float(index) + 1.0, 1.0]])
+        meta._fit_cached_meta_model(features, labels)
+        if index == 0:
+            oldest_key = next(iter(meta._META_MODEL_CACHE))
+
     assert meta._META_MODEL_CACHE_MAX == 64
-    assert len(meta._META_MODEL_CACHE) <= meta._META_MODEL_CACHE_MAX
+    assert len(meta._META_MODEL_CACHE) == 64
+    assert oldest_key not in meta._META_MODEL_CACHE
+    meta._META_MODEL_CACHE.clear()
