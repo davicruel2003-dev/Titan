@@ -340,6 +340,55 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         "exit_close": 1.09,
     })
 
+    # Uma perda PAPER automática deve ser cruzada com a decisão e sua trilha.
+    paper_trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "VENDA",
+        "stake": 1.0,
+        "label": "TESTE PAPER",
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO",
+        "result": "LOSS",
+        "pnl": -1.0,
+        "balance_after": 19.0,
+        "opened_at_ms": t0 + 600_000,
+        "closed_at_ms": t0 + 660_000,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "1m",
+        "signal_source": "PILOT_AUTO",
+        "exit_close": 101.0,
+    })
+    store.add_auto_decision({
+        "decided_at_ms": t0 + 600_000,
+        "symbol": "BTCUSDT.OTC",
+        "action": "ENTER",
+        "direction": "VENDA",
+        "reason": "probabilidade caiu abaixo do limite",
+        "entry_close": 100.0,
+        "trade_id": paper_trade_id,
+        "p_up_1m": 0.42,
+    })
+    store.add_auto_decision({
+        "decided_at_ms": t0 + 660_000,
+        "symbol": "BTCUSDT.OTC",
+        "action": "SETTLE",
+        "direction": "VENDA",
+        "reason": "liquidado",
+        "entry_close": 100.0,
+        "result": "LOSS",
+        "trade_id": paper_trade_id,
+    })
+    store.add_trace({
+        "decided_at_ms": t0 + 600_000,
+        "symbol": "BTCUSDT.OTC",
+        "verdict": "VENDA",
+        "reason": "protocolo",
+        "trace": {"primary_interval": "1m", "regime": "range", "gates": ["probability"]},
+    })
+
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
 
@@ -367,11 +416,14 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         body = r.json()
         assert body["statistical_seal"] == STATISTICAL_SEAL
         assert body["delta"]["losses_avoided"] == 2
-        assert body["loss_attribution_coverage"]["total_loss_records"] == 1
+        assert body["loss_attribution_coverage"]["total_loss_records"] == 2
         loss_page = client.get("/api/loss-audit?limit=10&offset=0", headers=_auth())
         assert loss_page.status_code == 200
-        assert loss_page.json()["total"] == 1
-        assert loss_page.json()["rows"][0]["symbol"] == "EURUSD.OTC"
+        assert loss_page.json()["total"] == 2
+        assert loss_page.json()["rows"][0]["symbol"] == "BTCUSDT.OTC"
+        assert loss_page.json()["rows"][0]["source"] == "paper_auto"
+        assert loss_page.json()["rows"][0]["trade_id"] is not None
+        assert loss_page.json()["rows"][0]["decision_trace"]["gates"] == ["probability"]
         assert client.get("/api/loss-audit?limit=0", headers=_auth()).status_code == 400
         auto_r = client.get("/api/auto", headers=_auth())
         assert auto_r.status_code == 200
