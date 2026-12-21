@@ -117,8 +117,8 @@ def test_hub_sends_missing_volume_to_diagnostics_without_changing_tick():
         def __init__(self):
             self.values = []
 
-        def observe(self, time_ms, volume, received_at_ms):
-            self.values.append(volume)
+        def observe(self, time_ms, volume, received_at_ms, provider=None):
+            self.values.append((volume, provider))
 
     class FakeBuilder:
         def update(self, micro, received_at_ms):
@@ -144,6 +144,7 @@ def test_hub_sends_missing_volume_to_diagnostics_without_changing_tick():
         "close": 1.0,
         "volume": 0.0,
         "volume_present": False,
+        "provider": "xglobal-test",
     }, 70_000)
 
-    assert diagnostics.values == [None]
+    assert diagnostics.values == [(None, "xglobal-test")]

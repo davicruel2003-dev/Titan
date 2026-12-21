@@ -17,9 +17,10 @@ class VolumeDiagnostics:
             raise ValueError("max_samples deve ser positivo")
         self._samples = deque(maxlen=max_samples)
         self.invalid_samples = 0
+        self.dropped_samples = 0
         self._lock = Lock()
 
-    def observe(self, time_ms: int, volume: float, received_at_ms: int) -> None:
+    def observe(self, time_ms: int, volume: float, received_at_ms: int, provider: str | None = None) -> None:
         try:
             value = float(volume)
         except (TypeError, ValueError):
@@ -31,8 +32,11 @@ class VolumeDiagnostics:
                 self.invalid_samples += 1
             return
         bucket = (int(time_ms) // 60_000) * 60_000
-        sample = (bucket, value, int(received_at_ms))
+        source = str(provider)[:128] if provider is not None else None
+        sample = (bucket, int(time_ms), value, int(received_at_ms), source)
         with self._lock:
+            if len(self._samples) == self._samples.maxlen:
+                self.dropped_samples += 1
             self._samples.append(sample)
 
     def snapshot(self, minutes: int = 5) -> dict:
@@ -43,7 +47,7 @@ class VolumeDiagnostics:
             window_limit = self._samples.maxlen
 
         buckets: dict[int, list[tuple[float, int]]] = {}
-        for bucket, value, received in samples_snapshot:
+        for bucket, _sample_time, value, received, _provider in samples_snapshot:
             buckets.setdefault(bucket, []).append((value, received))
         recent = sorted(buckets.items())[-max(1, int(minutes)):]
         rows = []
@@ -70,6 +74,38 @@ class VolumeDiagnostics:
             "minutes": rows,
             "last_samples": [
                 {"minute_open_ms": bucket, "volume": value, "received_at_ms": received}
-                for bucket, value, received in samples_snapshot[-12:]
+                for bucket, _sample_time, value, received, _provider in samples_snapshot[-12:]
+            ],
+        }
+
+
+    def export_snapshot(self, symbol: str, captured_at_ms: int) -> dict:
+        """Cópia limitada de amostras brutas para auditoria; não interpreta nem altera volume."""
+        with self._lock:
+            samples = tuple(self._samples)
+            invalid_samples = self.invalid_samples
+            window_limit = self._samples.maxlen
+            dropped_samples = self.dropped_samples
+        return {
+            "symbol": str(symbol),
+            "source_transport": "XGlobal WebSocket",
+            "semantics": "UNKNOWN — não inferir incremental ou acumulado sem contrato/amostra validada",
+            "captured_at_ms": int(captured_at_ms),
+            "sample_count": len(samples),
+            "invalid_sample_count": invalid_samples,
+            "dropped_sample_count": dropped_samples,
+            "window_limit": window_limit,
+            "truncated": dropped_samples > 0,
+            "samples": [
+                {
+                    "symbol": str(symbol),
+                    "sample_time_ms": sample_time,
+                    "minute_open_ms": bucket,
+                    "volume": value,
+                    "received_at_ms": received,
+                    "provider": provider,
+                    "source_transport": "XGlobal WebSocket",
+                }
+                for bucket, sample_time, value, received, provider in samples
             ],
         }

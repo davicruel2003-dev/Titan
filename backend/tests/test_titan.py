@@ -31,6 +31,7 @@ from app.safety import (
 )
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
+from app.volume_diagnostics import VolumeDiagnostics
 from app.walkforward import purged_mask
 from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
@@ -289,6 +290,9 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
     )
     app = build_app(store)
     with TestClient(app) as client:
+        app.state.hub.volume_diagnostics["BTCUSDT.OTC"].observe(
+            65_432, 3.5, 70_123, provider="provider-test"
+        )
         before_changes = store._conn.total_changes
         unauthorized = client.get("/api/diagnostics/export")
         assert unauthorized.status_code == 401
@@ -304,6 +308,19 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
         payload = json.loads(gzip.decompress(response.content))
 
         assert payload["schema_version"] == 1
+        volume = payload["volume_diagnostics"]["BTCUSDT.OTC"]
+        assert volume["symbol"] == "BTCUSDT.OTC"
+        assert volume["semantics"].startswith("UNKNOWN")
+        assert volume["sample_count"] == 1
+        assert volume["samples"][0] == {
+            "symbol": "BTCUSDT.OTC",
+            "sample_time_ms": 65_432,
+            "minute_open_ms": 60_000,
+            "volume": 3.5,
+            "received_at_ms": 70_123,
+            "provider": "provider-test",
+            "source_transport": "XGlobal WebSocket",
+        }
         assert payload["tables"]["candles"]["row_count"] == 1
         assert payload["tables"]["candles"]["rows"][0]["symbol"] == "BTCUSDT.OTC"
         assert payload["tables"]["decisions"]["row_count"] == 1
@@ -533,3 +550,24 @@ def test_probability_panel_distinguishes_historical_from_live(tmp_path):
     assert stale["p_up"] == pytest.approx(0.72)
     assert stale["suggestion"] == "AGUARDAR"
     store.close()
+
+
+
+def test_volume_diagnostics_export_preserves_raw_samples_and_bounded_window():
+    diagnostics = VolumeDiagnostics(max_samples=2)
+    diagnostics.observe(61_234, 1.25, 62_000, provider="provider-A")
+    diagnostics.observe(121_456, 2.5, 122_000, provider="provider-A")
+    diagnostics.observe(181_789, 3.75, 182_000, provider="provider-B")
+    diagnostics.observe(241_000, None, 242_000, provider="provider-B")
+
+    exported = diagnostics.export_snapshot("BTCUSDT.OTC", 300_000)
+    assert exported["symbol"] == "BTCUSDT.OTC"
+    assert exported["sample_count"] == 2
+    assert exported["invalid_sample_count"] == 1
+    assert exported["dropped_sample_count"] == 1
+    assert exported["window_limit"] == 2
+    assert exported["truncated"] is True
+    assert exported["semantics"].startswith("UNKNOWN")
+    assert [row["volume"] for row in exported["samples"]] == [2.5, 3.75]
+    assert [row["sample_time_ms"] for row in exported["samples"]] == [121_456, 181_789]
+    assert [row["provider"] for row in exported["samples"]] == ["provider-A", "provider-B"]

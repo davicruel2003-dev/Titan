@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import zlib
 import os
 import time
@@ -358,7 +359,28 @@ def build_app(store: Store | None = None) -> FastAPI:
         """Exportação integral, somente leitura e protegida pelo PasswordGate."""
         def compressed_chunks():
             compressor = zlib.compressobj(level=6, wbits=31)
-            for chunk in db.iter_diagnostic_export():
+            hub = app.state.hub
+            captured_at_ms = int(time.time() * 1000)
+            volume_snapshot = {
+                symbol: diagnostics.export_snapshot(symbol, captured_at_ms)
+                for symbol, diagnostics in hub.volume_diagnostics.items()
+            }
+            export = iter(db.iter_diagnostic_export())
+            first_chunk = next(export, None)
+            expected_header = '{"schema_version":1,"tables":{'
+            if first_chunk is None or not first_chunk.startswith(expected_header):
+                raise RuntimeError("cabeçalho inesperado na exportação de diagnóstico")
+            initial_chunks = (
+                '{"schema_version":1,"volume_diagnostics":'
+                + json.dumps(volume_snapshot, ensure_ascii=False, separators=(",", ":"))
+                + ',"tables":{',
+                first_chunk[len(expected_header):],
+            )
+            for chunk in initial_chunks:
+                encoded = compressor.compress(chunk.encode("utf-8"))
+                if encoded:
+                    yield encoded
+            for chunk in export:
                 encoded = compressor.compress(chunk.encode("utf-8"))
                 if encoded:
                     yield encoded
