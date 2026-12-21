@@ -97,11 +97,40 @@ function letter(ms) {
 
 function rowFor(symbol) {
   const rows = state.payload?.probabilities?.rows || [];
-  return rows.find((row) => row.symbol === symbol) || {};
+  const row = rows.find((item) => item.symbol === symbol) || {};
+  const decision = state.payload?.decisions?.[symbol];
+  const decidedAt = Number(decision?.decided_at_ms);
+  const decisionIsCurrent = decision
+    && decision.interval === state.interval
+    && Number.isFinite(decidedAt)
+    && Date.now() >= decidedAt
+    && Date.now() - decidedAt <= 90_000
+    && Number.isFinite(Number(decision.p_up));
+  if (!decisionIsCurrent) return row;
+  return {
+    ...row,
+    p_up: Number(decision.p_up),
+    p_down: Number.isFinite(Number(decision.p_down)) ? Number(decision.p_down) : 1 - Number(decision.p_up),
+    suggestion: decision.signal || "AGUARDAR",
+    reason: decision.justification || decision.reason || "Decisão calculada no fechamento mais recente.",
+    live_probability: true,
+    probability_source: "DECISAO_AO_VIVO",
+    probability_as_of_ms: decidedAt,
+  };
 }
 
 function localSuggestion(row) {
   const threshold = MODES[state.mode];
+  if (row.live_probability !== true) {
+    return {
+      suggestion: "AGUARDAR",
+      reason: row.probability_source === "HISTORICA"
+        ? "Probabilidade histórica — não é previsão ao vivo."
+        : "Aguardando uma probabilidade atualizada ao vivo.",
+      threshold,
+      pSide: null,
+    };
+  }
   const pUp = Number(row.p_up);
   const server = row.suggestion || "AGUARDAR";
   const pSide = Number.isFinite(pUp) ? (server === "VENDA" ? 1 - pUp : pUp) : null;
@@ -121,6 +150,7 @@ function localSuggestion(row) {
 
 function evText(row) {
   const payout = state.payload?.paper?.account?.hypothetical_payout;
+  if (row.live_probability !== true) return "EV indisponível: probabilidade histórica ou sem dado ao vivo.";
   const guess = localSuggestion(row);
   if (!payout) return "EV: informe o payout hipotético. Break-even indisponível.";
   const p = guess.pSide ?? Math.max(Number(row.p_up) || 0, 1 - (Number(row.p_up) || 0));
@@ -1200,11 +1230,18 @@ function patchOperar() {
   set("signal-symbol", state.symbol);
   set("signal-word", guess.suggestion);
   const liveDec = state.payload?.decisions?.[state.symbol];
-  const pUpVal = row.p_up != null ? row.p_up : (liveDec?.p_up ?? null);
-  const pDownVal = row.p_down != null ? row.p_down : (liveDec?.p_down ?? (pUpVal != null ? 1 - pUpVal : null));
-  const confText = liveDec?.confidence != null ? ` · Confiança ${(liveDec.confidence * 100).toFixed(0)}%` : "";
-  const consText = liveDec?.consensus != null ? ` · Consenso ${(liveDec.consensus * 100).toFixed(0)}%` : "";
-  set("signal-probs", `P(alta) ${pUpVal == null ? "—" : (pUpVal * 100).toFixed(1) + "%"} · P(baixa) ${pDownVal == null ? "—" : (pDownVal * 100).toFixed(1) + "%"}${confText}${consText}`);
+  const isLiveProbability = row.live_probability === true;
+  const pUpVal = isLiveProbability ? Number(row.p_up) : null;
+  const pDownVal = isLiveProbability
+    ? (Number.isFinite(Number(row.p_down)) ? Number(row.p_down) : 1 - pUpVal)
+    : null;
+  const currentDecision = row.probability_source === "DECISAO_AO_VIVO" ? liveDec : null;
+  const confText = currentDecision?.confidence != null ? ` · Confiança ${(currentDecision.confidence * 100).toFixed(0)}%` : "";
+  const consText = currentDecision?.consensus != null ? ` · Consenso ${(currentDecision.consensus * 100).toFixed(0)}%` : "";
+  const sourceText = isLiveProbability
+    ? (row.probability_source === "DECISAO_AO_VIVO" ? " · DECISÃO AO VIVO" : " · PROBABILIDADE AO VIVO")
+    : (row.probability_source === "HISTORICA" ? " · HISTÓRICA — NÃO É PREVISÃO ATUAL" : " · SEM PREVISÃO AO VIVO");
+  set("signal-probs", `P(alta) ${pUpVal == null ? "—" : (pUpVal * 100).toFixed(1) + "%"} · P(baixa) ${pDownVal == null ? "—" : (pDownVal * 100).toFixed(1) + "%"}${confText}${consText}${sourceText}`);
   set("signal-seal", row.seal || "NÃO CERTIFICADO — probabilidade estimada");
   set("signal-ev", evText(row));
   set("signal-reason", guess.reason || "");
