@@ -13,11 +13,12 @@ permissions:
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Obter código
         uses: actions/checkout@v5
       - name: Preparar Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.14.10"
           cache: pip
@@ -35,6 +36,7 @@ jobs:
 
   android-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Obter código
         uses: actions/checkout@v4
