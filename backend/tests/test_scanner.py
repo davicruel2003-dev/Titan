@@ -234,7 +234,7 @@ def test_primary_timeframe_requires_two_live_confirmations():
 
 def test_primary_timeframe_uses_each_interval_threshold_and_live_flag():
     interval, p_up, threshold, side = select_primary_timeframe(
-        {"1m": 0.57, "5m": 0.64, "15m": 0.62},
+        {"1m": 0.62, "5m": 0.64, "15m": 0.62},
         {"1m": 0.60, "5m": 0.58, "15m": 0.61},
         {"1m": True, "5m": True, "15m": False},
     )
