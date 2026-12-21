@@ -569,10 +569,10 @@ class Hub:
             self.loop_ticks = getattr(self, "loop_ticks", 0) + 1
             try:
                 await self.refresh_market_closed_async(ttl_s=30.0)
-                if self.auto.store.auto_enabled():
-                    await asyncio.to_thread(self._scan_once)
-                    await asyncio.sleep(self.scan_cadence_s())
-                    continue
+                # Mantém a previsão ao vivo ativa com o automático ligado ou desligado.
+                await asyncio.to_thread(self._scan_once)
+                await asyncio.sleep(self.scan_cadence_s())
+                continue
             except Exception as exc:
                 self.boot_error = repr(exc)
             await asyncio.sleep(min(self.scan_cadence_s(), SCAN_FAST_S))
