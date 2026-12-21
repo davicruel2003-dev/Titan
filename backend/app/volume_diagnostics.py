@@ -6,32 +6,44 @@ from __future__ import annotations
 
 from collections import deque
 from math import isfinite
+from threading import Lock
 
 
 class VolumeDiagnostics:
-    """Mantém uma janela limitada de amostras brutas por ativo."""
+    """Mantém uma janela limitada de amostras brutas por ativo, com leitura segura."""
 
     def __init__(self, max_samples: int = 1200):
         if max_samples < 1:
             raise ValueError("max_samples deve ser positivo")
         self._samples = deque(maxlen=max_samples)
         self.invalid_samples = 0
+        self._lock = Lock()
 
     def observe(self, time_ms: int, volume: float, received_at_ms: int) -> None:
         try:
             value = float(volume or 0)
         except (TypeError, ValueError):
-            self.invalid_samples += 1
+            with self._lock:
+                self.invalid_samples += 1
             return
         if not isfinite(value) or value < 0:
-            self.invalid_samples += 1
+            with self._lock:
+                self.invalid_samples += 1
             return
         bucket = (int(time_ms) // 60_000) * 60_000
-        self._samples.append((bucket, value, int(received_at_ms)))
+        sample = (bucket, value, int(received_at_ms))
+        with self._lock:
+            self._samples.append(sample)
 
     def snapshot(self, minutes: int = 5) -> dict:
+        # Copia a janela sob lock; cálculos e serialização não bloqueiam o feed.
+        with self._lock:
+            samples_snapshot = tuple(self._samples)
+            invalid_samples = self.invalid_samples
+            window_limit = self._samples.maxlen
+
         buckets: dict[int, list[tuple[float, int]]] = {}
-        for bucket, value, received in self._samples:
+        for bucket, value, received in samples_snapshot:
             buckets.setdefault(bucket, []).append((value, received))
         recent = sorted(buckets.items())[-max(1, int(minutes)):]
         rows = []
@@ -52,12 +64,12 @@ class VolumeDiagnostics:
             })
         return {
             "semantics": "UNKNOWN — não inferir incremental ou acumulado sem contrato/amostra validada",
-            "sample_count": len(self._samples),
-            "invalid_sample_count": self.invalid_samples,
-            "window_limit": self._samples.maxlen,
+            "sample_count": len(samples_snapshot),
+            "invalid_sample_count": invalid_samples,
+            "window_limit": window_limit,
             "minutes": rows,
             "last_samples": [
                 {"minute_open_ms": bucket, "volume": value, "received_at_ms": received}
-                for bucket, value, received in list(self._samples)[-12:]
+                for bucket, value, received in samples_snapshot[-12:]
             ],
         }
