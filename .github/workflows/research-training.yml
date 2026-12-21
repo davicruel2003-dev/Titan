@@ -41,11 +41,11 @@ jobs:
 
       - name: Baixar candles históricos M1
         working-directory: backend
-        run: python research/download.py
+        run: python -m research.download
 
       - name: Auditar dados e treinar probabilidades
         working-directory: backend
-        run: python research/run_probabilities.py
+        run: python -m research.run_probabilities
 
       - name: Guardar dados e relatórios da pesquisa
         if: always()
