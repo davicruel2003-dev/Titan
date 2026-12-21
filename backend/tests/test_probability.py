@@ -1,5 +1,6 @@
 import base64
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from app.probability import (
     calibrated_at,
     expected_value,
     monte_carlo,
+    _fit_pair,
     suggest,
     with_suggestion,
 )
@@ -54,6 +56,25 @@ def test_calibration_ignores_the_future():
     after = calibrated_at(changed_x, changed_y, 240, "platt")
     assert before == after
     assert 0.0 <= before <= 1.0
+
+
+
+def test_calibration_uses_alpha_without_deprecated_c_warning():
+    rng = np.random.default_rng(17)
+    X = rng.normal(size=(320, 8))
+    y = (X[:, 0] + 0.25 * X[:, 1] > 0).astype(int)
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.filterwarnings(
+            "always",
+            message="'C' was deprecated.*",
+            category=FutureWarning,
+        )
+        apply = _fit_pair(X[:220], y[:220], X[220:300], y[220:300], "platt")
+        assert callable(apply)
+        probabilities = apply(X[300:320])
+    assert probabilities.shape == (20,)
+    assert np.isfinite(probabilities).all()
+    assert not any("'C' was deprecated" in str(item.message) for item in captured)
 
 
 def test_suggestion_is_not_the_certified_signal():
@@ -123,6 +144,7 @@ def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
     with TestClient(app, headers={"Authorization": f"Basic {token}"}) as client:
         assert client.post("/api/models/rollback", json={"version": "v0001"}).status_code == 403
         paths = client.get("/openapi.json").json()["paths"]
+        assert not any(path.startswith("/api/bridge") for path in paths)
         for path in paths:
             assert "shell" not in path
             assert "exec" not in path
