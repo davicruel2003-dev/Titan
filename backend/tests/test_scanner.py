@@ -4,7 +4,6 @@ import base64
 
 from fastapi.testclient import TestClient
 
-from app.auto_paper import UNCERTIFIED_LABEL
 from app.candles import Candle
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
 from app.scanner import PAUSE_MS, pause_until, select_primary_timeframe, trend_alignment
@@ -114,35 +113,25 @@ def test_trend_and_pause_rules():
     assert pause_until(mixed, "ETHUSDT.OTC", now) is None
 
 
-def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
+def test_scanner_vetoes_when_chart_consensus_disagrees(tmp_path):
     hub = _hub(tmp_path)
     _rising_with_fresh_impulse(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
     now = 1_700_100_000_000
     hub.last_rx["BTCUSDT.OTC"] = now
     report = hub.scanner.scan(hub, now, force=True)
-    opened = hub.store.open_auto_trades()
-    assert len(opened) == 1, report["ranked"]
-    assert opened[0]["stake"] == 1.0
-    assert opened[0]["label"] == UNCERTIFIED_LABEL
-    assert opened[0]["direction"] == "COMPRA"
-    assert hub.auto.store.auto_account()["stake"] == 1.0
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
-    assert btc["state"] == "OPERANDO"
-    expectancy_stage = next(stage for stage in btc["trace"]["stages"] if stage["id"] == "h")
-    assert expectancy_stage["pass"] is True
-    assert not expectancy_stage["detail"].startswith("Modo Operação Liberada")
-    assert btc["best_expiry"] in ("1m", "5m", "15m", "30m")
-    assert report["global_state"] == "OPERANDO"
+
+    # Uma probabilidade neural forte não pode sobrepor o consenso técnico contrário.
+    assert btc["reason"] == "rede e consenso discordam", btc
+    network_stage = next(stage for stage in btc["trace"]["stages"] if stage["id"] == "d")
+    assert network_stage["pass"] is False
+    assert network_stage["detail"] == "COMPRA"
+    assert hub.store.open_auto_trades() == []
+    assert not [row for row in hub.store.auto_decisions() if row["action"] == "ENTER"]
+    assert btc["state"] == "ESPERANDO"
+    assert report["global_state"] == "ESPERANDO"
     assert report["real_orders"] == 0
-    assert report["stake"] == 1.0
-    entered = [row for row in hub.store.auto_decisions() if row["action"] == "ENTER"]
-    assert len(entered) == 1
-    assert entered[0]["p_up_1m"] == 0.72
-    assert entered[0]["symbol"] == "BTCUSDT.OTC"
-    again = hub.store.auto_decisions()
-    hub.scanner.scan(hub, now + 5000, force=True)
-    assert [row["id"] for row in again if row["action"] == "ENTER"] == [row["id"] for row in hub.store.auto_decisions() if row["action"] == "ENTER"]
     assert REAL_ORDERS == 0
     assert PAPER_ONLY == "ACTIVE"
     assert LIVE_EXECUTION == "DISABLED"
