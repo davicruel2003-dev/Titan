@@ -353,9 +353,10 @@ def _agrees(tool_id: str, features: dict, direction: str, regime: str) -> bool |
     return None
 
 
-def select_tools(regime: str, features: dict, stats: dict | None = None) -> list[dict]:
-    """Cada ferramenta entra, fica em análise ou é deixada de lado, com o motivo."""
+def select_tools(regime: str, features: dict, stats: dict | None = None, expiry: str | None = None) -> list[dict]:
+    """Cada ferramenta é avaliada no timeframe próprio; degradação recente veta o uso."""
     stats = stats or {}
+    timeframe = str(expiry or "").split(":")[0] or None
     chosen = []
     for tool in registry():
         tool_id = tool["id"]
@@ -368,47 +369,80 @@ def select_tools(regime: str, features: dict, stats: dict | None = None) -> list
         if tool_id == "anatomy" and features.get("body_range") is None:
             chosen.append({"id": tool_id, "name": tool["name"], "state": "ignorada", "why": "vela sem amplitude"})
             continue
-        stat = stats.get((tool_id, regime))
-        if stat and stat.get("n_oos", 0) >= OOS_MIN and stat.get("wilson_lb") is not None and stat["wilson_lb"] > 0.5:
-            state, why = "usada", "fora da amostra o limite inferior do acerto passa de 50%"
+        stat = stats.get((tool_id, regime, timeframe)) if timeframe else None
+        if stat is None:
+            stat = stats.get((tool_id, regime))
+        if stat and stat.get("n_oos", 0) >= OOS_MIN and stat.get("drift_detected"):
+            state, why = "ignorada", "degradação estatística recente detectada neste timeframe"
+        elif stat and stat.get("n_oos", 0) >= OOS_MIN and stat.get("wilson_lb") is not None and stat["wilson_lb"] > 0.5:
+            state, why = "usada", "limite inferior de Wilson OOS acima de 50%, sem degradação detectada"
         elif stat and stat.get("n_oos", 0) >= OOS_MIN and stat.get("wilson_ub") is not None and stat["wilson_ub"] < 0.5:
-            state, why = "ignorada", "fora da amostra o teto do acerto ficou abaixo de 50%"
+            state, why = "ignorada", "limite superior de Wilson OOS abaixo de 50%"
         elif regime in (tool.get("ignore_in") or []):
             state, why = "ignorada", f"neste regime ({regime}) o registro manda deixar de lado"
         elif regime in (tool.get("helps_in") or []):
             state, why = "usada", f"registro: ajuda em {regime}; amostra fora da amostra ainda curta"
         else:
-            state, why = "em análise", "sem evidência fora da amostra para este regime"
+            state, why = "em análise", "sem evidência OOS suficiente neste timeframe"
         chosen.append({"id": tool_id, "name": tool["name"], "state": state, "why": why})
     return chosen
 
 
-def usefulness(samples: list[dict]) -> dict[tuple[str, str], dict]:
-    """Acerto de cada ferramenta por regime, medido só na fatia posterior às primeiras leituras."""
-    buckets: dict[tuple[str, str], list[int]] = {}
-    for sample in samples:
+def usefulness(samples: list[dict]) -> dict[tuple, dict]:
+    """Mede o sinal próprio de cada ferramenta em split temporal 70/30, por timeframe e regime.
+
+    Amostras antigas sem directional_signal são excluídas para não premiar apenas
+    ferramentas que já concordavam com a decisão vencedora/perdedora.
+    """
+    buckets: dict[tuple, list[tuple[int, int]]] = {}
+    ordered = sorted(samples, key=lambda item: int(item.get("recorded_at_ms") or 0))
+    for sample in ordered:
         features = sample.get("features") or {}
         if isinstance(features, str):
             try:
                 features = json.loads(features)
             except json.JSONDecodeError:
                 features = {}
-        regime = features.get("regime") or sample.get("regime") or "desconhecido"
-        tools = features.get("tools_used") or []
-        hit = 1 if sample.get("result") == "WIN" else 0 if sample.get("result") == "LOSS" else None
-        if hit is None:
+        result = sample.get("result")
+        direction = sample.get("direction")
+        if result not in ("WIN", "LOSS") or direction not in ("COMPRA", "VENDA"):
             continue
-        for tool_id in tools:
-            buckets.setdefault((tool_id, regime), []).append(hit)
+        regime = features.get("regime") or sample.get("regime") or "desconhecido"
+        timeframe = str(sample.get("expiry") or "desconhecido").split(":")[0]
+        at = int(sample.get("recorded_at_ms") or 0)
+        for tool in features.get("tools") or []:
+            tool_id = str(tool.get("id") or "")
+            signal = tool.get("directional_signal")
+            if not tool_id or signal not in ("COMPRA", "VENDA"):
+                continue
+            hit = int((result == "WIN") if signal == direction else (result == "LOSS"))
+            row = (at, hit)
+            buckets.setdefault((tool_id, regime, timeframe), []).append(row)
+            buckets.setdefault((tool_id, regime), []).append(row)
     stats = {}
-    for key, hits in buckets.items():
-        oos = hits[5:] if len(hits) > 5 else []
-        wins = sum(oos)
+    for key, rows in buckets.items():
+        rows.sort(key=lambda item: item[0])
+        cut = max(1, int(len(rows) * 0.70))
+        development = rows[:cut]
+        oos = rows[cut:]
+        dev_wins = sum(hit for _at, hit in development)
+        wins = sum(hit for _at, hit in oos)
+        dev_interval = wilson_interval(dev_wins, len(development)) if development else None
         interval = wilson_interval(wins, len(oos)) if oos else None
+        drift = bool(
+            len(oos) >= OOS_MIN
+            and dev_interval is not None
+            and interval is not None
+            and dev_interval[0] > interval[1]
+        )
         stats[key] = {
-            "n": len(hits),
+            "n": len(rows),
+            "n_train": len(development),
             "n_oos": len(oos),
             "wins_oos": wins,
+            "development_hit_rate": dev_wins / len(development) if development else None,
+            "recent_hit_rate": wins / len(oos) if oos else None,
+            "drift_detected": drift,
             "wilson_lb": None if interval is None else interval[0],
             "wilson_ub": None if interval is None else interval[1],
         }
@@ -434,7 +468,7 @@ def describe(rows: list[dict], *, symbol: str, expiry: str, method: str, directi
     pattern = _pattern(window)
     features["regime"] = regime
     features["pattern"] = pattern
-    tools = select_tools(regime, features, stats)
+    tools = select_tools(regime, features, stats, expiry=expiry)
     used = []
     for tool in tools:
         buy_signal = _agrees(tool["id"], features, "COMPRA", regime)
