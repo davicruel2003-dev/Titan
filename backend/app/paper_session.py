@@ -155,6 +155,8 @@ def start_session(hub, now_ms: int) -> dict:
             "reason": reason,
             "features": {
                 "decision_id": decision_id,
+                "trade_id": trade_id,
+                "source": "replay_historico",
                 "regime": ctx["regime"],
                 "pattern": ctx["pattern"],
                 "tools_used": ctx["tools_used"],
