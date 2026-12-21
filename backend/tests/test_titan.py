@@ -244,8 +244,10 @@ def test_backfill_splits_12_hours_into_complete_sub_500_minute_windows(monkeypat
         calls.append((symbol, interval, start_ms, end_ms))
         return []
 
+    import httpx
+
     monkeypatch.setattr(service_module.time, "time", lambda: fixed_now / 1000)
-    monkeypatch.setattr(service_module.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
     monkeypatch.setattr(service_module, "ASSETS", ["BTCUSDT.OTC"])
 
