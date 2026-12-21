@@ -11,6 +11,8 @@ on:
       - audit/fix-experimental-candle-close-time-2026-12-21
       - audit/filter-monitor-exact-candle-and-error-audit-2026-12-21
       - audit/isolate-candle-pipeline-failures-2026-12-21
+      - audit/isolate-candle-pipeline-failures-2026-12-21
+      - audit/isolate-scanner-per-asset-failures-2026-12-21
   pull_request:
     branches:
       - main
