@@ -7,7 +7,7 @@ Módulo Kotlin independente do backend PWA.
 - Serviço em primeiro plano para manter a sessão de captura visível e interrompível.
 - OCR local com ML Kit; o texto reconhecido é apresentado no aplicativo e não é gravado em disco.
 - Extração básica de ativo, período, temporizador, valor decimal e rótulos de compra/venda do texto OCR, sem gerar sinais.
-- Bolha flutuante JARVIS, habilitada somente após permissão de sobreposição do Android.
+- Bolha flutuante JARVIS, habilitada somente após permissão de sobreposição do Android e mantida por serviço em primeiro plano com notificação visível e ação para fechar.
 - Reconhecimento de voz em português iniciado pelo usuário; o parser reconhece a palavra JARVIS dentro da sessão ativa.
 - Memória e lista de tarefas locais e privadas, armazenadas nas preferências do aplicativo.
 
