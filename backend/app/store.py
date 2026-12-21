@@ -550,6 +550,27 @@ class Store:
             "auto": self.auto_account(),
         }
 
+    def pending_decisions(self, symbol: str) -> list[dict]:
+        """Retorna somente decisões ainda sem rótulo futuro para um ativo."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM decisions WHERE symbol=? AND outcome='pending' ORDER BY decided_at_ms, id",
+                (str(symbol),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def candle_close_at(self, symbol: str, close_at_ms: int) -> dict | None:
+        """Busca o candle M1 íntegro cujo fechamento coincide exatamente com o horário."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT * FROM candles
+                   WHERE symbol=? AND interval='1m' AND complete=1 AND integrity_ok=1
+                     AND open_time_ms + 60000 = ?
+                   LIMIT 1""",
+                (str(symbol), int(close_at_ms)),
+            ).fetchone()
+        return None if row is None else dict(row)
+
     def all_decisions(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM decisions ORDER BY decided_at_ms, id").fetchall()
