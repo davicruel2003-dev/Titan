@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -293,10 +294,10 @@ class Store:
 
 
     def iter_diagnostic_export(self):
-        """Exporta todas as tabelas operacionais em JSON, somente leitura.
+        """Exporta um snapshot consistente sem bloquear gravações durante o download.
 
-        O lock mantém um snapshot consistente perante os métodos desta instância.
-        Nomes de tabela são uma lista fixa; nenhum parâmetro externo vira SQL.
+        O lock protege somente a cópia SQLite. A serialização e o streaming leem
+        um arquivo temporário independente, que é fechado e removido ao terminar.
         """
         tables = (
             "candles",
@@ -319,15 +320,29 @@ class Store:
             "decision_traces",
             "filter_observations",
         )
-        with self._lock:
+        fd, snapshot_path = tempfile.mkstemp(prefix="titan-diagnostics-", suffix=".sqlite3")
+        os.close(fd)
+        snapshot = None
+        try:
+            # A cópia é consistente; o lock não acompanha a transmissão HTTP.
+            with self._lock:
+                target = sqlite3.connect(snapshot_path)
+                try:
+                    self._conn.backup(target)
+                finally:
+                    target.close()
+
+            snapshot = sqlite3.connect(f"file:{snapshot_path}?mode=ro", uri=True)
+            snapshot.row_factory = sqlite3.Row
+
             yield '{"schema_version":1,"tables":{'
             for index, table in enumerate(tables):
                 if index:
                     yield ","
-                yield json.dumps(table) + ':{"row_count":'
-                count = int(self._conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+                yield json.dumps(table) + ':{ "row_count":'
+                count = int(snapshot.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
                 yield str(count) + ',"rows":['
-                cursor = self._conn.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
+                cursor = snapshot.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
                 first = True
                 for row in cursor:
                     if not first:
@@ -335,7 +350,14 @@ class Store:
                     first = False
                     yield json.dumps(dict(row), ensure_ascii=False, separators=(",", ":"), default=str)
                 yield "]}"
-            yield '}}'
+            yield "}}"
+        finally:
+            if snapshot is not None:
+                snapshot.close()
+            try:
+                os.unlink(snapshot_path)
+            except FileNotFoundError:
+                pass
 
     def insert_candle(self, candle: Candle) -> bool:
         assert_candle_source(candle.source)
