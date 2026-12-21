@@ -17,6 +17,7 @@ from .engine import decide
 from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
+from .protocol import INTERVAL_MS
 from .probability import latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
@@ -50,6 +51,52 @@ def load_limit() -> dict | None:
         return json.loads(LIMIT.read_text())
     except json.JSONDecodeError:
         return None
+
+
+def resolve_due_decisions(store, candle: Candle) -> int:
+    """Rotula previsões somente quando entrada e saída M1 coincidem com os horários exatos.
+
+    O timestamp gravado pode refletir o recebimento do feed alguns milissegundos
+    depois do fechamento. A decisão é ancorada no limite do timeframe; se o preço
+    de entrada não corresponder ao candle M1 desse limite, ela permanece pendente.
+    Lacunas no candle de saída também permanecem pendentes: não se usa preço tardio.
+    """
+    resolved = 0
+    for row in store.pending_decisions(candle.symbol):
+        interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
+        horizon = int(row.get("horizon") or 0)
+        entry = row.get("close_at_decision")
+        if interval_ms is None or horizon <= 0 or entry is None:
+            continue
+
+        decided_at_ms = int(row["decided_at_ms"])
+        decision_close_at_ms = (decided_at_ms // interval_ms) * interval_ms
+        if decided_at_ms - decision_close_at_ms >= 60_000:
+            continue
+
+        entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
+        if entry_candle is None:
+            continue
+        entry_close = float(entry)
+        if not np.isclose(float(entry_candle["close"]), entry_close, rtol=1e-10, atol=1e-12):
+            continue
+
+        due_at_ms = decision_close_at_ms + horizon * interval_ms
+        exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
+        if exit_candle is None:
+            continue
+
+        exit_close = float(exit_candle["close"])
+        signal = str(row.get("signal") or "").upper()
+        if signal == "AGUARDAR":
+            outcome = "sem_sinal"
+        elif signal in ("COMPRA", "VENDA"):
+            outcome = "empate" if exit_close == entry_close else ("alta" if exit_close > entry_close else "baixa")
+        else:
+            continue
+        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
+        resolved += 1
+    return resolved
 
 
 def load_artifact() -> dict:
@@ -202,6 +249,7 @@ class Hub:
         return max(0.0, score), connected
 
     def _on_closed_m1(self, candle: Candle) -> None:
+        resolve_due_decisions(self.store, candle)
         self._touch_experimental(candle)
         decision = {"signal": "AGUARDAR", "approved": False}
         _quality_now, fresh = self._quality(candle.symbol)
@@ -211,7 +259,11 @@ class Hub:
         aligned = (candle.open_time_ms + 60_000) % bar == 0
         if aligned:
             frames = self._frames(candle.symbol, interval)
-            if len(frames) >= 30:
+            expected_close_at_ms = candle.open_time_ms + 60_000
+            received_lag_ms = candle.received_at_ms - expected_close_at_ms
+            feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
+            frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
+            if len(frames) >= 30 and frames_are_current and feed_event_is_fresh:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
@@ -223,11 +275,12 @@ class Hub:
                     quality,
                     allow_unlocked_paper=True,
                 )
-                decision["decided_at_ms"] = candle.received_at_ms
+                decision_close_at_ms = frames[-1].open_time_ms + bar
+                decision["decided_at_ms"] = decision_close_at_ms
                 decision["close_at_decision"] = frames[-1].close
                 decision_id = self.store.add_decision(
                     {
-                        "decided_at_ms": candle.received_at_ms,
+                        "decided_at_ms": decision_close_at_ms,
                         "symbol": candle.symbol,
                         "interval": interval,
                         "horizon": int(decision["horizon"]),

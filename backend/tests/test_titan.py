@@ -31,6 +31,7 @@ from app.safety import (
 )
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
+from app.service import Hub, resolve_due_decisions
 from app.walkforward import purged_mask
 from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
@@ -91,6 +92,200 @@ def test_store_rejects_synthetic_and_keeps_decision_features(tmp_path):
     row = store.recent_decisions(1)[0]
     assert json.loads(row["features_json"])["a"] == 1
     assert SYNTHETIC_DATA == "PROHIBITED"
+
+
+def test_pending_decisions_resolve_at_exact_horizon_without_paper_trade(tmp_path):
+    store = Store(tmp_path / "decisions.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    decision_id = store.add_decision({
+        "decided_at_ms": start + 800,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 2,
+        "signal": "COMPRA",
+        "features": {"kept": True},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    entry_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100, 101, 99, 100, 1,
+        "LIVE_WS", start,
+    ))
+    exit_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 9 * 60_000, 100, 102, 99, 102, 1,
+        "LIVE_WS", start + 10 * 60_000,
+    ))
+    assert store.insert_candle(entry_candle)
+    assert store.insert_candle(exit_candle)
+    later = Candle(
+        "BTCUSDT.OTC", "1m", start + 20 * 60_000, 102, 105, 101, 105, 1,
+        "LIVE_WS", start + 21 * 60_000,
+    )
+    assert resolve_due_decisions(store, later) == 1
+    row = store.recent_decisions(1)[0]
+    assert row["id"] == decision_id
+    assert row["outcome"] == "alta"
+    assert row["close_at_horizon"] == 102.0
+    assert row["resolved_at_ms"] == start + 10 * 60_000
+    assert json.loads(row["features_json"])["kept"] is True
+    assert resolve_due_decisions(store, later) == 0
+    assert store.open_trades() == []
+
+
+def test_pending_aguardar_decision_resolves_as_non_directional(tmp_path):
+    store = Store(tmp_path / "no-signal.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    decision_id = store.add_decision({
+        "decided_at_ms": start + 600,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 1,
+        "signal": "AGUARDAR",
+        "features": {},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    entry_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100, 101, 99, 100, 1,
+        "LIVE_WS", start,
+    ))
+    exit_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000, 100, 103, 99, 103, 1,
+        "LIVE_WS", start + 5 * 60_000,
+    ))
+    assert store.insert_candle(entry_candle)
+    assert store.insert_candle(exit_candle)
+    later = Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000, 103, 104, 102, 104, 1,
+        "LIVE_WS", start + 7 * 60_000,
+    )
+    assert resolve_due_decisions(store, later) == 1
+    row = store.recent_decisions(1)[0]
+    assert row["id"] == decision_id
+    assert row["outcome"] == "sem_sinal"
+    assert row["close_at_horizon"] == 103.0
+
+
+def test_pending_decision_is_not_resolved_when_entry_price_is_stale(tmp_path):
+    store = Store(tmp_path / "stale-entry.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    store.add_decision({
+        "decided_at_ms": start + 700,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "features": {},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    stale_entry = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 98, 99, 97, 99, 1,
+        "LIVE_WS", start,
+    ))
+    exit_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000, 99, 103, 98, 103, 1,
+        "LIVE_WS", start + 5 * 60_000,
+    ))
+    assert store.insert_candle(stale_entry)
+    assert store.insert_candle(exit_candle)
+    later = Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000, 103, 104, 102, 104, 1,
+        "LIVE_WS", start + 7 * 60_000,
+    )
+    assert resolve_due_decisions(store, later) == 0
+    assert store.recent_decisions(1)[0]["outcome"] == "pending"
+
+
+def test_pending_decision_stays_unresolved_when_exact_horizon_candle_is_missing(tmp_path):
+    store = Store(tmp_path / "missing-horizon.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    store.add_decision({
+        "decided_at_ms": start + 500,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 2,
+        "signal": "VENDA",
+        "features": {},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    entry_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100, 101, 99, 100, 1,
+        "LIVE_WS", start,
+    ))
+    late = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 12 * 60_000, 100, 103, 99, 103, 1,
+        "LIVE_WS", start + 13 * 60_000,
+    ))
+    assert store.insert_candle(entry_candle)
+    assert store.insert_candle(late)
+    assert resolve_due_decisions(store, late) == 0
+    assert store.recent_decisions(1)[0]["outcome"] == "pending"
+
+
+def test_hub_does_not_emit_decision_from_stale_aggregate_frames():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não deve gerar decisão com agregado antigo")
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._touch_experimental = lambda candle: None
+    hub._quality = lambda symbol: (1.0, True)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    old_frame = Candle(
+        "BTCUSDT.OTC", "5m", start - 220 * 60_000,
+        100, 101, 99, 100, 5, "REST_HISTORICAL", start,
+    )
+    hub._frames = lambda symbol, interval: [old_frame] * 30
+    hub._auto_consider = lambda candle, decision, fresh: None
+    current_m1 = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", start + 5 * 60_000,
+    ))
+
+    hub._on_closed_m1(current_m1)
+
+
+def test_hub_does_not_emit_decision_from_delayed_feed_candle():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não deve gerar decisão com evento de feed atrasado")
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._touch_experimental = lambda candle: None
+    hub._quality = lambda symbol: (1.0, True)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    current_frame = Candle(
+        "BTCUSDT.OTC", "5m", start,
+        100, 101, 99, 100, 5, "REST_HISTORICAL", start + 5 * 60_000,
+    )
+    hub._frames = lambda symbol, interval: [current_frame] * 30
+    hub._auto_consider = lambda candle, decision, fresh: None
+    delayed_m1 = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", start + 220 * 60_000,
+    ))
+
+    hub._on_closed_m1(delayed_m1)
 
 
 def test_causality_purge_and_hmm():
