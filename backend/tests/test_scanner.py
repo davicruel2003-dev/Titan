@@ -258,3 +258,46 @@ def test_primary_timeframe_blocks_conflicting_majority_and_stale_only():
     )
     assert (interval, p_up, threshold, side) == (None, None, 0.55, None)
 
+def test_live_probability_is_scored_from_each_timeframe_closed_candles(tmp_path, monkeypatch):
+    from app.safety import ASSETS
+
+    hub = Hub(Store(tmp_path / "timeframes.db"))
+    symbol = ASSETS[0]
+    start = 1_700_000_000_000
+    start -= start % 1_800_000
+    for i in range(1200):
+        close = 100.0 + i * 0.01
+        hub.store.insert_candle(
+            Candle(
+                symbol=symbol,
+                interval="1m",
+                open_time_ms=start + i * 60_000,
+                open=close - 0.005,
+                high=close + 0.01,
+                low=close - 0.01,
+                close=close,
+                volume=1.0,
+                source="REST_HISTORICAL",
+                received_at_ms=start + (i + 1) * 60_000,
+            )
+        )
+    monkeypatch.setattr("app.service.latest_probability", lambda times, *_args: len(times) / 1000.0)
+    hub._score_one_changed_asset()
+    assert (symbol, "1m") in hub._live_p
+    assert (symbol, "5m") in hub._live_p
+    assert (symbol, "15m") in hub._live_p
+    assert hub._live_p[(symbol, "1m")] != hub._live_p[(symbol, "5m")]
+    assert hub._live_p[(symbol, "5m")] != hub._live_p[(symbol, "15m")]
+    assert hub._live_p_at[(symbol, "1m")] > 0
+    assert hub._live_p_at[(symbol, "5m")] > 0
+    assert hub._live_p_at[(symbol, "15m")] > 0
+
+
+def test_live_probability_refresh_runs_when_auto_trading_is_disabled(tmp_path, monkeypatch):
+    hub = _hub(tmp_path)
+    called = []
+    monkeypatch.setattr(hub, "_score_one_changed_asset", lambda: called.append(True))
+    monkeypatch.setattr(hub.auto.store, "auto_enabled", lambda: False)
+    hub._scan_once()
+    assert called == [True]
+
