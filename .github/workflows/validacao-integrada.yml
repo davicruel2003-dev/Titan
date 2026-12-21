@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - integration/audit-combined-2026-12-21
+      - audit/candle-continuity-settlement-2026-12-21
   workflow_dispatch:
 
 permissions:
