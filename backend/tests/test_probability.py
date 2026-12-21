@@ -14,6 +14,7 @@ from app.probability import (
     expected_value,
     monte_carlo,
     suggest,
+    suggestion_record_by_fold,
     with_suggestion,
 )
 from app.safety import (
@@ -132,3 +133,19 @@ def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
         assert "localhost" not in script
         assert "window.location" in script
         assert 'protocol === "https:"' in script
+
+
+def test_walkforward_metrics_keep_each_fold_threshold():
+    blocks = [
+        (np.array([0.60, 0.40]), np.array([1.0, 0.0]), 0.55),
+        (np.array([0.60, 0.40]), np.array([1.0, 0.0]), 0.65),
+    ]
+    result = suggestion_record_by_fold(blocks)
+    # O primeiro fold gera duas operações corretas; no segundo, tau=0.65
+    # corretamente impede operações. Aplicar o último tau a todo o passado
+    # apagaria indevidamente os dois resultados do primeiro fold.
+    assert result["n"] == 2
+    assert result["hits"] == 2
+    assert result["hit_rate"] == 1.0
+    assert result["thresholds_by_fold"] == [0.55, 0.65]
+    assert result["threshold_policy"].startswith("limiar selecionado")
