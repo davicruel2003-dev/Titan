@@ -262,7 +262,8 @@ def _loss_audit_samples(store) -> list[dict]:
         if trade_id in sample_trade_ids or trade_fingerprint in sample_fingerprints:
             continue
         decision = entries.get(trade_id) or {}
-        trace_row = traces.get((str(trade.get("symbol")), int(trade.get("opened_at_ms") or 0)), {})
+        decision_at = int(decision.get("decided_at_ms") or trade.get("opened_at_ms") or 0)
+        trace_row = traces.get((str(trade.get("symbol")), decision_at), {})
         trace = trace_row.get("trace") or {}
         samples.append({
             "trade_id": trade_id,
