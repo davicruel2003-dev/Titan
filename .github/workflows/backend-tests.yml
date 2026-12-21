@@ -1,4 +1,4 @@
-name: Backend and Android checks
+name: TITAN backend and Android validation
 
 on:
   push:
