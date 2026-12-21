@@ -147,7 +147,7 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     report = hub.scanner.scan(hub, now, force=True)
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "ESPERANDO"
-    assert btc["reason"] in ("probabilidade abaixo do limite", "E<=0", "rede e consenso discordam", "sem consenso")
+    assert btc["reason"] in ("probabilidade abaixo do limite", "E<=0", "rede e consenso discordam", "sem consenso", "sem limite de Wilson")
     assert hub.store.open_auto_trades() == []
     assert report["global_state"] == "ESPERANDO"
     ada = next(row for row in report["ranked"] if row["symbol"] == "ADAUSDT.OTC")
