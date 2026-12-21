@@ -158,7 +158,10 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     return out
 
 
-MAX_GAP_HISTORY = 1000\n\n\nclass MinuteBuilder:
+MAX_GAP_HISTORY = 1000
+
+
+class MinuteBuilder:
     """Acumula microbarras do WebSocket numa vela M1. Não inventa minutos faltantes."""
 
     def __init__(self, symbol: str):
