@@ -209,7 +209,7 @@ async def _reject(send, scope_type: str, status: int, body: bytes, headers: list
 
 
 class PasswordGate:
-    """Require HTTP Basic auth on every HTTP and WebSocket route except GET /healthz and GET /api/version."""
+    """Require HTTP Basic auth; WebSockets may use its signed same-site session cookie."""
 
     def __init__(self, app):
         self.app = app
