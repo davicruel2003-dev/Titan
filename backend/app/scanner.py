@@ -212,7 +212,9 @@ class Scanner:
         meta = item.get("meta_gate") or {}
         cert = item.get("cert_lock") or {}
         verdict = decision.get("verdict")
-        p_up = (item.get("probs") or {}).get("1m")
+        p_up = (decision.get("trace") or {}).get("nn_p")
+        if p_up is None:
+            p_up = (item.get("probs") or {}).get("1m")
         side = verdict if verdict in ("COMPRA", "VENDA") else ("COMPRA" if (p_up or 0.5) >= 0.5 else "VENDA")
         expiry = decision.get("expiry") or ("5m" if is_sniper else "1m")
         vetoed = meta.get("meta_decision") == "VETO"
@@ -493,6 +495,8 @@ class Scanner:
             "symbol": symbol,
             "probs": probs,
             "threshold": threshold,
+            "primary_interval": primary_interval,
+            "primary_probability": primary_p_up,
             "price": price,
             "fresh": fresh,
             "paused": paused,
