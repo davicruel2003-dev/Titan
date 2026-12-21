@@ -495,11 +495,10 @@ class Hub:
         ativo, timeout limitado e cooldown após falha) e devolve na hora o que já está
         gravado. Nunca usa asyncio.run e nunca inventa velas (SYNTHETIC_DATA=PROHIBITED).
         """
-        rows = self.store.candles(symbol, "1m")
-        count = len(rows)
+        count, _tip = self.store.candle_tip(symbol, "1m")
         if minimum <= 0:
             return count
-        tail = rows[-minimum:]
+        tail = self.store.recent_candles(symbol, "1m", minimum)
         try:
             contiguous = (
                 len(tail) == minimum
