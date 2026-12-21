@@ -67,13 +67,13 @@ async def download(days: int = 60) -> Path:
     if not 10 <= int(days) <= 180:
         raise ValueError("days deve estar entre 10 e 180")
     DATA.mkdir(parents=True, exist_ok=True)
-    now = int(time.time() * 1000)
-    start = now - int(days) * 86_400_000
+    requested_at_ms = int(time.time() * 1000)
+    start = requested_at_ms - int(days) * 86_400_000
     arrays = {}
     async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
         for symbol in ASSETS:
             print(f"baixando {symbol}", flush=True)
-            candles = await _pages(client, symbol, start, now)
+            candles = await _pages(client, symbol, start, requested_at_ms)
             if not candles:
                 print(f"{symbol} sem candles", flush=True)
                 continue
@@ -87,6 +87,10 @@ async def download(days: int = 60) -> Path:
             arrays[f"{symbol}_c"] = np.array([c.close for c in ordered], dtype=np.float64)
             arrays[f"{symbol}_v"] = np.array([c.volume for c in ordered], dtype=np.float64)
             print(f"{symbol} n={len(ordered)}", flush=True)
+    arrays["__requested_history_days"] = np.array([int(days)], dtype=np.int64)
+    arrays["__requested_start_ms"] = np.array([start], dtype=np.int64)
+    arrays["__requested_end_ms"] = np.array([requested_at_ms], dtype=np.int64)
+    arrays["__download_finished_ms"] = np.array([int(time.time() * 1000)], dtype=np.int64)
     np.savez_compressed(OUT, **arrays)
     print(f"salvo {OUT}", flush=True)
     return OUT
