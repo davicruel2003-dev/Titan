@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -95,8 +96,14 @@ class ScreenCaptureService : Service() {
         }
         processing = true
         lastProcessedAtMs = now
+        var bitmap: Bitmap? = null
         try {
-            val input = InputImage.fromMediaImage(image, 0)
+            val plane = image.planes.first()
+            val paddedWidth = plane.rowStride / plane.pixelStride
+            val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+            padded.copyPixelsFromBuffer(plane.buffer)
+            bitmap = if (paddedWidth == image.width) padded else Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+            val input = InputImage.fromBitmap(bitmap, 0)
             recognizer.process(input)
                 .addOnSuccessListener { result ->
                     sendBroadcast(
@@ -106,10 +113,12 @@ class ScreenCaptureService : Service() {
                     )
                 }
                 .addOnCompleteListener {
+                    bitmap?.recycle()
                     image.close()
                     processing = false
                 }
         } catch (_: Exception) {
+            bitmap?.recycle()
             image.close()
             processing = false
         }
