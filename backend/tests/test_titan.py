@@ -610,6 +610,7 @@ def test_auto_paper_settles_only_exact_expiry_candle(tmp_path):
     store = Store(tmp_path / "auto-exact.db")
     store.set_auto_enabled(True)
     start = 1_700_000_000_000
+    start -= start % 60_000
     store.insert_candle(check_integrity(Candle(
         "BTCUSDT.OTC", "1m", start, 100, 101, 99, 100, 1, "LIVE_WS", start + 60_000
     )))
@@ -641,6 +642,7 @@ def test_experimental_settles_only_exact_expiry_candle(tmp_path):
     store = Store(tmp_path / "experimental-exact.db")
     ledger = ExperimentalLedger(store)
     start = 1_700_000_000_000
+    start -= start % 60_000
     store.insert_candle(check_integrity(Candle(
         "BTCUSDT.OTC", "1m", start, 100, 101, 99, 100, 1, "LIVE_WS", start + 60_000
     )))
