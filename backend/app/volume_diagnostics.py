@@ -17,6 +17,7 @@ class VolumeDiagnostics:
             raise ValueError("max_samples deve ser positivo")
         self._samples = deque(maxlen=max_samples)
         self.invalid_samples = 0
+        self.dropped_samples = 0
         self._lock = Lock()
 
     def observe(self, time_ms: int, volume: float, received_at_ms: int, provider: str | None = None) -> None:
@@ -34,6 +35,8 @@ class VolumeDiagnostics:
         source = str(provider)[:128] if provider is not None else None
         sample = (bucket, int(time_ms), value, int(received_at_ms), source)
         with self._lock:
+            if len(self._samples) == self._samples.maxlen:
+                self.dropped_samples += 1
             self._samples.append(sample)
 
     def snapshot(self, minutes: int = 5) -> dict:
@@ -82,6 +85,7 @@ class VolumeDiagnostics:
             samples = tuple(self._samples)
             invalid_samples = self.invalid_samples
             window_limit = self._samples.maxlen
+            dropped_samples = self.dropped_samples
         return {
             "symbol": str(symbol),
             "source_transport": "XGlobal WebSocket",
@@ -89,8 +93,9 @@ class VolumeDiagnostics:
             "captured_at_ms": int(captured_at_ms),
             "sample_count": len(samples),
             "invalid_sample_count": invalid_samples,
+            "dropped_sample_count": dropped_samples,
             "window_limit": window_limit,
-            "truncated": invalid_samples > 0 or len(samples) >= window_limit,
+            "truncated": dropped_samples > 0,
             "samples": [
                 {
                     "symbol": str(symbol),
