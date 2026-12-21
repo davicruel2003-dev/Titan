@@ -207,6 +207,70 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
     }
 
 
+
+def _loss_audit_samples(store) -> list[dict]:
+    """Une replay histórico a perdas PAPER liquidadas e suas decisões/trilhas."""
+    samples = store.learning_samples()
+    decisions = store.auto_decisions()
+    entries = {
+        int(row["trade_id"]): row
+        for row in decisions
+        if row.get("action") == "ENTER" and row.get("trade_id") is not None
+    }
+    traces = {
+        (str(row.get("symbol")), int(row.get("decided_at_ms") or 0)): row.get("trace") or {}
+        for row in store.recent_traces(limit=100_000)
+    }
+    for trade in store.settled_auto_trades():
+        if trade.get("result") != "LOSS" or trade.get("signal_source") == "SIMULACAO":
+            continue
+        trade_id = int(trade["id"])
+        decision = entries.get(trade_id) or {}
+        trace = traces.get((str(trade.get("symbol")), int(trade.get("opened_at_ms") or 0)), {})
+        interval = str(trade.get("interval") or "1m")
+        horizon = max(1, int(trade.get("horizon") or 1))
+        samples.append({
+            "trade_id": trade_id,
+            "source": "paper_auto",
+            "recorded_at_ms": int(trade.get("closed_at_ms") or 0),
+            "symbol": trade["symbol"],
+            "expiry": f"{interval}:{horizon}",
+            "method": str(trade.get("signal_source") or "paper_auto"),
+            "direction": trade.get("direction"),
+            "result": "LOSS",
+            "regime": trace.get("regime") or "desconhecido",
+            "pattern": trace.get("pattern") or "desconhecido",
+            "context_key": None,
+            "reason": decision.get("reason") or trade.get("label") or "motivo não registrado",
+            "entry_close": trade.get("entry_close"),
+            "exit_close": trade.get("exit_close"),
+            "features": {
+                "source": "paper_auto",
+                "trade_id": trade_id,
+                "tools": [],
+                "tools_used": [],
+                "decision_trace": trace,
+                "probabilities": {
+                    "p_up_1m": decision.get("p_up_1m"),
+                    "p_up_5m": decision.get("p_up_5m"),
+                    "p_up_15m": decision.get("p_up_15m"),
+                    "p_up_30m": decision.get("p_up_30m"),
+                },
+            },
+        })
+    return samples
+
+
+def build_loss_audit_page(store, *, limit: int = 100, offset: int = 0) -> dict:
+    report = tool_attribution_report(_loss_audit_samples(store), loss_limit=limit, loss_offset=offset)
+    return {
+        "total": report["loss_audit_total"],
+        "limit": limit,
+        "offset": offset,
+        "rows": report["loss_audit"],
+        "causality": report["causality"],
+    }
+
 def build_filter_monitor_report(
     store,
     *,
@@ -217,8 +281,8 @@ def build_filter_monitor_report(
     """Monta o relatório completo Antes vs. Depois por ativo e por timeframe."""
     rows = store.filter_observations(limit=2000)
     overall = _group_report(rows)
-    learning_samples = store.learning_samples()
-    attribution = tool_attribution_report(learning_samples)
+    audit_samples = _loss_audit_samples(store)
+    attribution = tool_attribution_report(audit_samples)
 
     by_asset_rows: dict[str, list[dict]] = defaultdict(list)
     by_tf_rows: dict[str, list[dict]] = defaultdict(list)
