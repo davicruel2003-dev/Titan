@@ -23,6 +23,11 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._init()
 
+    def close(self) -> None:
+        """Fecha a conexão SQLite após a parada dos componentes que a utilizam."""
+        with self._lock:
+            self._conn.close()
+
     def _init(self) -> None:
         self._conn.executescript(
             """
