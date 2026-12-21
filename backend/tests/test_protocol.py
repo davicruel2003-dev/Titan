@@ -1,7 +1,7 @@
 """O protocolo tem uma ordem só. Veto não abre operação, e o resultado volta para todos."""
 
 from app.auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE, UNCERTIFIED_LABEL
-from app.decision_protocol import ORDER, record_feedback, role_cards, run_protocol
+from app.decision_protocol import ORDER, _card_weight, record_feedback, role_cards, run_protocol
 from app.safety import PAPER_ONLY, REAL_ORDERS
 from app.store import Store
 
