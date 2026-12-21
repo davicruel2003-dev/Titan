@@ -110,7 +110,15 @@ def test_feedback_updates_every_component(tmp_path):
         "pattern": "corpo",
         "context_key": key,
         "reason": "perda",
-        "features": {"regime": "trend", "tools_used": ["ema", "trendline"], "pattern": "corpo"},
+        "features": {
+            "regime": "trend",
+            "tools_used": ["ema", "trendline"],
+            "tools": [
+                {"id": "ema", "directional_signal": "COMPRA"},
+                {"id": "trendline", "directional_signal": "COMPRA"},
+            ],
+            "pattern": "corpo",
+        },
         "entry_close": 100,
         "exit_close": 99,
     })
