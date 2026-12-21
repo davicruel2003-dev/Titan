@@ -918,3 +918,40 @@ def test_store_recovers_candle_history_after_database_reopen(tmp_path):
     assert rows[0]["open_time_ms"] == start
     assert rows[0]["close"] == 100.5
     reopened.close()
+
+
+def test_frames_never_promotes_persisted_incomplete_or_invalid_candles():
+    from app.service import Hub
+
+    start = 1_700_002_800_000
+    base = {
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "open": 100.0,
+        "high": 101.0,
+        "low": 99.0,
+        "close": 100.5,
+        "volume": 1.0,
+        "source": "LIVE_WS",
+        "received_at_ms": start + 60_000,
+        "complete": 1,
+        "integrity_ok": 1,
+    }
+    rows = [
+        {**base, "open_time_ms": start},
+        {**base, "open_time_ms": start + 60_000, "complete": 0},
+        {**base, "open_time_ms": start + 120_000, "integrity_ok": 0},
+    ]
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]["open_time_ms"]
+
+        def candles(self, symbol, interval):
+            return rows
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._frame_cache = {}
+    frames = hub._frames("BTCUSDT.OTC", "1m")
+    assert [item.open_time_ms for item in frames] == [start]
