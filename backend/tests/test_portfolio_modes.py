@@ -45,7 +45,7 @@ def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35) -> N
                 low=close - abs(step) * 0.6,
                 close=close,
                 volume=1.0,
-                source="REST_HISTORICAL",
+                source="LIVE_WS" if i == n - 1 else "REST_HISTORICAL",
                 received_at_ms=start + (i + 1) * 60_000,
             )
         )
