@@ -53,40 +53,79 @@ def load_limit() -> dict | None:
         return None
 
 
+def _audit_candle_stage_error(store, stage: str, candle: Candle, exc: Exception, **extra) -> None:
+    """Registra falhas isoladas do pipeline sem incluir dados sensíveis."""
+    payload = {
+        "stage": stage,
+        "symbol": candle.symbol,
+        "interval": candle.interval,
+        "open_time_ms": int(candle.open_time_ms),
+        "error": type(exc).__name__,
+    }
+    payload.update(extra)
+    try:
+        store.audit("candle_pipeline_stage_error", payload)
+    except Exception:
+        logging.getLogger("titan.candle_pipeline").exception(
+            "Não foi possível persistir a auditoria da etapa %s (%s)",
+            stage, candle.symbol,
+        )
+
+
+def _run_candle_stage(store, stage: str, candle: Candle, callback):
+    """Executa uma etapa independente; falha registrada não interrompe as próximas."""
+    try:
+        return callback()
+    except Exception as exc:
+        _audit_candle_stage_error(store, stage, candle, exc)
+        return None
+
+
 def resolve_due_decisions(store, candle: Candle) -> int:
-    """Rotula previsões somente com candles M1 de entrada e saída nos horários exatos."""
+    """Rotula previsões com candles exatos; falha em uma decisão não bloqueia as demais."""
     resolved = 0
-    for row in store.pending_decisions(candle.symbol):
-        interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
-        horizon = int(row.get("horizon") or 0)
-        entry = row.get("close_at_decision")
-        if interval_ms is None or horizon <= 0 or entry is None:
-            continue
-        recorded_at_ms = int(row["decided_at_ms"])
-        decision_close_at_ms = (recorded_at_ms // interval_ms) * interval_ms
-        if recorded_at_ms - decision_close_at_ms >= INTERVAL_MS["1m"]:
-            continue
-        entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
-        if entry_candle is None or not np.isclose(
-            float(entry_candle["close"]), float(entry), rtol=1e-10, atol=1e-12
-        ):
-            continue
-        due_at_ms = decision_close_at_ms + horizon * interval_ms
-        exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
-        if exit_candle is None:
-            continue
-        exit_close = float(exit_candle["close"])
-        signal = str(row.get("signal") or "").upper()
-        if signal == "AGUARDAR":
-            outcome = "sem_sinal"
-        elif signal in ("COMPRA", "VENDA"):
-            outcome = "empate" if exit_close == float(entry) else (
-                "alta" if exit_close > float(entry) else "baixa"
+    try:
+        rows = store.pending_decisions(candle.symbol)
+    except Exception as exc:
+        _audit_candle_stage_error(store, "load_pending_decisions", candle, exc)
+        return 0
+    for row in rows:
+        decision_id = row.get("id")
+        try:
+            interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
+            horizon = int(row.get("horizon") or 0)
+            entry = row.get("close_at_decision")
+            if interval_ms is None or horizon <= 0 or entry is None:
+                continue
+            recorded_at_ms = int(row["decided_at_ms"])
+            decision_close_at_ms = (recorded_at_ms // interval_ms) * interval_ms
+            if recorded_at_ms - decision_close_at_ms >= INTERVAL_MS["1m"]:
+                continue
+            entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
+            if entry_candle is None or not np.isclose(
+                float(entry_candle["close"]), float(entry), rtol=1e-10, atol=1e-12
+            ):
+                continue
+            due_at_ms = decision_close_at_ms + horizon * interval_ms
+            exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
+            if exit_candle is None:
+                continue
+            exit_close = float(exit_candle["close"])
+            signal = str(row.get("signal") or "").upper()
+            if signal == "AGUARDAR":
+                outcome = "sem_sinal"
+            elif signal in ("COMPRA", "VENDA"):
+                outcome = "empate" if exit_close == float(entry) else (
+                    "alta" if exit_close > float(entry) else "baixa"
+                )
+            else:
+                continue
+            store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
+            resolved += 1
+        except Exception as exc:
+            _audit_candle_stage_error(
+                store, "resolve_pending_decision", candle, exc, decision_id=decision_id
             )
-        else:
-            continue
-        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
-        resolved += 1
     return resolved
 
 
@@ -254,81 +293,103 @@ class Hub:
         return max(0.0, score), connected
 
     def _on_closed_m1(self, candle: Candle) -> None:
-        resolve_due_decisions(self.store, candle)
-        self._settle_due(candle)
-        self._touch_experimental(candle)
+        # Liquidações, previsões e módulo experimental são etapas independentes:
+        # uma falha não pode impedir as demais nem a análise do candle.
+        _run_candle_stage(
+            self.store, "resolve_due_decisions", candle,
+            lambda: resolve_due_decisions(self.store, candle),
+        )
+        _run_candle_stage(
+            self.store, "settle_paper", candle,
+            lambda: self._settle_due(candle),
+        )
+        _run_candle_stage(
+            self.store, "touch_experimental", candle,
+            lambda: self._touch_experimental(candle),
+        )
         decision = {"signal": "AGUARDAR", "approved": False}
-        _quality_now, fresh = self._quality(candle.symbol)
-        spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
-        interval = spec.get("timeframe") or "5m"
-        bar = INTERVAL_MS.get(interval)
-        aligned = bar is not None and (candle.open_time_ms + INTERVAL_MS["1m"]) % bar == 0
-        if aligned:
-            frames = self._frames(candle.symbol, interval)
-            expected_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
-            received_lag_ms = candle.received_at_ms - expected_close_at_ms
-            feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
-            frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
-            frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
-            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh and fresh:
-                quality, fresh = self._quality(candle.symbol)
-                decision = decide(
-                    candle.symbol,
-                    np.array([c.open for c in frames]),
-                    np.array([c.high for c in frames]),
-                    np.array([c.low for c in frames]),
-                    np.array([c.close for c in frames]),
-                    spec,
-                    quality,
-                    allow_unlocked_paper=True,
-                )
-                decision_close_at_ms = frames[-1].open_time_ms + bar
-                decision["decided_at_ms"] = decision_close_at_ms
-                decision["close_at_decision"] = frames[-1].close
-                decision_id = self.store.add_decision(
-                    {
-                        "decided_at_ms": decision_close_at_ms,
-                        "symbol": candle.symbol,
-                        "interval": interval,
-                        "horizon": int(decision["horizon"]),
-                        "signal": decision["signal"],
-                        "p_up": decision["p_up"],
-                        "p_down": decision["p_down"],
-                        "confidence": decision["confidence"],
-                        "consensus": decision["consensus"],
-                        "regime": decision["regime"],
-                        "data_quality": quality,
-                        "justification": decision["justification"],
-                        "model_version": self.artifact.get("protocol_sha256"),
-                        "features": {"close": frames[-1].close, "n": len(frames)},
-                        "votes": decision["votes"],
-                        "provenance": "LIVE_WS",
-                        "close_at_decision": frames[-1].close,
-                    }
-                )
-                self.decisions[candle.symbol] = decision
-                if decision["signal"] in ("COMPRA", "VENDA"):
-                    open_symbols = [t["symbol"] for t in self.store.open_trades()]
-                    try:
-                        asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
-                    except RuntimeError:
-                        loop = getattr(self, "_loop", None)
-                        if loop is not None and loop.is_running():
-                            sym = candle.symbol
-                            loop.call_soon_threadsafe(lambda: loop.create_task(self.maybe_advisors(sym)))
-                    self.paper.try_open(
-                        decision_id=decision_id,
-                        symbol=candle.symbol,
-                        direction=decision["signal"],
-                        approved=bool(decision["approved"]),
-                        now_ms=decision_close_at_ms,
-                        horizon=int(decision["horizon"]),
-                        entry_close=frames[-1].close,
-                        open_symbols=open_symbols,
-                        correlations=self.artifact.get("correlations") or {},
-                        day_key=session_day(candle.open_time_ms),
+        fresh = False
+
+        def analyze_closed_candle():
+            nonlocal decision, fresh
+            _quality_now, fresh = self._quality(candle.symbol)
+            spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
+            interval = spec.get("timeframe") or "5m"
+            bar = INTERVAL_MS.get(interval)
+            aligned = bar is not None and (candle.open_time_ms + INTERVAL_MS["1m"]) % bar == 0
+            if aligned:
+                frames = self._frames(candle.symbol, interval)
+                expected_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
+                received_lag_ms = candle.received_at_ms - expected_close_at_ms
+                feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
+                frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
+                frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
+                if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh and fresh:
+                    quality, fresh = self._quality(candle.symbol)
+                    decision = decide(
+                        candle.symbol,
+                        np.array([c.open for c in frames]),
+                        np.array([c.high for c in frames]),
+                        np.array([c.low for c in frames]),
+                        np.array([c.close for c in frames]),
+                        spec,
+                        quality,
+                        allow_unlocked_paper=True,
                     )
-        self._auto_consider(candle, decision, fresh)
+                    decision_close_at_ms = frames[-1].open_time_ms + bar
+                    decision["decided_at_ms"] = decision_close_at_ms
+                    decision["close_at_decision"] = frames[-1].close
+                    decision_id = self.store.add_decision(
+                        {
+                            "decided_at_ms": decision_close_at_ms,
+                            "symbol": candle.symbol,
+                            "interval": interval,
+                            "horizon": int(decision["horizon"]),
+                            "signal": decision["signal"],
+                            "p_up": decision["p_up"],
+                            "p_down": decision["p_down"],
+                            "confidence": decision["confidence"],
+                            "consensus": decision["consensus"],
+                            "regime": decision["regime"],
+                            "data_quality": quality,
+                            "justification": decision["justification"],
+                            "model_version": self.artifact.get("protocol_sha256"),
+                            "features": {"close": frames[-1].close, "n": len(frames)},
+                            "votes": decision["votes"],
+                            "provenance": "LIVE_WS",
+                            "close_at_decision": frames[-1].close,
+                        }
+                    )
+                    self.decisions[candle.symbol] = decision
+                    if decision["signal"] in ("COMPRA", "VENDA"):
+                        open_symbols = [t["symbol"] for t in self.store.open_trades()]
+                        try:
+                            asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
+                        except RuntimeError:
+                            loop = getattr(self, "_loop", None)
+                            if loop is not None and loop.is_running():
+                                sym = candle.symbol
+                                loop.call_soon_threadsafe(lambda: loop.create_task(self.maybe_advisors(sym)))
+                        self.paper.try_open(
+                            decision_id=decision_id,
+                            symbol=candle.symbol,
+                            direction=decision["signal"],
+                            approved=bool(decision["approved"]),
+                            now_ms=decision_close_at_ms,
+                            horizon=int(decision["horizon"]),
+                            entry_close=frames[-1].close,
+                            open_symbols=open_symbols,
+                            correlations=self.artifact.get("correlations") or {},
+                            day_key=session_day(candle.open_time_ms),
+                        )
+
+        _run_candle_stage(
+            self.store, "market_analysis", candle, analyze_closed_candle,
+        )
+        _run_candle_stage(
+            self.store, "auto_consider", candle,
+            lambda: self._auto_consider(candle, decision, fresh),
+        )
 
     def refresh_market_closed_if_stale(self, ttl_s: float = 30.0, force: bool = False) -> set[str]:
         """Atualiza metadados marketClosed da XGlobal (/symbols?slot=mybroker-8) com TTL curto."""
@@ -457,7 +518,13 @@ class Hub:
             due_at_ms = entry_close_at_ms + int(trade["horizon"]) * interval_ms
             if candle_close_at_ms != due_at_ms:
                 continue
-            self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
+            try:
+                self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
+            except Exception as exc:
+                _audit_candle_stage_error(
+                    self.store, "paper_trade_settlement", candle, exc,
+                    trade_id=trade.get("id"), decision_id=trade.get("decision_id"),
+                )
             if trade.get("decision_id"):
                 outcome = "empate" if candle.close == float(trade["entry_close"]) else (
                     "alta" if candle.close > float(trade["entry_close"]) else "baixa"
@@ -465,11 +532,10 @@ class Hub:
                 try:
                     self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, due_at_ms)
                 except Exception as exc:
-                    self.store.audit("paper_decision_resolution_error", {
-                        "decision_id": int(trade["decision_id"]),
-                        "symbol": candle.symbol,
-                        "error": type(exc).__name__,
-                    })
+                    _audit_candle_stage_error(
+                        self.store, "paper_decision_resolution", candle, exc,
+                        decision_id=int(trade["decision_id"]),
+                    )
 
     async def maybe_advisors(self, symbol: str) -> None:
         decision = self.decisions.get(symbol)
@@ -610,17 +676,18 @@ class Hub:
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
-        gap = 15 if self.page_open() else 60
-        if time.monotonic() - self._last_live_score < gap:
-            return
-        symbol = ASSETS[self._score_i % len(ASSETS)]
-        self._score_i += 1
-        tip = self.store.candle_tip(symbol, "1m")
-        if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
-            return
-        self._last_live_score = time.monotonic()
-        self._scored_tip[symbol] = tip
+        symbol = None
         try:
+            gap = 15 if self.page_open() else 60
+            if time.monotonic() - self._last_live_score < gap:
+                return
+            symbol = ASSETS[self._score_i % len(ASSETS)]
+            self._score_i += 1
+            tip = self.store.candle_tip(symbol, "1m")
+            if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
+                return
+            self._last_live_score = time.monotonic()
+            self._scored_tip[symbol] = tip
             frames = self._frames(symbol, "1m")
             if len(frames) < 80 or not has_contiguous_tail(frames, "1m", 80):
                 return
@@ -638,7 +705,15 @@ class Hub:
             self._live_p[key] = float(p_up)
             self._live_p_at[key] = int(time.time() * 1000)
             self._prob_cache.clear()
-        except Exception:
+        except Exception as exc:
+            try:
+                self.store.audit("live_probability_score_error", {
+                    "symbol": symbol, "error": type(exc).__name__,
+                })
+            except Exception:
+                logging.getLogger("titan.candle_pipeline").exception(
+                    "Falha ao registrar erro de probabilidade ao vivo (%s)", symbol,
+                )
             return
 
     async def scan_forever(self) -> None:
