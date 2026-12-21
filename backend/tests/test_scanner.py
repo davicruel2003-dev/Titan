@@ -46,7 +46,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
         rows = []
         for symbol in ASSETS:
             p_up = p_high if symbol == high_symbol else p_low
-            lower = max(0.01, p_up - 0.08)
+            lower = max(0.01, p_up - 0.04)
             rows.append(
                 {
                     "symbol": symbol,
@@ -55,7 +55,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
                     "threshold": threshold,
                     "suggestion": "AGUARDAR",
                     "live_probability": True,
-                    "band": {"n": 80, "hit_rate": p_up, "wilson95": [lower, min(0.99, p_up + 0.08)]},
+                    "band": {"n": 1000, "hit_rate": p_up, "wilson95": [lower, min(0.99, p_up + 0.04)]},
                 }
             )
         return {"rows": rows}
