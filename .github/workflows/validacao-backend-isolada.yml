@@ -1,0 +1,35 @@
+name: Validacao isolada do backend
+
+on:
+  push:
+    branches:
+      - audit/volume-missing-values-2026-12-21
+      - fix/meta-label-cache-2026-12-21
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v4
+      - name: Preparar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Instalar dependencias de teste
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest==9.2.0
+      - name: Executar testes do backend
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests
