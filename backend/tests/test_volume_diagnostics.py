@@ -42,3 +42,35 @@ def test_repeats_invalid_values_and_bounded_window():
     assert result["window_limit"] == 3
     assert result["minutes"][-1]["repeat_count"] == 0
     assert [item["volume"] for item in result["last_samples"]] == [4.0, 7.0, 8.0]
+
+def test_snapshot_is_safe_while_feed_is_appending():
+    from concurrent.futures import ThreadPoolExecutor
+
+    diag = VolumeDiagnostics(max_samples=128)
+
+    def writer():
+        for i in range(5000):
+            diag.observe(60_000 + (i % 300) * 1000, float(i), 70_000 + i)
+            if i % 97 == 0:
+                diag.observe(60_000, float("nan"), 80_000 + i)
+
+    def reader():
+        snapshots = []
+        for _ in range(500):
+            snapshot = diag.snapshot(minutes=10)
+            assert 0 <= snapshot["sample_count"] <= 128
+            assert snapshot["window_limit"] == 128
+            assert snapshot["invalid_sample_count"] >= 0
+            snapshots.append(snapshot)
+        return snapshots
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        write_future = pool.submit(writer)
+        read_future = pool.submit(reader)
+        write_future.result(timeout=5)
+        snapshots = read_future.result(timeout=5)
+
+    final = diag.snapshot(minutes=10)
+    assert final["sample_count"] == 128
+    assert final["invalid_sample_count"] > 0
+    assert len(snapshots) == 500
