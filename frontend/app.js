@@ -21,6 +21,9 @@ const state = {
   seriesStamp: "",
   chartFitted: false,
   manualAsset: false,
+  filterAudit: null,
+  filterAuditLoading: false,
+  filterAuditError: null,
 };
 const BANCA_KEY = "titan.banca.xglobal";
 const GOAL_PAYOUT_KEY = "titan.goal.payout";
@@ -1467,19 +1470,91 @@ function renderPerfil() {
   }
 }
 
+async function loadFilterAudit() {
+  if (state.filterAuditLoading) return;
+  state.filterAuditLoading = true;
+  state.filterAuditError = null;
+  if (state.view === "estudo") renderEstudo();
+  try {
+    state.filterAudit = await api("/api/filter-monitor");
+  } catch (error) {
+    state.filterAuditError = error?.message || "Não foi possível carregar a auditoria.";
+  } finally {
+    state.filterAuditLoading = false;
+    if (state.view === "estudo") renderEstudo();
+  }
+}
+
 function renderEstudo() {
   const notes = state.ranking?.notes || [];
   const limit = state.payload?.limit;
+  const audit = state.filterAudit;
+  const summary = audit?.summary || {};
+  const before = summary.before_filters || {};
+  const after = summary.after_filters || {};
+  const vetoed = summary.vetoed_shadow || {};
+  const delta = summary.delta || {};
+  const coverage = audit?.loss_attribution_coverage || {};
+  const losses = audit?.loss_audit || [];
+  const tools = audit?.tool_attribution || [];
+  const lossRows = losses.map((row) => `
+    <article class="card">
+      <b>${row.symbol || "—"} · ${row.timeframe || "—"} · ${row.direction || "—"} → LOSS</b>
+      <p>${row.pattern || "padrão não registrado"} · ${row.regime || "regime não registrado"}</p>
+      <p>Entrada: ${row.entry_close ?? "—"} · Saída: ${row.exit_close ?? "—"}</p>
+      <p>Ferramentas alinhadas: ${(row.aligned_tools || []).join(", ") || "nenhuma registrada"}</p>
+      <p>Ferramentas contrárias: ${(row.opposing_tools || []).join(", ") || "nenhuma registrada"}</p>
+      <p class="muted">${row.reason || "sem motivo registrado"} · ${row.attribution_quality || "parcial"}</p>
+    </article>
+  `).join("");
+  const toolRows = tools.map((tool) => `
+    <div class="flag">
+      <span>${tool.tool} · ${tool.timeframe} · ${tool.regime}<br>
+      <span class="muted">${tool.samples} amostras · Wilson 95% ${tool.wilson95 ? (tool.wilson95[0] * 100).toFixed(1) + "–" + (tool.wilson95[1] * 100).toFixed(1) + "%" : "—"} · ${tool.status}</span></span>
+      <b>${tool.hit_rate == null ? "—" : (tool.hit_rate * 100).toFixed(1) + "%"}</b>
+    </div>
+  `).join("");
   $("view-estudo").innerHTML = `
-    <div class="topbar"><button type="button" class="back" id="back">←</button><b>Estudo / Auditoria</b></div>
+    <div class="topbar"><button type="button" class="back" id="back">←</button><b>Estudo / Auditoria</b><button type="button" class="btn ghost" id="refresh-audit" style="width:auto">Atualizar</button></div>
     <section class="card">
-      <p><b>${limit?.verdict || "LIMITE DE ACERTIVIDADE COMPLETO"}</b></p>
+      <p><b>${limit?.verdict || "AUDITORIA HISTÓRICA E ANTI-LOSS"}</b></p>
       <p class="seal">NOT_CERTIFIED — EVIDÊNCIA INSUFICIENTE</p>
       <p class="muted">${(notes || []).join(" ")}</p>
-      <p class="muted">Relatório em docs/RELATORIO_EXECUCAO.md. Limite e fontes em docs/LIMITE_ACERTIVIDADE.md.</p>
+      <p class="muted">A auditoria abaixo usa resultados históricos já liquidados e registrados no TITAN. Amostras antigas podem ter atribuição parcial.</p>
+    </section>
+    ${state.filterAuditLoading ? "<section class='card'><p>Carregando auditoria de perdas e ferramentas…</p></section>" : ""}
+    ${state.filterAuditError ? `<section class="card"><p class="muted">${state.filterAuditError}</p></section>` : ""}
+    ${audit ? `
+      <h3>Antes e depois dos filtros</h3>
+      <section class="card">
+        <div class="flag"><span>Antes dos filtros · ${before.trades || 0} resultados</span><b>${before.win_rate == null ? "—" : (before.win_rate * 100).toFixed(1) + "%"}</b></div>
+        <div class="flag"><span>Entradas após filtros · ${after.trades || 0} resultados</span><b>${after.win_rate == null ? "—" : (after.win_rate * 100).toFixed(1) + "%"}</b></div>
+        <div class="flag"><span>Perdas nos sinais vetados</span><b>${vetoed.losses || 0}</b></div>
+        <div class="flag"><span>Perdas evitadas observadas</span><b>${delta.losses_avoided || 0}</b></div>
+        <p class="muted">Veredito: ${summary.verdict || "AGUARDANDO_AMOSTRA"}. Resultados sombra são hipotéticos e não alteram a banca.</p>
+      </section>
+      <h3>Desempenho individual das ferramentas</h3>
+      <section class="card">
+        ${toolRows || "<p class='muted'>Ainda não há amostras com sinais individuais registrados.</p>"}
+        <p class="muted">Cobertura: ${coverage.samples_with_directional_tool_signals || 0} amostras com sinal individual · ${coverage.legacy_or_unscored_samples || 0} amostras antigas ou sem sinal. Wilson 95%; resultado descritivo, não certificado.</p>
+        <p class="muted">${coverage.causality || "Associação observacional; não identifica causa por si só."}</p>
+      </section>
+      <h3>Auditoria das perdas · últimas ${losses.length}</h3>
+      ${lossRows || "<section class='card'><p class='muted'>Nenhuma LOSS com amostra de aprendizagem liquidada.</p></section>"}
+    ` : ""}
+    <section class="card">
+      <h3>Metodologia e limites</h3>
+      <p class="muted">Uma ferramenta alinhada com uma operação perdedora não é necessariamente a causa da perda. O relatório mede o desempenho direcional observado de cada ferramenta e separa associação de causalidade.</p>
+      <p class="muted">A análise depende do histórico que foi efetivamente replayado e liquidado. Não declara treinamento ou certificação quando faltam dados.</p>
     </section>
   `;
   $("back").onclick = () => go("inicio");
+  $("refresh-audit").onclick = () => {
+    state.filterAudit = null;
+    state.filterAuditError = null;
+    loadFilterAudit();
+  };
+  if (!state.filterAudit && !state.filterAuditLoading && !state.filterAuditError) loadFilterAudit();
 }
 
 const WHEEL_ASSETS = [
