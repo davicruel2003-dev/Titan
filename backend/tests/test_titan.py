@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
 from app.certify import approve_asset, asset_certificate
 from app.champion import compare_promotion, should_open_cycle, should_suspend_asset
 from app.committee import chair_arrays, classical_votes
@@ -31,6 +31,9 @@ from app.safety import (
 )
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
+from app.service import Hub, resolve_due_decisions
+from app.auto_paper import AutoPaper
+from app.experimental import ExperimentalLedger
 from app.walkforward import purged_mask
 from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
@@ -532,4 +535,131 @@ def test_probability_panel_distinguishes_historical_from_live(tmp_path):
     assert stale["live_probability"] is False
     assert stale["p_up"] == pytest.approx(0.72)
     assert stale["suggestion"] == "AGUARDAR"
+    store.close()
+
+
+
+def test_contiguous_tail_rejects_gap_duplicate_and_wrong_interval():
+    start = 1_700_000_000_000
+    frames = [
+        Candle("BTCUSDT.OTC", "1m", start + i * 60_000, 100, 101, 99, 100, 1, "LIVE_WS", start + (i + 1) * 60_000)
+        for i in range(4)
+    ]
+    assert has_contiguous_tail(frames, "1m", 4)
+    frames[2].open_time_ms += 60_000
+    assert not has_contiguous_tail(frames, "1m", 4)
+    assert not has_contiguous_tail(frames, "5m", 4)
+
+
+def test_decisions_resolve_without_paper_using_exact_candles(tmp_path):
+    store = Store(tmp_path / "decision-exact.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    decision_id = store.add_decision({
+        "decided_at_ms": start,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 2,
+        "signal": "COMPRA",
+        "features": {"kept": True},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    assert store.insert_candle(check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100, 101, 99, 100, 1, "LIVE_WS", start
+    )))
+    exact = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 9 * 60_000, 100, 102, 99, 102, 1, "LIVE_WS", start + 10 * 60_000 + 500
+    ))
+    later = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 10 * 60_000, 102, 104, 101, 103, 1, "LIVE_WS", start + 11 * 60_000 + 500
+    ))
+    assert store.insert_candle(exact)
+    assert store.insert_candle(later)
+    assert resolve_due_decisions(store, later) == 1
+    row = store.recent_decisions(1)[0]
+    assert row["id"] == decision_id
+    assert row["outcome"] == "alta"
+    assert row["close_at_horizon"] == 102.0
+    assert row["resolved_at_ms"] == start + 10 * 60_000
+    assert store.open_trades() == []
+    store.close()
+
+
+def test_decision_stays_pending_if_exact_exit_candle_is_missing(tmp_path):
+    store = Store(tmp_path / "decision-no-exact.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    store.add_decision({
+        "decided_at_ms": start, "symbol": "BTCUSDT.OTC", "interval": "5m",
+        "horizon": 1, "signal": "VENDA", "features": {}, "votes": [], "close_at_decision": 100.0,
+    })
+    store.insert_candle(check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100, 101, 99, 100, 1, "LIVE_WS", start
+    )))
+    late = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000, 100, 103, 99, 103, 1, "LIVE_WS", start + 7 * 60_000
+    ))
+    store.insert_candle(late)
+    assert resolve_due_decisions(store, late) == 0
+    assert store.recent_decisions(1)[0]["outcome"] == "pending"
+    store.close()
+
+
+def test_auto_paper_settles_only_exact_expiry_candle(tmp_path):
+    store = Store(tmp_path / "auto-exact.db")
+    store.set_auto_enabled(True)
+    start = 1_700_000_000_000
+    store.insert_candle(check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start, 100, 101, 99, 100, 1, "LIVE_WS", start + 60_000
+    )))
+    trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC", "direction": "COMPRA", "stake": 1.0, "label": "TEST",
+        "certified": False, "payout_source": "TEST", "payout_rate": 0.8, "payout_label": "TEST",
+        "opened_at_ms": start + 60_000, "horizon": 1, "entry_close": 100.0,
+        "interval": "5m", "signal_source": "TEST",
+    })
+    auto = AutoPaper(store)
+    late = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000, 100, 103, 99, 103, 1, "LIVE_WS", start + 7 * 60_000
+    ))
+    store.insert_candle(late)
+    assert auto._settle_due("BTCUSDT.OTC", late, "1m") == []
+    assert store.open_auto_trades()[0]["id"] == trade_id
+    exact = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 5 * 60_000, 100, 102, 99, 102, 1, "LIVE_WS", start + 6 * 60_000
+    ))
+    store.insert_candle(exact)
+    settled = auto._settle_due("BTCUSDT.OTC", exact, "1m")
+    assert settled and settled[0]["result"] == "WIN"
+    assert store.open_auto_trades() == []
+    assert store.auto_trades(1)[0]["closed_at_ms"] == start + 6 * 60_000
+    store.close()
+
+
+def test_experimental_settles_only_exact_expiry_candle(tmp_path):
+    store = Store(tmp_path / "experimental-exact.db")
+    ledger = ExperimentalLedger(store)
+    start = 1_700_000_000_000
+    store.insert_candle(check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start, 100, 101, 99, 100, 1, "LIVE_WS", start + 60_000
+    )))
+    opened = ledger.try_open(
+        symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=start + 60_000, horizon=1,
+        entry_close=100.0, interval="5m", payout_profit_fraction=0.8,
+    )
+    assert opened["opened"]
+    late = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000, 100, 103, 99, 103, 1, "LIVE_WS", start + 7 * 60_000
+    ))
+    store.insert_candle(late)
+    assert ledger.settle_due_candle(late) == []
+    assert len(store.open_experimental()) == 1
+    exact = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 5 * 60_000, 100, 102, 99, 102, 1, "LIVE_WS", start + 6 * 60_000
+    ))
+    store.insert_candle(exact)
+    settled = ledger.settle_due_candle(exact)
+    assert settled and settled[0]["result"] == "WIN"
+    assert store.open_experimental() == []
     store.close()
