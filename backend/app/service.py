@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +110,12 @@ class Hub:
 
     def _emit_tick(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
+        try:
+            tick_volume = float(micro.get("volume"))
+        except (TypeError, ValueError):
+            tick_volume = float("nan")
+        if not micro.get("volume_present", True) or not isfinite(tick_volume):
+            tick_volume = None
         event = {
             "type": "tick",
             "symbol": symbol,
@@ -117,7 +124,7 @@ class Hub:
             "high": float(micro["high"]),
             "low": float(micro["low"]),
             "close": float(micro["close"]),
-            "volume": float(micro.get("volume") or 0),
+            "volume": tick_volume,
             "received_at_ms": int(received_at_ms),
             "forming": self.builders[symbol].snapshot_forming(),
         }

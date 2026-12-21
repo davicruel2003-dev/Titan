@@ -88,8 +88,9 @@ def test_missing_volume_is_not_treated_as_a_valid_zero():
     assert result["minutes"][-1]["sum_received"] == 0.0
 
 
-def test_ws_parser_marks_missing_volume_while_preserving_zero_fallback():
+def test_ws_parser_marks_missing_volume_as_invalid():
     import json
+    from math import isnan
     from app.xglobal import parse_ws_message
 
     parsed = parse_ws_message(json.dumps({
@@ -106,7 +107,7 @@ def test_ws_parser_marks_missing_volume_while_preserving_zero_fallback():
         },
     }))
     assert parsed["kind"] == "price"
-    assert parsed["volume"] == 0.0
+    assert isnan(parsed["volume"])
     assert parsed["volume_present"] is False
 
 

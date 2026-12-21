@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - integration/audit-combined-2026-12-21
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
