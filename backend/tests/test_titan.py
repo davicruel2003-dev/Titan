@@ -186,7 +186,8 @@ def test_rest_guard_and_ws_parse():
     builder = MinuteBuilder("BTCUSDT.OTC")
     assert builder.update({"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}, 70_000) == []
     closed = builder.update({"time_ms": 190_000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 1}, 200_000)
-    assert closed and closed[0].source == "LIVE_WS"
+    assert closed == []  # barra de 60s ficou parcial e não pode virar candle completo
+    assert 60_000 in builder.gaps
     assert 120_000 in builder.gaps
 
 
@@ -816,3 +817,29 @@ def test_ensure_recent_candles_requests_backfill_when_timestamp_is_invalid():
 
     assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
     assert requested == ["BTCUSDT.OTC"]
+
+
+def test_minute_builder_closes_only_on_the_next_consecutive_minute():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    first = {"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}
+    next_minute = {"time_ms": 120_000, "open": 1.1, "high": 1.3, "low": 1.0, "close": 1.2, "volume": 1}
+    assert builder.update(first, 70_000) == []
+    closed = builder.update(next_minute, 130_000)
+    assert len(closed) == 1
+    assert closed[0].open_time_ms == 60_000
+    assert closed[0].complete is True
+    assert builder.gaps == []
+
+
+def test_minute_builder_discards_partial_minute_across_reconnect():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    first = {"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}
+    same_minute_after_reconnect = {"time_ms": 90_000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 1}
+    next_minute = {"time_ms": 120_000, "open": 1.15, "high": 1.3, "low": 1.1, "close": 1.2, "volume": 1}
+    assert builder.update(first, 70_000) == []
+    builder.discard_forming_after_disconnect()
+    assert builder.update(same_minute_after_reconnect, 95_000) == []
+    assert builder.current is None
+    assert builder.update(next_minute, 130_000) == []
+    assert builder.current["open_time_ms"] == 120_000
+    assert 60_000 in builder.gaps
