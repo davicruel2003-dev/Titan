@@ -142,3 +142,21 @@ def test_protocol_records_the_primary_timeframe():
     result = run_protocol(_base(primary_interval="15m"))
     assert result["trace"]["primary_interval"] == "15m"
 
+
+
+def test_agent_card_weight_penalizes_recent_tool_drift_per_timeframe():
+    card = {"tools": ["ema"], "default_weight": 1.0}
+    stats = {
+        ("ema", "trend", "1m"): {
+            "n_oos": 30,
+            "wilson_lb": 0.82,
+            "drift_detected": True,
+        },
+        ("ema", "trend", "5m"): {
+            "n_oos": 30,
+            "wilson_lb": 0.82,
+            "drift_detected": False,
+        },
+    }
+    assert _card_weight(card, "trend", stats, "1m") == 0.5
+    assert _card_weight(card, "trend", stats, "5m") == 0.82
