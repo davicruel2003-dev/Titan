@@ -182,7 +182,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        historical = _make_candles(sym, [100.0 + i * 0.4 for i in range(80)])
+        historical = _make_candles(sym, [100.0 + i * 1.0 for i in range(80)])
         for c in historical:
             hub.store.insert_candle(c)
         last = historical[-1]
