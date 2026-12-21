@@ -13,6 +13,7 @@ from .auto_paper import (
     UNCERTIFIED_LABEL,
 )
 from .chart_tools import usefulness
+from .candles import has_contiguous_tail
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
 from .filter_monitor import record_filter_observation, settle_due_filter_observations
@@ -383,7 +384,17 @@ class Scanner:
             price = float(forming["close"])
         if price is not None:
             settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
-        fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+        m1_frames = frames_by_tf.get("1m") or []
+        fresh = (
+            symbol in hub.last_rx
+            and 0 <= int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+            and has_contiguous_tail(m1_frames, "1m", 30)
+        )
+        selected_interval = "5m" if is_sniper else "1m"
+        selected_frames = frames_by_tf.get(selected_interval) or []
+        if len(selected_frames) >= 30:
+            fresh = fresh and has_contiguous_tail(selected_frames, selected_interval, 30)
+        entry_at_ms = int(m1_frames[-1].open_time_ms) + 60_000 if m1_frames else None
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
         row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
@@ -459,6 +470,7 @@ class Scanner:
             "threshold": threshold,
             "price": price,
             "fresh": fresh,
+            "entry_at_ms": entry_at_ms,
             "paused": paused,
             "has_open": has_open,
             "market_closed": bool(market_closed),
@@ -483,6 +495,7 @@ class Scanner:
         is_top_asset: bool = False,
     ) -> dict:
         symbol = item["symbol"]
+        event_at_ms = int(item.get("entry_at_ms") or now_ms)
         probs = item["probs"]
         threshold = item["threshold"]
         price = item["price"]
@@ -539,7 +552,7 @@ class Scanner:
         if enabled and market_closed and price is not None:
             record_filter_observation(
                 hub.store,
-                decided_at_ms=int(now_ms),
+                decided_at_ms=event_at_ms,
                 symbol=symbol,
                 timeframe=expiry or "1m",
                 direction="COMPRA" if (probs.get("1m") or 0.5) >= 0.5 else "VENDA",
@@ -565,7 +578,7 @@ class Scanner:
                 fresh=True,
                 source="LIVE_WS",
                 entry_close=price,
-                now_ms=int(now_ms),
+                now_ms=event_at_ms,
                 interval=open_interval,
                 horizon=1,
                 complete=True,
@@ -620,7 +633,7 @@ class Scanner:
                     )
                 direction = None
         if resume_note and state != "PAUSADO":
-            self._remember(hub, symbol, int(now_ms), probs, expiry, "SKIP", None, resume_note, None, None)
+            self._remember(hub, symbol, event_at_ms, probs, expiry, "SKIP", None, resume_note, None, None)
         self._remember(
             hub,
             symbol,
