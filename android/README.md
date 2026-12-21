@@ -8,6 +8,7 @@ Módulo Kotlin independente do backend PWA.
 - OCR local com ML Kit; o texto reconhecido é apresentado no aplicativo e não é gravado em disco.
 - Bolha flutuante JARVIS, habilitada somente após permissão de sobreposição do Android.
 - Reconhecimento de voz em português iniciado pelo usuário; o parser reconhece a palavra JARVIS dentro da sessão ativa.
+- Memória e lista de tarefas locais e privadas, armazenadas nas preferências do aplicativo.
 
 ## Limites desta versão
 - Não há escuta contínua em segundo plano nem palavra de ativação sempre ativa. A captura de voz é iniciada pelo botão e depende da permissão de microfone.
