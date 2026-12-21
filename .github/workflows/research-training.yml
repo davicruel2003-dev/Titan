@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: titan-research-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   research:
