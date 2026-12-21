@@ -33,7 +33,7 @@ def _rising(store, symbol, n=120):
                 low=close - 0.3,
                 close=close,
                 volume=1,
-                source="REST_HISTORICAL",
+                source="LIVE_WS" if i == n - 1 else "REST_HISTORICAL",
                 received_at_ms=start + (i + 1) * 60_000,
             )
         )
