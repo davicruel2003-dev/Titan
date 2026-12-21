@@ -87,7 +87,7 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     hub = _hub(tmp_path)
     _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    now = 1_700_100_000_000
+    now = hub._frames("BTCUSDT.OTC", "1m")[-1].open_time_ms + 61_000
     hub.last_rx["BTCUSDT.OTC"] = now
     report = hub.scanner.scan(hub, now, force=True)
     opened = hub.store.open_auto_trades()
