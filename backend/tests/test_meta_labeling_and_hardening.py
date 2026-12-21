@@ -8,7 +8,7 @@ import math
 from fastapi.testclient import TestClient
 
 from app.auto_paper import AutoPaper, PORTFOLIO_MODE_3
-from app.candles import Candle, check_integrity
+from app.candles import Candle, check_integrity, has_contiguous_tail
 from app.filter_monitor import (
     build_filter_monitor_report,
     record_filter_observation,
