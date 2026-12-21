@@ -321,7 +321,6 @@ class Hub:
         settle_due_filter_observations(
             self.store,
             symbol=candle.symbol,
-            exit_close=candle.close,
             now_ms=candle.received_at_ms,
         )
         # Com OPERAR desligado (OFF): banca e P&L permanecem 100% congelados
