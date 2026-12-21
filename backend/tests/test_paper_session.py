@@ -5,7 +5,7 @@ import base64
 from fastapi.testclient import TestClient
 
 from app.candles import Candle
-from app.chart_tools import describe, registry, select_tools
+from app.chart_tools import describe, registry, select_tools, tool_attribution_report
 from app.evolution import MIN_SHADOW, Evolution
 from app.main import build_app
 from app.paper_session import start_session
@@ -225,3 +225,56 @@ def test_replay_uses_decision_price_and_post_expiry_closed_candle_only(tmp_path)
     assert sample["features"]["decision_id"] == decision_id
     assert sample["features"]["exit_close_at_ms"] == start + 120_000
     assert sample["trade_key"].startswith(f"decision:{decision_id}|")
+
+
+def test_tool_attribution_measures_individual_direction_not_causality():
+    samples = [
+        {
+            "recorded_at_ms": 100,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m:1",
+            "direction": "COMPRA",
+            "result": "WIN",
+            "regime": "trend",
+            "pattern": "impulso",
+            "context_key": "ctx-a",
+            "entry_close": 100.0,
+            "exit_close": 101.0,
+            "features": {
+                "regime": "trend",
+                "tools": [
+                    {"id": "ema", "directional_signal": "COMPRA"},
+                    {"id": "rsi", "directional_signal": "VENDA"},
+                ],
+            },
+        },
+        {
+            "recorded_at_ms": 200,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m:1",
+            "direction": "COMPRA",
+            "result": "LOSS",
+            "regime": "trend",
+            "pattern": "impulso",
+            "context_key": "ctx-a",
+            "entry_close": 100.0,
+            "exit_close": 99.0,
+            "features": {
+                "regime": "trend",
+                "tools": [
+                    {"id": "ema", "directional_signal": "COMPRA"},
+                    {"id": "rsi", "directional_signal": "VENDA"},
+                ],
+            },
+        },
+    ]
+    report = tool_attribution_report(samples)
+    ema = next(row for row in report["by_tool"] if row["tool"] == "ema")
+    rsi = next(row for row in report["by_tool"] if row["tool"] == "rsi")
+    assert ema["samples"] == 2 and ema["wins"] == 1 and ema["losses"] == 1
+    assert rsi["samples"] == 2 and rsi["wins"] == 1 and rsi["losses"] == 1
+    loss = report["loss_audit"][0]
+    assert loss["aligned_tools"] == ["ema"]
+    assert loss["opposing_tools"] == ["rsi"]
+    assert loss["causal_claim"] is False
+    assert "associação observacional" in report["causality"]
