@@ -709,8 +709,14 @@ class Hub:
             if not row:
                 rows.append({"symbol": symbol, "interval": interval, "suggestion": "AGUARDAR", "model_suggestion": "AGUARDAR", "live_probability": False, "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)", "p_up": None, "p_down": None, "certified_signal": "AGUARDAR"})
                 continue
-            live = self._live_p.get((symbol, interval))
-            if live is not None:
+            live_key = (symbol, interval)
+            live = self._live_p.get(live_key)
+            live_at = self._live_p_at.get(live_key)
+            bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}.get(interval, 60_000)
+            now_ms = int(time.time() * 1000)
+            live_age_ms = None if live_at is None else max(0, now_ms - int(live_at))
+            live_fresh = live is not None and live_at is not None and live_age_ms <= 2 * bar_ms
+            if live_fresh:
                 row["_live"] = True
                 row["p_up"] = live
                 row["p_down"] = 1.0 - live
@@ -720,6 +726,8 @@ class Hub:
             view["model_suggestion"] = model["suggestion"]
             view["model_reason"] = model.get("reason")
             view["live_probability"] = bool(row.get("_live"))
+            view["live_decision_time_ms"] = int(live_at) if live_fresh else None
+            view["live_data_age_ms"] = int(live_age_ms) if live_fresh and live_age_ms is not None else None
             view["reliability"] = row.get("reliability") or []
             view["holdout_suggestions"] = row.get("holdout_suggestions")
             view["walkforward_suggestions"] = row.get("walkforward_suggestions")
