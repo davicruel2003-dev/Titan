@@ -53,7 +53,6 @@ def start_session(hub, now_ms: int) -> dict:
     archived = store.archive_and_open_session(int(now_ms))
     session_id = archived["session_id"]
     known = store.learning_samples()
-    stats = usefulness(known)
     seen = {sample["trade_key"] for sample in known}
     created = []
     balance = 20.0
@@ -109,6 +108,9 @@ def start_session(hub, now_ms: int) -> dict:
             if int(item["open_time_ms"]) + bar_ms <= decided_at
         ]
         expiry = f"{interval}:{horizon}"
+        # Só resultados já conhecidos antes desta decisão podem influenciar a seleção.
+        prior_samples = [sample for sample in known if int(sample.get("recorded_at_ms") or 0) < decided_at]
+        stats = usefulness(prior_samples)
         ctx = describe(window, symbol=decision["symbol"], expiry=expiry, method=METHOD, direction=direction, stats=stats)
         pnl = 0.0 if result == "EMPATE" else (FIXED_STAKE * ASSUMED_PAYOUT_RATE if result == "WIN" else -FIXED_STAKE)
         balance = round(balance + pnl, 2)
@@ -168,6 +170,7 @@ def start_session(hub, now_ms: int) -> dict:
         }
         if store.add_learning_sample(sample):
             seen.add(key)
+            known.append(sample)
             created.append(sample)
     account = store.auto_account()
     account["balance"] = balance
