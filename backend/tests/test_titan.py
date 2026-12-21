@@ -1,7 +1,9 @@
 import asyncio
 import base64
+import gzip
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,6 +25,7 @@ from app.safety import (
     KellyLocked,
     MartingaleBlocked,
     SYNTHETIC_DATA,
+    SafetyError,
     assert_no_stake_increase_after_loss,
     kelly_fraction,
 )
@@ -79,8 +82,8 @@ def test_store_rejects_synthetic_and_keeps_decision_features(tmp_path):
     store = Store(tmp_path / "t.db")
     candle = check_integrity(Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1, 1, "REST_HISTORICAL", 120_000))
     assert store.insert_candle(candle)
-    with pytest.raises(Exception):
-        store.insert_candle(Candle("BTCUSDT.OTC", "1m", 120_000, 1, 1, 1, 1, 1,0, "SYNTHETIC_FIXTURE", 120_000, True, True))
+    with pytest.raises(SafetyError):
+        store.insert_candle(Candle("BTCUSDT.OTC", "1m", 120_000, 1, 1, 1, 1, 1, "SYNTHETIC_FIXTURE", 120_000, True, True))
     decision_id = store.add_decision(
         {"decided_at_ms": 1, "symbol": "BTCUSDT.OTC", "interval": "1m", "horizon": 1, "signal": "AGUARDAR", "features": {"a": 1}, "votes": []}
     )
@@ -252,3 +255,139 @@ def test_reconnect_watchdog_parse_roundtrip():
         assert websockets.__version__
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("volume", [float("inf"), float("-inf"), float("nan"), -1.0, None])
+def test_candle_volume_rejects_non_finite_or_negative(volume):
+    candle = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1, volume, "REST_HISTORICAL", 120_000)
+    )
+    assert candle.integrity_ok is False
+    assert "volume inválido" in candle.issues
+
+
+def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "diagnostic-test-password")
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    store = Store(tmp_path / "diagnostics.db")
+    candle = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
+    )
+    assert store.insert_candle(candle)
+    store.add_decision(
+        {
+            "decided_at_ms": 60_000,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "AGUARDAR",
+            "features": {"feature_probe": 7},
+            "votes": [],
+        }
+    )
+    app = build_app(store)
+    with TestClient(app) as client:
+        before_changes = store._conn.total_changes
+        unauthorized = client.get("/api/diagnostics/export")
+        assert unauthorized.status_code == 401
+
+        token = base64.b64encode(b"titan:diagnostic-test-password").decode()
+        response = client.get(
+            "/api/diagnostics/export",
+            headers={"Authorization": f"Basic {token}"},
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/gzip")
+        assert "attachment" in response.headers["content-disposition"]
+        payload = json.loads(gzip.decompress(response.content))
+
+        assert payload["schema_version"] == 1
+        assert payload["tables"]["candles"]["row_count"] == 1
+        assert payload["tables"]["candles"]["rows"][0]["symbol"] == "BTCUSDT.OTC"
+        assert payload["tables"]["decisions"]["row_count"] == 1
+        assert "paper_trades" in payload["tables"]
+        assert "auto_trades" in payload["tables"]
+        assert "learning_samples" in payload["tables"]
+        assert "filter_observations" in payload["tables"]
+        assert store._conn.total_changes == before_changes
+
+
+def test_diagnostic_export_snapshot_does_not_block_writes(tmp_path):
+    store = Store(tmp_path / "diagnostic-snapshot.db")
+    original = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
+    )
+    added = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 120_000, 1.05, 1.2, 1.0, 1.15, 4.0, "LIVE_WS", 180_000)
+    )
+    assert store.insert_candle(original)
+
+    export = store.iter_diagnostic_export()
+    first_chunk = next(export)
+    assert first_chunk.startswith('{"schema_version":1')
+
+    # A gravação precisa terminar enquanto o exportador ainda está aberto.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        write = pool.submit(store.insert_candle, added)
+        assert write.result(timeout=2.0) is True
+
+    payload = json.loads(first_chunk + "".join(export))
+    snapshot_rows = payload["tables"]["candles"]["rows"]
+    assert payload["tables"]["candles"]["row_count"] == 1
+    assert len(snapshot_rows) == 1
+    assert snapshot_rows[0]["open_time_ms"] == 60_000
+
+    live_count = store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0]
+    assert live_count == 2
+
+
+
+def test_diagnostic_export_snapshot_isolated_from_decision_writes(tmp_path):
+    store = Store(tmp_path / "diagnostic-decisions.db")
+    original_id = store.add_decision(
+        {
+            "decided_at_ms": 60_000,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "AGUARDAR",
+            "features": {"snapshot_marker": "original"},
+            "votes": [],
+        }
+    )
+
+    export = store.iter_diagnostic_export()
+    first_chunk = next(export)  # Cria o snapshot antes das alterações concorrentes.
+
+    def add_and_resolve():
+        new_id = store.add_decision(
+            {
+                "decided_at_ms": 120_000,
+                "symbol": "ETHUSDT.OTC",
+                "interval": "1m",
+                "horizon": 1,
+                "signal": "AGUARDAR",
+                "features": {"snapshot_marker": "new"},
+                "votes": [],
+            }
+        )
+        store.resolve_decision(original_id, "alta", 1.25, 180_000)
+        return new_id
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        new_id = pool.submit(add_and_resolve).result(timeout=2.0)
+
+    payload = json.loads(first_chunk + "".join(export))
+    snapshot = payload["tables"]["decisions"]
+    assert snapshot["row_count"] == 1
+    assert len(snapshot["rows"]) == 1
+    assert snapshot["rows"][0]["id"] == original_id
+    assert snapshot["rows"][0]["outcome"] == "pending"
+    assert json.loads(snapshot["rows"][0]["features_json"]) == {
+        "snapshot_marker": "original"
+    }
+
+    live = {row["id"]: row for row in store.recent_decisions(10)}
+    assert len(live) == 2
+    assert live[original_id]["outcome"] == "alta"
+    assert live[new_id]["outcome"] == "pending"
