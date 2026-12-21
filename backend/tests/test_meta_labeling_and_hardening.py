@@ -415,6 +415,30 @@ def test_filter_monitor_never_uses_later_or_forming_prices_and_is_timeframe_scop
     assert store.open_filter_observations("ADAUSDT.OTC")[0]["result"] is None
 
 
+def test_scanner_failure_is_written_to_audit_without_crashing_candle_flow(tmp_path):
+    hub = Hub(Store(tmp_path / "scanner-audit.db"))
+    hub.auto.set_enabled(True)
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start,
+        100.0, 100.2, 99.8, 100.1, 1.0,
+        "LIVE_WS", start + 60_000,
+    ))
+
+    def fail_scan(*args, **kwargs):
+        raise RuntimeError("falha simulada do scanner")
+
+    hub.scanner.scan = fail_scan
+    hub._auto_consider(candle, {"signal": "AGUARDAR"}, fresh=True)
+    rows = hub.store._conn.execute(
+        "SELECT kind, payload_json FROM audit WHERE kind='scanner_closed_candle_error'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "scanner_closed_candle_error"
+    assert "RuntimeError" in rows[0]["payload_json"]
+
+
 def test_filter_monitor_report_reads_full_history_without_2000_row_cap(tmp_path):
     store = Store(tmp_path / "full-history.db")
     for i in range(2001):
