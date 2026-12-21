@@ -291,6 +291,52 @@ class Store:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN session_id INTEGER")
         self._conn.commit()
 
+
+    def iter_diagnostic_export(self):
+        """Exporta todas as tabelas operacionais em JSON, somente leitura.
+
+        O lock mantém um snapshot consistente perante os métodos desta instância.
+        Nomes de tabela são uma lista fixa; nenhum parâmetro externo vira SQL.
+        """
+        tables = (
+            "candles",
+            "decisions",
+            "paper_account",
+            "paper_trades",
+            "audit",
+            "model_versions",
+            "experimental_account",
+            "experimental_trades",
+            "auto_mode",
+            "auto_account",
+            "auto_trades",
+            "auto_decisions",
+            "evolution_versions",
+            "evolution_rules",
+            "evolution_events",
+            "paper_sessions",
+            "learning_samples",
+            "decision_traces",
+            "filter_observations",
+        )
+        with self._lock:
+            yield '{"schema_version":1,"tables":{'
+            for index, table in enumerate(tables):
+                if index:
+                    yield ","
+                yield json.dumps(table) + ':{"row_count":'
+                count = int(self._conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+                yield str(count) + ',"rows":['
+                cursor = self._conn.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
+                first = True
+                for row in cursor:
+                    if not first:
+                        yield ","
+                    first = False
+                    yield json.dumps(dict(row), ensure_ascii=False, separators=(",", ":"), default=str)
+                yield "]}"
+            yield '}}'
+
     def insert_candle(self, candle: Candle) -> bool:
         assert_candle_source(candle.source)
         if not candle.integrity_ok or not candle.complete:
