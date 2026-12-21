@@ -65,6 +65,12 @@ class ExperimentalLedger:
         """Liquida somente com candle M1 exato do vencimento e entrada confirmada."""
         from .protocol import INTERVAL_MS
 
+        if (
+            getattr(candle, "interval", None) != "1m"
+            or not getattr(candle, "complete", False)
+            or not getattr(candle, "integrity_ok", False)
+        ):
+            return []
         candle_close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
         settled = []
         for trade in self.store.open_experimental():
