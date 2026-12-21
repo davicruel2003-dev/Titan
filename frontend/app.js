@@ -1532,7 +1532,7 @@ function renderEstudo() {
   `).join("");
   const toolRows = tools.map((tool) => `
     <div class="flag">
-      <span>${tool.tool} · ${tool.timeframe} · ${tool.regime}<br>
+      <span>${tool.tool} · ${tool.symbol} · ${tool.timeframe} · ${tool.regime} · ${tool.direction}<br>
       <span class="muted">${tool.samples} amostras · Wilson 95% ${tool.wilson95 ? (tool.wilson95[0] * 100).toFixed(1) + "–" + (tool.wilson95[1] * 100).toFixed(1) + "%" : "—"} · ${tool.status}</span></span>
       <b>${tool.hit_rate == null ? "—" : (tool.hit_rate * 100).toFixed(1) + "%"}</b>
     </div>
