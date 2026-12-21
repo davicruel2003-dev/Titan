@@ -328,13 +328,13 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
         if apply is None:
             continue
         p_tau = apply(x_tau) if len(y_tau) else np.array([])
-        if len(p_tau):
-            last_tau = _choose_tau(p_tau, y_tau)
+        fold_tau = _choose_tau(p_tau, y_tau) if len(p_tau) else FALLBACK_TAU
+        last_tau = fold_tau
         last_method = method
         fold_p = apply(x_te)
         oos_p.append(fold_p)
         oos_y.append(y_te)
-        oos_blocks.append((fold_p, y_te, last_tau))
+        oos_blocks.append((fold_p, y_te, fold_tau))
     pooled_p = np.concatenate(oos_p) if oos_p else np.array([])
     pooled_y = np.concatenate(oos_y) if oos_y else np.array([])
     hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, bar, last_method)
