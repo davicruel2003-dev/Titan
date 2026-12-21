@@ -436,14 +436,14 @@ def describe(rows: list[dict], *, symbol: str, expiry: str, method: str, directi
     features["pattern"] = pattern
     tools = select_tools(regime, features, stats)
     used = []
-    if direction in ("COMPRA", "VENDA"):
-        for tool in tools:
-            if tool["state"] != "usada":
-                continue
-            agreed = _agrees(tool["id"], features, direction, regime)
-            tool["agreed"] = agreed
-            if agreed:
-                used.append(tool["id"])
+    for tool in tools:
+        buy_signal = _agrees(tool["id"], features, "COMPRA", regime)
+        sell_signal = _agrees(tool["id"], features, "VENDA", regime)
+        tool_signal = "COMPRA" if buy_signal is True else "VENDA" if sell_signal is True else None
+        tool["directional_signal"] = tool_signal
+        tool["agreed_with_model"] = None if direction not in ("COMPRA", "VENDA") or tool_signal is None else tool_signal == direction
+        if direction in ("COMPRA", "VENDA") and tool["state"] == "usada" and tool["agreed_with_model"] is True:
+            used.append(tool["id"])
     return {
         "symbol": symbol,
         "expiry": expiry,
@@ -456,6 +456,97 @@ def describe(rows: list[dict], *, symbol: str, expiry: str, method: str, directi
         "context_key": f"{symbol}|{expiry}|{method}|{regime}|{pattern}",
     }
 
+
+
+
+def tool_attribution_report(samples: list[dict]) -> dict:
+    """Avalia o sinal direcional próprio de cada ferramenta; não infere causalidade."""
+    buckets: dict[tuple[str, str, str], list[dict]] = {}
+    loss_rows = []
+    scored_samples = 0
+    partial_samples = 0
+    for sample in sorted(samples, key=lambda item: int(item.get("recorded_at_ms") or 0)):
+        result = sample.get("result")
+        if result not in ("WIN", "LOSS"):
+            continue
+        features = sample.get("features") or {}
+        if isinstance(features, str):
+            try:
+                features = json.loads(features)
+            except json.JSONDecodeError:
+                features = {}
+        tools = features.get("tools") or []
+        directional = [tool for tool in tools if tool.get("directional_signal") in ("COMPRA", "VENDA")]
+        if directional:
+            scored_samples += 1
+        else:
+            partial_samples += 1
+        aligned = []
+        contrary = []
+        for tool in tools:
+            signal = tool.get("directional_signal")
+            if signal not in ("COMPRA", "VENDA"):
+                continue
+            tool_id = str(tool.get("id") or "desconhecida")
+            timeframe = str(sample.get("expiry") or "desconhecido")
+            regime = str(features.get("regime") or sample.get("regime") or "desconhecido")
+            key = (tool_id, timeframe, regime)
+            hit = (result == "WIN") if signal == sample.get("direction") else (result == "LOSS")
+            buckets.setdefault(key, []).append({"hit": bool(hit), "result": result, "at": int(sample.get("recorded_at_ms") or 0)})
+            if signal == sample.get("direction"):
+                aligned.append(tool_id)
+            else:
+                contrary.append(tool_id)
+        if result == "LOSS":
+            legacy_aligned = features.get("tools_used") or []
+            loss_rows.append({
+                "recorded_at_ms": int(sample.get("recorded_at_ms") or 0),
+                "symbol": sample.get("symbol"),
+                "timeframe": sample.get("expiry"),
+                "direction": sample.get("direction"),
+                "regime": features.get("regime") or sample.get("regime"),
+                "pattern": features.get("pattern") or sample.get("pattern"),
+                "context_key": sample.get("context_key"),
+                "entry_close": sample.get("entry_close"),
+                "exit_close": sample.get("exit_close"),
+                "aligned_tools": aligned or legacy_aligned,
+                "opposing_tools": contrary,
+                "reason": sample.get("reason"),
+                "attribution_quality": "direcional_por_ferramenta" if directional else "parcial_legado",
+                "causal_claim": False,
+            })
+    by_tool = []
+    for (tool_id, timeframe, regime), rows in sorted(buckets.items()):
+        n = len(rows)
+        wins = sum(1 for row in rows if row["hit"])
+        interval = wilson_interval(wins, n) if n else None
+        recent_n = max(1, int(round(n * 0.30))) if n >= 10 else 0
+        recent = rows[-recent_n:] if recent_n else []
+        recent_wins = sum(1 for row in recent if row["hit"])
+        recent_interval = wilson_interval(recent_wins, len(recent)) if recent else None
+        by_tool.append({
+            "tool": tool_id,
+            "timeframe": timeframe,
+            "regime": regime,
+            "samples": n,
+            "wins": wins,
+            "losses": n - wins,
+            "hit_rate": round(wins / n, 4) if n else None,
+            "wilson95": None if interval is None else [round(interval[0], 4), round(interval[1], 4)],
+            "recent_samples": len(recent),
+            "recent_hit_rate": round(recent_wins / len(recent), 4) if recent else None,
+            "recent_wilson95": None if recent_interval is None else [round(recent_interval[0], 4), round(recent_interval[1], 4)],
+            "status": "amostra_insuficiente" if n < OOS_MIN else "descritivo_nao_certificado",
+        })
+    loss_rows.sort(key=lambda row: row["recorded_at_ms"], reverse=True)
+    return {
+        "method": "sinal direcional individual vs resultado liquidado",
+        "samples_with_directional_tool_signals": scored_samples,
+        "legacy_or_unscored_samples": partial_samples,
+        "by_tool": by_tool,
+        "loss_audit": loss_rows[:100],
+        "causality": "associação observacional; não identifica causa por si só",
+    }
 
 def tool_report(samples: list[dict], regime: str | None = None) -> list[dict]:
     stats = usefulness(samples)
