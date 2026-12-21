@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from app.desk import AGENTS, adaptive_pause, expectancy, risk_block
+from app.desk import AGENTS, adaptive_pause, expectancy, risk_block, wilson_lower
 from app.evolution import Evolution
 from app.safety import KELLY, MARTINGALE, PAPER_ONLY, REAL_ORDERS
 from app.store import Store
@@ -13,6 +13,17 @@ def test_expectancy_uses_the_wilson_lower_bound():
     assert expectancy(0.50, 0.80) == 0.50 * 0.80 - 0.50
     assert expectancy(0.50, 0.80) <= 0
     assert expectancy(0.70, 0.80) > 0
+
+
+def test_expectancy_uses_directional_independent_holdout_only():
+    row = {
+        "band": {"n": 500, "wilson95": [0.61, 0.67]},
+        "walkforward_suggestions": {"n": 400, "wilson95": [0.60, 0.66]},
+        "holdout_suggestions": {"n": 80, "wilson95": [0.49, 0.68]},
+    }
+    assert wilson_lower(row) == 0.49
+    assert wilson_lower({"band": row["band"], "walkforward_suggestions": row["walkforward_suggestions"]}) is None
+    assert wilson_lower({"holdout_suggestions": {"n": 0, "wilson95": None}}) is None
 
 
 def test_risk_gates_block_without_inventing_a_price():
