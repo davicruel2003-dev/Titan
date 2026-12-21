@@ -201,6 +201,12 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
                     "hit_rate": probs.get(sym, 0.50),
                     "wilson95": [max(0.01, probs.get(sym, 0.50) - 0.04), min(0.99, probs.get(sym, 0.50) + 0.04)],
                 },
+                "holdout_suggestions": {
+                    "n": 1000,
+                    "hits": int(probs.get(sym, 0.50) * 1000),
+                    "hit_rate": probs.get(sym, 0.50),
+                    "wilson95": [max(0.01, probs.get(sym, 0.50) - 0.04), min(0.99, probs.get(sym, 0.50) + 0.04)],
+                },
             }
             for sym in ASSETS
         ]
