@@ -697,6 +697,8 @@ class Scanner:
             "statistical_seal": STATISTICAL_SEAL,
             "p_up": p_up_1m,
             "p_down": None if p_up_1m is None else 1.0 - float(p_up_1m),
+            "primary_interval": item.get("primary_interval"),
+            "primary_probability": item.get("primary_probability"),
             "probability": item["rank_prob"],
             "confidence": item["confidence"],
             "p_up_by_expiry": probs,
