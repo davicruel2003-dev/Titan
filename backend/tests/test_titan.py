@@ -315,19 +315,37 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
 
 
 def test_diagnostic_export_snapshot_can_advance_across_worker_threads(tmp_path):
+    from threading import Event
+
     store = Store(tmp_path / "diagnostic-thread-hop.db")
     candle = check_integrity(
         Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
     )
     assert store.insert_candle(candle)
     export = store.iter_diagnostic_export()
+    first_advanced = Event()
+    allow_first_worker_to_exit = Event()
+
+    def advance_first():
+        chunk = next(export)
+        first_advanced.set()
+        assert allow_first_worker_to_exit.wait(timeout=2.0)
+        return chunk
+
+    def advance_second():
+        assert first_advanced.wait(timeout=2.0)
+        chunk = next(export)
+        allow_first_worker_to_exit.set()
+        return chunk
+
     try:
-        # StreamingResponse pode executar cada next() em threads diferentes.
-        with ThreadPoolExecutor(max_workers=1) as first_worker:
-            first_chunk = first_worker.submit(next, export).result(timeout=2.0)
-        with ThreadPoolExecutor(max_workers=1) as second_worker:
-            second_chunk = second_worker.submit(next, export).result(timeout=2.0)
-            third_chunk = second_worker.submit(next, export).result(timeout=2.0)
+        # Mantém o primeiro worker vivo enquanto o segundo retoma o mesmo gerador.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(advance_first)
+            second_future = pool.submit(advance_second)
+            first_chunk = first_future.result(timeout=2.0)
+            second_chunk = second_future.result(timeout=2.0)
+            third_chunk = pool.submit(next, export).result(timeout=2.0)
         assert first_chunk.startswith('{"schema_version":1')
         assert second_chunk
         assert third_chunk
