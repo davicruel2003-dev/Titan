@@ -53,6 +53,12 @@ def start_session(hub, now_ms: int) -> dict:
     archived = store.archive_and_open_session(int(now_ms))
     session_id = archived["session_id"]
     known = store.learning_samples()
+    trace_lookup = {}
+    for trace_row in store.recent_traces(limit=100_000):
+        trace_lookup.setdefault(
+            (str(trace_row.get("symbol")), int(trace_row.get("decided_at_ms") or 0)),
+            {"reason": trace_row.get("reason"), "trace": trace_row.get("trace") or {}},
+        )
     seen = {sample["trade_key"] for sample in known}
     created = []
     balance = 20.0
@@ -112,6 +118,9 @@ def start_session(hub, now_ms: int) -> dict:
         prior_samples = [sample for sample in known if int(sample.get("recorded_at_ms") or 0) < decided_at]
         stats = usefulness(prior_samples)
         ctx = describe(window, symbol=decision["symbol"], expiry=expiry, method=METHOD, direction=direction, stats=stats)
+        trace_row = trace_lookup.get((str(decision["symbol"]), decided_at), {})
+        decision_trace = trace_row.get("trace") or {}
+        decision_reason = trace_row.get("reason") or ""
         pnl = 0.0 if result == "EMPATE" else (FIXED_STAKE * ASSUMED_PAYOUT_RATE if result == "WIN" else -FIXED_STAKE)
         balance = round(balance + pnl, 2)
         trade_id = store.add_auto_trade(
@@ -138,8 +147,10 @@ def start_session(hub, now_ms: int) -> dict:
         )
         store.settle_auto_trade(trade_id, result, pnl, balance, exit_close_at, exit_close)
         reason = ctx["pattern"]
+        if decision_reason:
+            reason = f"{reason} · decisão: {decision_reason}"
         if result == "LOSS" and ctx["tools_used"]:
-            reason = f"{ctx['pattern']} · ferramentas alinhadas: {', '.join(ctx['tools_used'])} (associação, não causalidade)"
+            reason = f"{reason} · ferramentas alinhadas: {', '.join(ctx['tools_used'])} (associação, não causalidade)"
         sample = {
             "trade_key": key,
             "session_id": session_id,
@@ -157,6 +168,9 @@ def start_session(hub, now_ms: int) -> dict:
                 "decision_id": decision_id,
                 "trade_id": trade_id,
                 "source": "replay_historico",
+                "decision_trace": decision_trace,
+                "probabilities": {"p_up": decision.get("p_up"), "p_down": decision.get("p_down")},
+                "decision_reason": decision_reason,
                 "regime": ctx["regime"],
                 "pattern": ctx["pattern"],
                 "tools_used": ctx["tools_used"],
