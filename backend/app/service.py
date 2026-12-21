@@ -195,19 +195,21 @@ class Hub:
             audit_clock = self._feed_audit_at = {}
         now_mono = time.monotonic()
         if now_mono - audit_clock.get(symbol, 0.0) >= 60.0:
-            count, tip = self.store.candle_tip(symbol, "1m")
-            self._audit_safely(
-                "feed_heartbeat",
-                {
-                    "symbol": symbol,
-                    "status": self.status,
-                    "received_at_ms": int(received_at_ms),
-                    "tick_time_ms": int(micro["time_ms"]),
-                    "stored_m1_count": count,
-                    "stored_m1_tip_ms": tip,
-                    "builder_gap_count": len(self.builders[symbol].gaps),
-                },
-            )
+            store = getattr(self, "store", None)
+            if store is not None:
+                count, tip = store.candle_tip(symbol, "1m")
+                self._audit_safely(
+                    "feed_heartbeat",
+                    {
+                        "symbol": symbol,
+                        "status": getattr(self, "status", "DESCONHECIDO"),
+                        "received_at_ms": int(received_at_ms),
+                        "tick_time_ms": int(micro["time_ms"]),
+                        "stored_m1_count": count,
+                        "stored_m1_tip_ms": tip,
+                        "builder_gap_count": len(self.builders[symbol].gaps),
+                    },
+                )
             audit_clock[symbol] = now_mono
         self.volume_diagnostics[symbol].observe(
             int(micro["time_ms"]),
