@@ -308,76 +308,84 @@ class Hub:
             lambda: self._touch_experimental(candle),
         )
         decision = {"signal": "AGUARDAR", "approved": False}
-        _quality_now, fresh = self._quality(candle.symbol)
-        spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
-        interval = spec.get("timeframe") or "5m"
-        bar = INTERVAL_MS.get(interval)
-        aligned = bar is not None and (candle.open_time_ms + INTERVAL_MS["1m"]) % bar == 0
-        if aligned:
-            frames = self._frames(candle.symbol, interval)
-            expected_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
-            received_lag_ms = candle.received_at_ms - expected_close_at_ms
-            feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
-            frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
-            frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
-            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh and fresh:
-                quality, fresh = self._quality(candle.symbol)
-                decision = decide(
-                    candle.symbol,
-                    np.array([c.open for c in frames]),
-                    np.array([c.high for c in frames]),
-                    np.array([c.low for c in frames]),
-                    np.array([c.close for c in frames]),
-                    spec,
-                    quality,
-                    allow_unlocked_paper=True,
-                )
-                decision_close_at_ms = frames[-1].open_time_ms + bar
-                decision["decided_at_ms"] = decision_close_at_ms
-                decision["close_at_decision"] = frames[-1].close
-                decision_id = self.store.add_decision(
-                    {
-                        "decided_at_ms": decision_close_at_ms,
-                        "symbol": candle.symbol,
-                        "interval": interval,
-                        "horizon": int(decision["horizon"]),
-                        "signal": decision["signal"],
-                        "p_up": decision["p_up"],
-                        "p_down": decision["p_down"],
-                        "confidence": decision["confidence"],
-                        "consensus": decision["consensus"],
-                        "regime": decision["regime"],
-                        "data_quality": quality,
-                        "justification": decision["justification"],
-                        "model_version": self.artifact.get("protocol_sha256"),
-                        "features": {"close": frames[-1].close, "n": len(frames)},
-                        "votes": decision["votes"],
-                        "provenance": "LIVE_WS",
-                        "close_at_decision": frames[-1].close,
-                    }
-                )
-                self.decisions[candle.symbol] = decision
-                if decision["signal"] in ("COMPRA", "VENDA"):
-                    open_symbols = [t["symbol"] for t in self.store.open_trades()]
-                    try:
-                        asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
-                    except RuntimeError:
-                        loop = getattr(self, "_loop", None)
-                        if loop is not None and loop.is_running():
-                            sym = candle.symbol
-                            loop.call_soon_threadsafe(lambda: loop.create_task(self.maybe_advisors(sym)))
-                    self.paper.try_open(
-                        decision_id=decision_id,
-                        symbol=candle.symbol,
-                        direction=decision["signal"],
-                        approved=bool(decision["approved"]),
-                        now_ms=decision_close_at_ms,
-                        horizon=int(decision["horizon"]),
-                        entry_close=frames[-1].close,
-                        open_symbols=open_symbols,
-                        correlations=self.artifact.get("correlations") or {},
-                        day_key=session_day(candle.open_time_ms),
+        fresh = False
+
+        def analyze_closed_candle():
+            nonlocal decision, fresh
+            _quality_now, fresh = self._quality(candle.symbol)
+            spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
+            interval = spec.get("timeframe") or "5m"
+            bar = INTERVAL_MS.get(interval)
+            aligned = bar is not None and (candle.open_time_ms + INTERVAL_MS["1m"]) % bar == 0
+            if aligned:
+                frames = self._frames(candle.symbol, interval)
+                expected_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
+                received_lag_ms = candle.received_at_ms - expected_close_at_ms
+                feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
+                frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
+                frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
+                if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh and fresh:
+                    quality, fresh = self._quality(candle.symbol)
+                    decision = decide(
+                        candle.symbol,
+                        np.array([c.open for c in frames]),
+                        np.array([c.high for c in frames]),
+                        np.array([c.low for c in frames]),
+                        np.array([c.close for c in frames]),
+                        spec,
+                        quality,
+                        allow_unlocked_paper=True,
                     )
+                    decision_close_at_ms = frames[-1].open_time_ms + bar
+                    decision["decided_at_ms"] = decision_close_at_ms
+                    decision["close_at_decision"] = frames[-1].close
+                    decision_id = self.store.add_decision(
+                        {
+                            "decided_at_ms": decision_close_at_ms,
+                            "symbol": candle.symbol,
+                            "interval": interval,
+                            "horizon": int(decision["horizon"]),
+                            "signal": decision["signal"],
+                            "p_up": decision["p_up"],
+                            "p_down": decision["p_down"],
+                            "confidence": decision["confidence"],
+                            "consensus": decision["consensus"],
+                            "regime": decision["regime"],
+                            "data_quality": quality,
+                            "justification": decision["justification"],
+                            "model_version": self.artifact.get("protocol_sha256"),
+                            "features": {"close": frames[-1].close, "n": len(frames)},
+                            "votes": decision["votes"],
+                            "provenance": "LIVE_WS",
+                            "close_at_decision": frames[-1].close,
+                        }
+                    )
+                    self.decisions[candle.symbol] = decision
+                    if decision["signal"] in ("COMPRA", "VENDA"):
+                        open_symbols = [t["symbol"] for t in self.store.open_trades()]
+                        try:
+                            asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
+                        except RuntimeError:
+                            loop = getattr(self, "_loop", None)
+                            if loop is not None and loop.is_running():
+                                sym = candle.symbol
+                                loop.call_soon_threadsafe(lambda: loop.create_task(self.maybe_advisors(sym)))
+                        self.paper.try_open(
+                            decision_id=decision_id,
+                            symbol=candle.symbol,
+                            direction=decision["signal"],
+                            approved=bool(decision["approved"]),
+                            now_ms=decision_close_at_ms,
+                            horizon=int(decision["horizon"]),
+                            entry_close=frames[-1].close,
+                            open_symbols=open_symbols,
+                            correlations=self.artifact.get("correlations") or {},
+                            day_key=session_day(candle.open_time_ms),
+                        )
+
+        _run_candle_stage(
+            self.store, "market_analysis", candle, analyze_closed_candle,
+        )
         _run_candle_stage(
             self.store, "auto_consider", candle,
             lambda: self._auto_consider(candle, decision, fresh),
@@ -697,9 +705,14 @@ class Hub:
             self._live_p_at[key] = int(time.time() * 1000)
             self._prob_cache.clear()
         except Exception as exc:
-            self.store.audit("live_probability_score_error", {
-                "symbol": symbol, "error": type(exc).__name__,
-            })
+            try:
+                self.store.audit("live_probability_score_error", {
+                    "symbol": symbol, "error": type(exc).__name__,
+                })
+            except Exception:
+                logging.getLogger("titan.candle_pipeline").exception(
+                    "Falha ao registrar erro de probabilidade ao vivo (%s)", symbol,
+                )
             return
 
     async def scan_forever(self) -> None:
