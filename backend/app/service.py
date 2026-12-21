@@ -418,7 +418,9 @@ class Hub:
         )
 
     def _settle_due(self, candle: Candle) -> None:
-        """Liquida PAPER somente no candle M1 cujo fechamento é o vencimento exato."""
+        """Liquida PAPER somente no candle M1 íntegro cujo fechamento é o vencimento exato."""
+        if candle.interval != "1m" or not candle.complete or not candle.integrity_ok:
+            return
         interval = (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m")
         interval_ms = INTERVAL_MS.get(interval)
         if interval_ms is None:
