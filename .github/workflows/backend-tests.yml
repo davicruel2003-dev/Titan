@@ -1,5 +1,5 @@
 name: TITAN backend and Android validation
-run-name: TITAN QA final foreground JARVIS — ${{ github.ref_name }}
+run-name: TITAN Android/backend checks — ${{ github.ref_name }}
 
 on:
   push:
@@ -56,9 +56,9 @@ jobs:
           packages: "platform-tools"
       - name: Instalar plataforma e ferramentas Android
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Compilar e testar aplicativo
+      - name: Compilar debug, release, testes e análise estática
         working-directory: android
-        run: gradle --no-daemon assembleDebug testDebugUnitTest
+        run: gradle --no-daemon assembleDebug assembleRelease testDebugUnitTest lintDebug
       - name: Publicar APK de teste
         uses: actions/upload-artifact@v4
         with:
