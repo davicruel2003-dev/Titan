@@ -81,7 +81,44 @@ def _rolling_min(x: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
-def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
+def causal_matrix(
+    open_time_ms: np.ndarray,
+    open_: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    volume: np.ndarray,
+    *,
+    bar_ms: int | None = None,
+) -> np.ndarray:
+    """Calcula indicadores separadamente em cada trecho temporal contínuo."""
+    times = np.asarray(open_time_ms, dtype=np.int64)
+    arrays = [np.asarray(values) for values in (open_, high, low, close, volume)]
+    if bar_ms is None and len(times) > 1:
+        diffs = np.diff(times)
+        positive = diffs[diffs > 0]
+        bar_ms = int(np.median(positive)) if len(positive) else None
+    if bar_ms is None or int(bar_ms) <= 0 or len(times) < 2:
+        return _causal_matrix_contiguous(times, *arrays)
+    breaks = np.flatnonzero(np.diff(times) != int(bar_ms)) + 1
+    if len(breaks) == 0:
+        return _causal_matrix_contiguous(times, *arrays)
+    output = np.full((len(times), len(NAMES)), np.nan, dtype=float)
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [len(times)]))
+    for start, end in zip(starts, ends):
+        output[start:end] = _causal_matrix_contiguous(
+            times[start:end],
+            arrays[0][start:end],
+            arrays[1][start:end],
+            arrays[2][start:end],
+            arrays[3][start:end],
+            arrays[4][start:end],
+        )
+    return output
+
+
+def _causal_matrix_contiguous(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
     close = np.asarray(close, dtype=float)
     high = np.asarray(high, dtype=float)
     low = np.asarray(low, dtype=float)
@@ -166,8 +203,14 @@ def chart_channels(matrix: np.ndarray) -> np.ndarray:
     return matrix[:, cols]
 
 
-def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
-    """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
+def vertical_labels(
+    close: np.ndarray,
+    horizon: int,
+    *,
+    times: np.ndarray | None = None,
+    bar_ms: int | None = None,
+) -> np.ndarray:
+    """Barreira vertical; invalida rótulos que atravessam lacunas temporais."""
     close = np.asarray(close, dtype=float)
     y = np.full(len(close), np.nan)
     if horizon <= 0 or len(close) <= horizon:
@@ -176,6 +219,22 @@ def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
     base = close[:-horizon]
     diff = future - base
     y[:-horizon] = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    if times is not None:
+        ts = np.asarray(times, dtype=np.int64)
+        if len(ts) != len(close):
+            raise ValueError("times e close precisam ter o mesmo tamanho")
+        if bar_ms is None and len(ts) > 1:
+            positive = np.diff(ts)
+            positive = positive[positive > 0]
+            bar_ms = int(np.median(positive)) if len(positive) else None
+        if bar_ms is not None and int(bar_ms) > 0:
+            valid = np.ones(len(close) - horizon, dtype=bool)
+            for step in range(horizon):
+                valid &= (
+                    ts[step + 1 : step + 1 + len(valid)]
+                    - ts[step : step + len(valid)]
+                ) == int(bar_ms)
+            y[:-horizon][~valid] = np.nan
     return y
 
 
