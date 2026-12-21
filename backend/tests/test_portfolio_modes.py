@@ -269,13 +269,8 @@ def test_api_auto_portfolio_modes_and_live_decisions(tmp_path, monkeypatch):
         dec = client.get("/api/decisions", headers=headers)
         assert dec.status_code == 200
         rows = dec.json()["decisions"]
-        assert len(rows) >= 1
-        btc = next(item for item in rows if item["symbol"] == "BTCUSDT.OTC")
-        assert 0.0 <= btc["p_up"] <= 1.0
-        assert 0.0 <= btc["p_down"] <= 1.0
-        assert btc["confidence"] >= 0.0
-        assert btc["consensus"] >= 0.0
-        assert "Modo Operação Liberada" in btc["justification"]
+        # Candles históricos sem feed ao vivo contínuo não podem gerar decisão atual.
+        assert rows == []
 
         # Frontend contém os botões 3 ativos e 10 ativos
         script = client.get("/static/app.js", headers=headers).text
