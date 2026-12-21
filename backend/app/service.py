@@ -70,7 +70,9 @@ class Hub:
         self._prob_cache = {}
         self._frame_cache: dict[tuple, list] = {}
         self._live_p: dict[tuple, float] = {}
+        self._live_p_at: dict[tuple, int] = {}
         self._scored_tip: dict[str, tuple[int, int]] = {}
+        self._scored_tf_tip: dict[tuple[str, str], tuple[int, int]] = {}
         self._score_i = 0
         self._last_live_score = 0.0
         self.last_heartbeat_ms = 0
@@ -516,7 +518,10 @@ class Hub:
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
-        gap = 15 if self.page_open() else 60
+        # A rotação é rápida o suficiente para atualizar cada ativo sem esperar
+        # um ciclo de 10 ativos de vários minutos. Cada timeframe é calculado
+        # com suas próprias velas fechadas e seu próprio método calibrador.
+        gap = 3 if self.page_open() else 12
         if time.monotonic() - self._last_live_score < gap:
             return
         symbol = ASSETS[self._score_i % len(ASSETS)]
@@ -526,23 +531,36 @@ class Hub:
             return
         self._last_live_score = time.monotonic()
         self._scored_tip[symbol] = tip
+        bars = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000}
+        changed = False
         try:
-            frames = self._frames(symbol, "1m")
-            if len(frames) < 80:
-                return
-            row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
-            p_up = latest_probability(
-                np.array([c.open_time_ms for c in frames]),
-                np.array([c.open for c in frames]),
-                np.array([c.high for c in frames]),
-                np.array([c.low for c in frames]),
-                np.array([c.close for c in frames]),
-                np.array([c.volume for c in frames]),
-                row.get("method") or "platt",
-            )
-            self._live_p[(symbol, "1m")] = float(p_up)
-            self._prob_cache.clear()
+            asset_rows = (self.probabilities.get("assets") or {}).get(symbol) or {}
+            for interval, bar_ms in bars.items():
+                frames = self._frames(symbol, interval)
+                if len(frames) < 80:
+                    continue
+                frame_tip = (len(frames), int(frames[-1].open_time_ms))
+                key = (symbol, interval)
+                if self._scored_tf_tip.get(key) == frame_tip:
+                    continue
+                row = asset_rows.get(interval) or {}
+                p_up = latest_probability(
+                    np.array([c.open_time_ms for c in frames]),
+                    np.array([c.open for c in frames]),
+                    np.array([c.high for c in frames]),
+                    np.array([c.low for c in frames]),
+                    np.array([c.close for c in frames]),
+                    np.array([c.volume for c in frames]),
+                    row.get("method") or "platt",
+                )
+                self._live_p[key] = float(p_up)
+                self._live_p_at[key] = int(frames[-1].open_time_ms) + bar_ms
+                self._scored_tf_tip[key] = frame_tip
+                changed = True
+            if changed:
+                self._prob_cache.clear()
         except Exception:
+            # A falha de um timeframe não deve apagar previsões válidas dos demais.
             return
 
     async def scan_forever(self) -> None:
