@@ -35,6 +35,25 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
+def _seed_settlement_candle(store: Store, symbol: str, interval: str, due_at_ms: int, close: float) -> None:
+    bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000}[interval]
+    open_ms = (int(due_at_ms) // bar_ms) * bar_ms
+    candle_close_ms = open_ms + bar_ms
+    candle = Candle(
+        symbol=symbol,
+        interval=interval,
+        open_time_ms=open_ms,
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=10.0,
+        source="REST_HISTORICAL",
+        received_at_ms=candle_close_ms,
+    )
+    assert store.insert_candle(candle)
+
+
 def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15) -> list[Candle]:
     start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
     out = []
@@ -289,10 +308,16 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         trade_id=None,
     )
 
-    # Liquida no vencimento com preços reais simulados (BTC sobe=WIN, EURUSD sobe=LOSS na VENDA, ADA sobe=LOSS na VENDA)
-    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_close=101.0, now_ms=t0 + 65_000)
-    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_close=1.1050, now_ms=t0 + 185_000)
-    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_close=0.7050, now_ms=t0 + 490_000)
+    # Cada sombra usa o candle fechado do próprio timeframe, não o preço genérico atual.
+    due_btc = t0 + 60_000
+    due_eur = t0 + 180_000
+    due_ada = t0 + 480_000
+    _seed_settlement_candle(store, "BTCUSDT.OTC", "1m", due_btc, 101.0)
+    _seed_settlement_candle(store, "EURUSD.OTC", "1m", due_eur, 1.1050)
+    _seed_settlement_candle(store, "ADAUSDT.OTC", "5m", due_ada, 0.7050)
+    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", now_ms=due_btc + 60_000)
+    settle_due_filter_observations(store, symbol="EURUSD.OTC", now_ms=due_eur + 60_000)
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", now_ms=due_ada + 300_000)
 
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
@@ -523,8 +548,10 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
-    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 1_000_000)
+    # Liquida a sombra pelo candle M1 completo correspondente ao vencimento.
+    due_at = now + 60_000
+    _seed_settlement_candle(hub.store, sym, "1m", due_at, prev_close - 1.0)
+    settle_due_filter_observations(hub.store, symbol=sym, now_ms=due_at + 60_000)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META"
