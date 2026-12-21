@@ -53,40 +53,79 @@ def load_limit() -> dict | None:
         return None
 
 
+def _audit_candle_stage_error(store, stage: str, candle: Candle, exc: Exception, **extra) -> None:
+    """Registra falhas isoladas do pipeline sem incluir dados sensíveis."""
+    payload = {
+        "stage": stage,
+        "symbol": candle.symbol,
+        "interval": candle.interval,
+        "open_time_ms": int(candle.open_time_ms),
+        "error": type(exc).__name__,
+    }
+    payload.update(extra)
+    try:
+        store.audit("candle_pipeline_stage_error", payload)
+    except Exception:
+        logging.getLogger("titan.candle_pipeline").exception(
+            "Não foi possível persistir a auditoria da etapa %s (%s)",
+            stage, candle.symbol,
+        )
+
+
+def _run_candle_stage(store, stage: str, candle: Candle, callback):
+    """Executa uma etapa independente; falha registrada não interrompe as próximas."""
+    try:
+        return callback()
+    except Exception as exc:
+        _audit_candle_stage_error(store, stage, candle, exc)
+        return None
+
+
 def resolve_due_decisions(store, candle: Candle) -> int:
-    """Rotula previsões somente com candles M1 de entrada e saída nos horários exatos."""
+    """Rotula previsões com candles exatos; falha em uma decisão não bloqueia as demais."""
     resolved = 0
-    for row in store.pending_decisions(candle.symbol):
-        interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
-        horizon = int(row.get("horizon") or 0)
-        entry = row.get("close_at_decision")
-        if interval_ms is None or horizon <= 0 or entry is None:
-            continue
-        recorded_at_ms = int(row["decided_at_ms"])
-        decision_close_at_ms = (recorded_at_ms // interval_ms) * interval_ms
-        if recorded_at_ms - decision_close_at_ms >= INTERVAL_MS["1m"]:
-            continue
-        entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
-        if entry_candle is None or not np.isclose(
-            float(entry_candle["close"]), float(entry), rtol=1e-10, atol=1e-12
-        ):
-            continue
-        due_at_ms = decision_close_at_ms + horizon * interval_ms
-        exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
-        if exit_candle is None:
-            continue
-        exit_close = float(exit_candle["close"])
-        signal = str(row.get("signal") or "").upper()
-        if signal == "AGUARDAR":
-            outcome = "sem_sinal"
-        elif signal in ("COMPRA", "VENDA"):
-            outcome = "empate" if exit_close == float(entry) else (
-                "alta" if exit_close > float(entry) else "baixa"
+    try:
+        rows = store.pending_decisions(candle.symbol)
+    except Exception as exc:
+        _audit_candle_stage_error(store, "load_pending_decisions", candle, exc)
+        return 0
+    for row in rows:
+        decision_id = row.get("id")
+        try:
+            interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
+            horizon = int(row.get("horizon") or 0)
+            entry = row.get("close_at_decision")
+            if interval_ms is None or horizon <= 0 or entry is None:
+                continue
+            recorded_at_ms = int(row["decided_at_ms"])
+            decision_close_at_ms = (recorded_at_ms // interval_ms) * interval_ms
+            if recorded_at_ms - decision_close_at_ms >= INTERVAL_MS["1m"]:
+                continue
+            entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
+            if entry_candle is None or not np.isclose(
+                float(entry_candle["close"]), float(entry), rtol=1e-10, atol=1e-12
+            ):
+                continue
+            due_at_ms = decision_close_at_ms + horizon * interval_ms
+            exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
+            if exit_candle is None:
+                continue
+            exit_close = float(exit_candle["close"])
+            signal = str(row.get("signal") or "").upper()
+            if signal == "AGUARDAR":
+                outcome = "sem_sinal"
+            elif signal in ("COMPRA", "VENDA"):
+                outcome = "empate" if exit_close == float(entry) else (
+                    "alta" if exit_close > float(entry) else "baixa"
+                )
+            else:
+                continue
+            store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
+            resolved += 1
+        except Exception as exc:
+            _audit_candle_stage_error(
+                store, "resolve_pending_decision", candle, exc, decision_id=decision_id
             )
-        else:
-            continue
-        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
-        resolved += 1
     return resolved
 
 
@@ -254,9 +293,20 @@ class Hub:
         return max(0.0, score), connected
 
     def _on_closed_m1(self, candle: Candle) -> None:
-        resolve_due_decisions(self.store, candle)
-        self._settle_due(candle)
-        self._touch_experimental(candle)
+        # Liquidações, previsões e módulo experimental são etapas independentes:
+        # uma falha não pode impedir as demais nem a análise do candle.
+        _run_candle_stage(
+            self.store, "resolve_due_decisions", candle,
+            lambda: resolve_due_decisions(self.store, candle),
+        )
+        _run_candle_stage(
+            self.store, "settle_paper", candle,
+            lambda: self._settle_due(candle),
+        )
+        _run_candle_stage(
+            self.store, "touch_experimental", candle,
+            lambda: self._touch_experimental(candle),
+        )
         decision = {"signal": "AGUARDAR", "approved": False}
         _quality_now, fresh = self._quality(candle.symbol)
         spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
@@ -328,7 +378,10 @@ class Hub:
                         correlations=self.artifact.get("correlations") or {},
                         day_key=session_day(candle.open_time_ms),
                     )
-        self._auto_consider(candle, decision, fresh)
+        _run_candle_stage(
+            self.store, "auto_consider", candle,
+            lambda: self._auto_consider(candle, decision, fresh),
+        )
 
     def refresh_market_closed_if_stale(self, ttl_s: float = 30.0, force: bool = False) -> set[str]:
         """Atualiza metadados marketClosed da XGlobal (/symbols?slot=mybroker-8) com TTL curto."""
@@ -457,7 +510,13 @@ class Hub:
             due_at_ms = entry_close_at_ms + int(trade["horizon"]) * interval_ms
             if candle_close_at_ms != due_at_ms:
                 continue
-            self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
+            try:
+                self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
+            except Exception as exc:
+                _audit_candle_stage_error(
+                    self.store, "paper_trade_settlement", candle, exc,
+                    trade_id=trade.get("id"), decision_id=trade.get("decision_id"),
+                )
             if trade.get("decision_id"):
                 outcome = "empate" if candle.close == float(trade["entry_close"]) else (
                     "alta" if candle.close > float(trade["entry_close"]) else "baixa"
@@ -465,11 +524,10 @@ class Hub:
                 try:
                     self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, due_at_ms)
                 except Exception as exc:
-                    self.store.audit("paper_decision_resolution_error", {
-                        "decision_id": int(trade["decision_id"]),
-                        "symbol": candle.symbol,
-                        "error": type(exc).__name__,
-                    })
+                    _audit_candle_stage_error(
+                        self.store, "paper_decision_resolution", candle, exc,
+                        decision_id=int(trade["decision_id"]),
+                    )
 
     async def maybe_advisors(self, symbol: str) -> None:
         decision = self.decisions.get(symbol)
@@ -638,7 +696,10 @@ class Hub:
             self._live_p[key] = float(p_up)
             self._live_p_at[key] = int(time.time() * 1000)
             self._prob_cache.clear()
-        except Exception:
+        except Exception as exc:
+            self.store.audit("live_probability_score_error", {
+                "symbol": symbol, "error": type(exc).__name__,
+            })
             return
 
     async def scan_forever(self) -> None:
