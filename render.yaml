@@ -11,7 +11,7 @@ services:
     autoDeployTrigger: commit
     envVars:
       - key: PYTHON_VERSION
-        value: "3.13.5"
+        value: "3.14.10"
       - key: TITAN_CONNECT
         value: "1"
       - key: APP_PASSWORD
