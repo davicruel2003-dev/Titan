@@ -152,7 +152,8 @@ class Hub:
         self.volume_diagnostics[symbol].observe(
             int(micro["time_ms"]),
             micro.get("volume") if micro.get("volume_present", True) else None,
-            int(received_at_ms)
+            int(received_at_ms),
+            micro.get("provider"),
         )
         closed = self.builders[symbol].update(micro, received_at_ms)
         self._emit_tick(micro, received_at_ms)
