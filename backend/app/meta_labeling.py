@@ -16,7 +16,9 @@ Governança estrita:
 
 from __future__ import annotations
 
+import hashlib
 import math
+from collections import OrderedDict
 from typing import Any, Sequence
 
 import numpy as np
@@ -40,6 +42,38 @@ BRT_OFFSET_MS = -3 * 3_600_000
 MTF_INTERVALS = ("1m", "5m", "15m")
 MIN_CONSENSUS = 0.55
 MIN_CERT_SAMPLES = 12
+
+# Cache local e limitado: reutiliza o ajuste enquanto as amostras de treino forem idênticas.
+# 64 entradas cobrem os ativos/timeframes sem permitir crescimento ilimitado de memória.
+_META_MODEL_CACHE: OrderedDict[str, tuple[StandardScaler, LogisticRegression]] = OrderedDict()
+_META_MODEL_CACHE_MAX = 64
+
+
+def _fit_cached_meta_model(
+    X_tr: np.ndarray, y_tr: np.ndarray
+) -> tuple[StandardScaler, LogisticRegression]:
+    """Reutiliza o modelo apenas quando features, rótulos e hiperparâmetros são idênticos."""
+    digest = hashlib.sha256()
+    digest.update(b"meta-logreg-l2-alpha5.0-maxiter300-rs42-v1\\0")
+    digest.update(np.asarray(X_tr.shape, dtype=np.int64).tobytes())
+    digest.update(np.asarray(y_tr.shape, dtype=np.int64).tobytes())
+    digest.update(np.ascontiguousarray(X_tr, dtype=np.float64).tobytes())
+    digest.update(np.ascontiguousarray(y_tr, dtype=np.int64).tobytes())
+    key = digest.hexdigest()
+
+    cached = _META_MODEL_CACHE.get(key)
+    if cached is not None:
+        _META_MODEL_CACHE.move_to_end(key)
+        return cached
+
+    scaler = StandardScaler().fit(X_tr)
+    clf = LogisticRegression(alpha=5.0, max_iter=300, random_state=42)
+    clf.fit(scaler.transform(X_tr), y_tr)
+    _META_MODEL_CACHE[key] = (scaler, clf)
+    _META_MODEL_CACHE.move_to_end(key)
+    while len(_META_MODEL_CACHE) > _META_MODEL_CACHE_MAX:
+        _META_MODEL_CACHE.popitem(last=False)
+    return scaler, clf
 
 
 def _extract_ohlc(frames: Sequence[Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -394,9 +428,7 @@ def _fit_online_meta_prob(
     X_tr = np.nan_to_num(np.asarray(X_rows, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
     y_tr = np.asarray(y_rows, dtype=np.int64)
 
-    scaler = StandardScaler().fit(X_tr)
-    clf = LogisticRegression(C=0.2, max_iter=300, random_state=42)
-    clf.fit(scaler.transform(X_tr), y_tr)
+    scaler, clf = _fit_cached_meta_model(X_tr, y_tr)
 
     # Feature vector na barra atual n-1 (estritamente causal)
     idx = n - 1

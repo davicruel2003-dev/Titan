@@ -130,7 +130,7 @@ MALICIOUS_PROFILES = [
     ("auto_click", lambda p: p.update({"auto_click": True}), 403),
     ("martingale", lambda p: p.update({"martingale": 2.0}), 403),
     ("nested_live", lambda p: p["targets"]["buy_button"].update({"live": True}), 403),
-    ("script", lambda p: p["targets"]["symbol"]["selectors"].append("<script>alert(1)<\/script>"), 403),
+    ("script", lambda p: p["targets"]["symbol"]["selectors"].append("<script>alert(1)<\\/script>"), 403),
     ("eval", lambda p: p["targets"]["symbol"]["selectors"].append("eval(1)"), 403),
     ("handler", lambda p: p["targets"]["payout"]["selectors"].append("[onclick=x]"), 403),
     ("js_url", lambda p: p["targets"]["payout"]["selectors"].append("javascript:1"), 403),
@@ -188,7 +188,7 @@ def test_command_forbidden(client, cmd):
     {"command": "AGUARDAR", "real_orders": 1},
     {"command": "AGUARDAR", "martingale": 2},
     {"command": "AGUARDAR", "auto_click": True},
-    {"command": "AGUARDAR", "message": "<script>x<\/script>"},
+    {"command": "AGUARDAR", "message": "<script>x<\\/script>"},
     {"command": "AGUARDAR", "direction": "BUY"},
 ])
 def test_command_dangerous_payload_rejected(client, payload):

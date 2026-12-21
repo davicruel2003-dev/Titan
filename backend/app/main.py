@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import zlib
 import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -62,6 +63,7 @@ class AutoBody(BaseModel):
 
 
 def build_app(store: Store | None = None) -> FastAPI:
+    owns_store = store is None
     db = store or Store(DATA)
 
     @asynccontextmanager
@@ -75,7 +77,12 @@ def build_app(store: Store | None = None) -> FastAPI:
         finally:
             app.state.hub._stop_scan = True
             background.cancel()
-            await app.state.hub.stop()
+            await asyncio.gather(background, return_exceptions=True)
+            try:
+                await app.state.hub.stop()
+            finally:
+                if owns_store:
+                    db.close()
 
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
     app.add_middleware(PasswordGate)
@@ -344,6 +351,30 @@ def build_app(store: Store | None = None) -> FastAPI:
         for row in rows:
             lines.append(",".join(cell(row.get(column)) for column in columns))
         return Response("\n".join(lines) + "\n", media_type="text/csv")
+
+
+    @app.get("/api/diagnostics/export")
+    def diagnostics_export():
+        """Exportação integral, somente leitura e protegida pelo PasswordGate."""
+        def compressed_chunks():
+            compressor = zlib.compressobj(level=6, wbits=31)
+            for chunk in db.iter_diagnostic_export():
+                encoded = compressor.compress(chunk.encode("utf-8"))
+                if encoded:
+                    yield encoded
+            tail = compressor.flush()
+            if tail:
+                yield tail
+
+        return StreamingResponse(
+            compressed_chunks(),
+            media_type="application/gzip",
+            headers={
+                "Content-Disposition": 'attachment; filename="titan-diagnostics.json.gz"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/api/analysis")
     def analysis(symbol: str = "BTCUSDT.OTC"):

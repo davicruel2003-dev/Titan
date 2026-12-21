@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -76,7 +77,7 @@ def check_integrity(candle: Candle, *, now_ms: int | None = None) -> Candle:
             issues.append("low inconsistente")
         if candle.high + 1e-9 < candle.low:
             issues.append("high < low")
-    if candle.volume is None or candle.volume < 0 or candle.volume != candle.volume:
+    if not _finite_nonnegative(candle.volume):
         issues.append("volume inválido")
     ok = not issues
     return Candle(
@@ -98,6 +99,14 @@ def check_integrity(candle: Candle, *, now_ms: int | None = None) -> Candle:
 
 def _finite_positive(value: float) -> bool:
     return value is not None and value == value and value > 0 and abs(value) != float("inf")
+
+
+def _finite_nonnegative(value: float) -> bool:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number) and number >= 0
 
 
 def session_day(open_time_ms: int) -> str:

@@ -60,6 +60,7 @@ def parse_ws_message(raw: str) -> dict | None:
                 "low": float(payload["lowPrice"]),
                 "close": float(payload["closePrice"]),
                 "volume": float(payload.get("volume") or 0),
+                "volume_present": payload.get("volume") is not None and payload.get("volume") != "",
                 "processed_at": payload.get("processedAt"),
                 "provider": payload.get("provider"),
             }
@@ -87,7 +88,11 @@ def rest_candle(row: dict, symbol: str, interval: str, received_at_ms: int) -> C
         high=float(row["highPrice"]),
         low=float(row["lowPrice"]),
         close=float(row["closePrice"]),
-        volume=float(row.get("volume") or 0),
+        volume=(
+            float(row["volume"])
+            if row.get("volume") is not None and row.get("volume") != ""
+            else float("nan")
+        ),
         source="REST_HISTORICAL",
         received_at_ms=received_at_ms,
     )

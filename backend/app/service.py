@@ -23,6 +23,7 @@ from .evolution import Evolution
 from .scanner import Scanner
 from .filter_monitor import settle_due_filter_observations
 from .xglobal import XGlobalSocket, fetch_candles, fetch_symbols_metadata
+from .volume_diagnostics import VolumeDiagnostics
 
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
@@ -75,6 +76,7 @@ class Hub:
         self._last_live_score = 0.0
         self.last_heartbeat_ms = 0
         self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
+        self.volume_diagnostics = {symbol: VolumeDiagnostics() for symbol in ASSETS}
         self.status = "PARADO"
         self.last_rx = {}
         self.decisions = {}
@@ -146,6 +148,11 @@ class Hub:
     def on_price(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
         self.last_rx[symbol] = received_at_ms
+        self.volume_diagnostics[symbol].observe(
+            int(micro["time_ms"]),
+            micro.get("volume") if micro.get("volume_present", True) else None,
+            int(received_at_ms)
+        )
         closed = self.builders[symbol].update(micro, received_at_ms)
         self._emit_tick(micro, received_at_ms)
         stored = [candle for candle in closed if self.store.insert_candle(candle)]
@@ -593,9 +600,12 @@ class Hub:
             raise
         finally:
             self._stop_scan = True
-            ping.cancel()
+            pending = [ping]
             if feed is not None:
-                feed.cancel()
+                pending.append(feed)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _feed(self) -> None:
         self.started_at_ms = int(time.time() * 1000)
@@ -610,8 +620,11 @@ class Hub:
         self._stop_scan = True
         if self.socket:
             self.socket.stop()
-        if self.task:
-            self.task.cancel()
+        task = self.task
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.task = None
         self.status = "PARADO"
 
     def monitoring(self) -> dict:
@@ -661,6 +674,7 @@ class Hub:
             "artifact_present": not self.artifact.get("missing", False),
             "protocol": self.artifact.get("protocol_sha256"),
             "forming": {s: b.snapshot_forming() for s, b in self.builders.items()},
+            "volume_diagnostics": {s: d.snapshot() for s, d in self.volume_diagnostics.items()},
             "probabilities": self.probability_panel(self.interval),
             "experimental": self.experimental.state(),
             "auto": self.auto.state(),
