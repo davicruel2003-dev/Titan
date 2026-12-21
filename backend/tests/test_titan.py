@@ -133,6 +133,41 @@ def test_pending_decisions_resolve_at_exact_horizon_without_paper_trade(tmp_path
     assert store.open_trades() == []
 
 
+def test_pending_aguardar_decision_resolves_as_non_directional(tmp_path):
+    store = Store(tmp_path / "no-signal.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    decision_id = store.add_decision({
+        "decided_at_ms": start + 600,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 1,
+        "signal": "AGUARDAR",
+        "features": {},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    entry_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100, 101, 99, 100, 1,
+        "LIVE_WS", start,
+    ))
+    exit_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000, 100, 103, 99, 103, 1,
+        "LIVE_WS", start + 5 * 60_000,
+    ))
+    assert store.insert_candle(entry_candle)
+    assert store.insert_candle(exit_candle)
+    later = Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000, 103, 104, 102, 104, 1,
+        "LIVE_WS", start + 7 * 60_000,
+    )
+    assert resolve_due_decisions(store, later) == 1
+    row = store.recent_decisions(1)[0]
+    assert row["id"] == decision_id
+    assert row["outcome"] == "sem_sinal"
+    assert row["close_at_horizon"] == 103.0
+
+
 def test_pending_decision_is_not_resolved_when_entry_price_is_stale(tmp_path):
     store = Store(tmp_path / "stale-entry.db")
     start = 1_700_000_000_000
