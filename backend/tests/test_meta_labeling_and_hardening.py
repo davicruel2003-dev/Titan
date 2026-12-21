@@ -214,6 +214,9 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
     opened_syms = {t["symbol"] for t in hub.store.open_auto_trades()}
     assert ASSETS[0] not in opened_syms
     assert opened_syms == {ASSETS[1], ASSETS[2], ASSETS[3]}, [
+        (row.get("symbol"), row.get("state"), row.get("reason"), row.get("meta_decision"), row.get("meta_reason"))
+        for row in report.get("ranked", [])
+    ], [
         (row.get("symbol"), row.get("state"), row.get("reason"), row.get("fresh"))
         for row in report.get("ranked", [])
     ]
@@ -535,14 +538,21 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     }
     bal_before = float(hub.store.auto_account()["balance"])
     gate = evaluate_meta_label(symbol=sym, direction="COMPRA", frames_by_tf={"1m": hub._frames(sym, "1m")}, primary_prob=0.85)
-    hub.scanner.scan(hub, now, force=True)
+    live_frames = hub._frames(sym, "1m")
+    assert has_contiguous_tail(live_frames, "1m", 30)
+    assert live_frames[-1].source == "LIVE_WS"
+    assert -5_000 <= now - (live_frames[-1].open_time_ms + 60_000) <= 120_000
+    report = hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
     # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
     settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
-    assert shadow and shadow[0]["stage"] == "VETOED_META"
+    assert shadow and shadow[0]["stage"] == "VETOED_META", [
+        (row.get("symbol"), row.get("state"), row.get("reason"), row.get("meta_decision"), row.get("meta_reason"))
+        for row in report.get("ranked", [])
+    ]
     assert "VOL_SPREAD_STRETCHED" in shadow[0]["veto_reason"]
     assert rep["volatility_spread_blocks"]["count"] >= 1
     assert rep["volatility_spread_blocks"]["losses_avoided"] >= 1
