@@ -110,7 +110,7 @@ def test_ingest_settled_uses_closed_history_and_unique_trade_identity(tmp_path):
     store = Store(tmp_path / "ingest.db")
     evo = Evolution(store)
     symbol = "BTCUSDT.OTC"
-    opened = 1_700_000_000_000
+    opened = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
     for interval, bar_ms in (("1m", 60_000), ("5m", 300_000)):
         for offset, close in ((-bar_ms, 99.0), (0, 105.0)):
             candle = Candle(
