@@ -22,12 +22,16 @@ def role_cards() -> list[dict]:
     return data if isinstance(data, list) else []
 
 
-def _card_weight(card: dict, regime: str, stats: dict) -> float:
+def _card_weight(card: dict, regime: str, stats: dict, expiry: str | None = None) -> float:
     learned = []
+    timeframe = str(expiry or "").split(":")[0] or None
     for tool_id in card.get("tools") or []:
-        stat = stats.get((tool_id, regime))
+        stat = stats.get((tool_id, regime, timeframe)) if timeframe else None
+        if stat is None:
+            stat = stats.get((tool_id, regime))
         if stat and stat.get("n_oos", 0) >= 20 and stat.get("wilson_lb") is not None:
-            learned.append(float(stat["wilson_lb"]))
+            lower_bound = float(stat["wilson_lb"])
+            learned.append(min(0.5, lower_bound) if stat.get("drift_detected") else lower_bound)
     if learned:
         return sum(learned) / len(learned)
     return float(card.get("default_weight") or 1.0)
@@ -63,7 +67,7 @@ def _agent_votes(cards: list[dict], ctx: dict, stats: dict, wilson_lb, model_sid
     edge = expectancy(wilson_lb)
     votes = []
     for card in cards:
-        weight = _card_weight(card, regime, stats)
+        weight = _card_weight(card, regime, stats, ctx.get("expiry"))
         agent_id = card["id"]
         if agent_id == "expectativa":
             if edge is None or model_side is None:
@@ -153,7 +157,8 @@ def run_protocol(snapshot: dict) -> dict:
     p_up = snapshot.get("p_up")
     threshold = float(snapshot.get("threshold") or 0.55)
     model_side = _model_side(p_up, threshold)
-    ctx = describe(rows, symbol=symbol, expiry="1m", method="protocolo", direction=model_side, stats=stats)
+    primary_interval = str(snapshot.get("primary_interval") or "1m")
+    ctx = describe(rows, symbol=symbol, expiry=primary_interval, method="protocolo", direction=model_side, stats=stats)
     votes = _agent_votes(cards, ctx, stats, wilson_lb, model_side, p_up)
     chart_votes = [item for item in votes if item["id"] not in ("rede", "expectativa", "risco")]
     side, score = _consensus(chart_votes)
@@ -215,17 +220,12 @@ def run_protocol(snapshot: dict) -> dict:
         veto = veto or risk
     stages.append(_stage("g", "risco", risk is None, risk or "ok"))
 
-    unlocked_paper = bool(snapshot.get("unlocked_paper", False))
     edge = expectancy(wilson_lb)
     margin = float(pause_info.get("margin") or 0.0)
     expectancy_fail = edge is None or edge <= max(0.0, margin)
-    if unlocked_paper and expectancy_fail and model_side is not None:
-        expectancy_fail = False
-        exp_detail = "Modo Operação Liberada (Paper — sem trava de certificação)"
-    else:
-        if expectancy_fail:
-            veto = veto or ("E<=0" if edge is not None else "sem limite de Wilson")
-        exp_detail = "sem limite de Wilson" if edge is None else f"E={edge:.2f}"
+    if expectancy_fail:
+        veto = veto or ("E<=0" if edge is not None else "sem limite de Wilson")
+    exp_detail = "sem limite de Wilson" if edge is None else f"E={edge:.2f}"
     stages.append(_stage("h", "expectativa", not expectancy_fail, exp_detail))
 
     expiry = _expiry(snapshot.get("probs"), side or model_side)
@@ -248,11 +248,13 @@ def run_protocol(snapshot: dict) -> dict:
         "reason": reason,
         "expiry": expiry,
         "context_key": context_key,
+        "primary_interval": primary_interval,
     }
     return {
         "verdict": verdict,
         "reason": reason,
         "expiry": expiry,
+        "primary_interval": primary_interval,
         "pause": pause_info,
         "consensus": score,
         "agreeing": sum(1 for item in votes if item["vote"] != ABSTAIN and ((item["vote"] == BUY and side == "COMPRA") or (item["vote"] == SELL and side == "VENDA"))),

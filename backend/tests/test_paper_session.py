@@ -5,7 +5,7 @@ import base64
 from fastapi.testclient import TestClient
 
 from app.candles import Candle
-from app.chart_tools import describe, registry, select_tools
+from app.chart_tools import describe, registry, select_tools, tool_attribution_report, usefulness
 from app.evolution import MIN_SHADOW, Evolution
 from app.main import build_app
 from app.paper_session import start_session
@@ -106,6 +106,7 @@ def test_rsi_is_set_aside_in_a_trend_and_the_registry_covers_the_chart():
     assert described["pattern"] == "martelo"
     assert described["context_key"].endswith("|martelo")
     assert "body_range" in described["features"]
+    assert all("directional_signal" in tool for tool in described["tools"])
 
 
 def test_simulate_archives_and_settles_real_closes(tmp_path):
@@ -133,6 +134,7 @@ def test_simulate_archives_and_settles_real_closes(tmp_path):
     )
     kept = len(store.all_decisions())
     start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    store.insert_candle(_candle("BTCUSDT.OTC", start - 60_000, 9.8))
     store.insert_candle(_candle("BTCUSDT.OTC", start, 10))
     store.insert_candle(_candle("BTCUSDT.OTC", start + 60_000, 11))
     _decision(store, "BTCUSDT.OTC", start + 1_000, "COMPRA")
@@ -191,3 +193,182 @@ def test_simulate_endpoint_keeps_auth_and_renames_the_button(tmp_path, monkeypat
         assert "O modelo leu" in script
         csv_response = client.get("/api/auto/decisions.csv", headers=_auth())
         assert csv_response.text.splitlines()[0].startswith("decided_at_ms,symbol,")
+
+
+def test_replay_uses_decision_price_and_post_expiry_closed_candle_only(tmp_path):
+    store = Store(tmp_path / "no-lookahead.db")
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    # A decisão ocorre 10s após a abertura. O fechamento da vela atual é futuro
+    # em relação à decisão e não pode ser usado como preço de entrada.
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 11.0, open_=10.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", start + 60_000, 11.2, open_=11.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", start + 120_000, 11.0, open_=11.2))
+    decision_id = store.add_decision(
+        {
+            "decided_at_ms": start + 10_000,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "COMPRA",
+            "p_up": 0.7,
+            "p_down": 0.3,
+            "features": {},
+            "votes": [],
+            "provenance": "REST_HISTORICAL",
+            "close_at_decision": 11.5,
+        }
+    )
+    report = start_session(_hub(store), start + 200_000)
+    assert report["trades"] == 1
+    assert report["losses"] == 1
+    sample = store.learning_samples()[0]
+    assert sample["entry_close"] == 11.5
+    assert sample["exit_close"] == 11.2
+    assert sample["features"]["n"] == 0  # a vela ainda aberta não entra nas features históricas
+    assert sample["features"]["decision_id"] == decision_id
+    assert sample["features"]["exit_close_at_ms"] == start + 120_000
+    assert sample["trade_key"].startswith(f"decision:{decision_id}|")
+
+
+def test_tool_attribution_measures_individual_direction_not_causality():
+    samples = [
+        {
+            "recorded_at_ms": 100,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m:1",
+            "direction": "COMPRA",
+            "result": "WIN",
+            "regime": "trend",
+            "pattern": "impulso",
+            "context_key": "ctx-a",
+            "entry_close": 100.0,
+            "exit_close": 101.0,
+            "features": {
+                "regime": "trend",
+                "tools": [
+                    {"id": "ema", "directional_signal": "COMPRA"},
+                    {"id": "rsi", "directional_signal": "VENDA"},
+                ],
+            },
+        },
+        {
+            "recorded_at_ms": 200,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m:1",
+            "direction": "COMPRA",
+            "result": "LOSS",
+            "regime": "trend",
+            "pattern": "impulso",
+            "context_key": "ctx-a",
+            "entry_close": 100.0,
+            "exit_close": 99.0,
+            "features": {
+                "regime": "trend",
+                "tools": [
+                    {"id": "ema", "directional_signal": "COMPRA"},
+                    {"id": "rsi", "directional_signal": "VENDA"},
+                ],
+            },
+        },
+    ]
+    report = tool_attribution_report(samples)
+    ema = next(row for row in report["by_tool"] if row["tool"] == "ema")
+    rsi = next(row for row in report["by_tool"] if row["tool"] == "rsi")
+    assert ema["samples"] == 2 and ema["wins"] == 1 and ema["losses"] == 1
+    assert rsi["samples"] == 2 and rsi["wins"] == 1 and rsi["losses"] == 1
+    loss = report["loss_audit"][0]
+    assert loss["aligned_tools"] == ["ema"]
+    assert loss["opposing_tools"] == ["rsi"]
+    assert loss["causal_claim"] is False
+    assert "associação observacional" in report["causality"]
+    first_page = tool_attribution_report(samples, loss_limit=1, loss_offset=0)
+    next_page = tool_attribution_report(samples, loss_limit=1, loss_offset=1)
+    assert first_page["loss_audit_total"] == 1
+    assert len(first_page["loss_audit"]) == 1
+    assert next_page["loss_audit"] == []
+
+
+def test_replay_does_not_deduplicate_distinct_decisions_on_same_bar(tmp_path):
+    store = Store(tmp_path / "distinct-decisions.db")
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    for offset, close in ((0, 10.5), (60_000, 10.7), (120_000, 10.9), (180_000, 11.0)):
+        store.insert_candle(_candle("BTCUSDT.OTC", start + offset, close))
+    first_id = store.add_decision(
+        {
+            "decided_at_ms": start,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "COMPRA",
+            "features": {},
+            "votes": [],
+            "provenance": "REST_HISTORICAL",
+            "close_at_decision": 10.0,
+        }
+    )
+    second_id = store.add_decision(
+        {
+            "decided_at_ms": start,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 2,
+            "signal": "COMPRA",
+            "features": {},
+            "votes": [],
+            "provenance": "REST_HISTORICAL",
+            "close_at_decision": 10.0,
+        }
+    )
+    report = start_session(_hub(store), start + 240_000)
+    assert report["trades"] == 2
+    keys = {sample["trade_key"] for sample in store.learning_samples()}
+    assert f"decision:{first_id}|BTCUSDT.OTC|1m|1" in keys
+    assert f"decision:{second_id}|BTCUSDT.OTC|1m|2" in keys
+
+
+def test_tool_usefulness_is_independent_time_split_and_detects_drift():
+    samples = []
+    for i in range(100):
+        samples.append({
+            "recorded_at_ms": i + 1,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "1m:1",
+            "direction": "COMPRA",
+            "result": "WIN" if i < 70 else "LOSS",
+            "regime": "trend",
+            "features": {"regime": "trend", "tools": [{"id": "ema", "directional_signal": "COMPRA"}]},
+        })
+    for i in range(100):
+        samples.append({
+            "recorded_at_ms": 101 + i,
+            "symbol": "BTCUSDT.OTC",
+            "expiry": "5m:1",
+            "direction": "COMPRA",
+            "result": "WIN",
+            "regime": "trend",
+            "features": {"regime": "trend", "tools": [{"id": "ema", "directional_signal": "COMPRA"}]},
+        })
+    stats = usefulness(samples)
+    one_minute = stats[("ema", "trend", "1m")]
+    five_minute = stats[("ema", "trend", "5m")]
+    assert one_minute["n_train"] == 70 and one_minute["n_oos"] == 30
+    assert one_minute["drift_detected"] is True
+    assert five_minute["drift_detected"] is False
+    features = {"ema_spread": 0.2}
+    one_minute_tools = select_tools("trend", features, stats, expiry="1m")
+    five_minute_tools = select_tools("trend", features, stats, expiry="5m")
+    ema_1m = next(tool for tool in one_minute_tools if tool["id"] == "ema")
+    ema_5m = next(tool for tool in five_minute_tools if tool["id"] == "ema")
+    assert ema_1m["state"] == "ignorada"
+    assert "degradação" in ema_1m["why"]
+    assert ema_5m["state"] == "usada"
+
+
+def test_usefulness_ignores_legacy_agreement_only_samples():
+    legacy = [{
+        "recorded_at_ms": 1,
+        "direction": "COMPRA",
+        "result": "WIN",
+        "features": {"regime": "trend", "tools_used": ["ema"]},
+    }]
+    assert usefulness(legacy) == {}

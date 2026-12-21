@@ -1,7 +1,7 @@
 """O protocolo tem uma ordem só. Veto não abre operação, e o resultado volta para todos."""
 
 from app.auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE, UNCERTIFIED_LABEL
-from app.decision_protocol import ORDER, record_feedback, role_cards, run_protocol
+from app.decision_protocol import ORDER, _card_weight, record_feedback, role_cards, run_protocol
 from app.safety import PAPER_ONLY, REAL_ORDERS
 from app.store import Store
 
@@ -110,7 +110,15 @@ def test_feedback_updates_every_component(tmp_path):
         "pattern": "corpo",
         "context_key": key,
         "reason": "perda",
-        "features": {"regime": "trend", "tools_used": ["ema", "trendline"], "pattern": "corpo"},
+        "features": {
+            "regime": "trend",
+            "tools_used": ["ema", "trendline"],
+            "tools": [
+                {"id": "ema", "directional_signal": "COMPRA"},
+                {"id": "trendline", "directional_signal": "COMPRA"},
+            ],
+            "pattern": "corpo",
+        },
         "entry_close": 100,
         "exit_close": 99,
     })
@@ -121,3 +129,34 @@ def test_feedback_updates_every_component(tmp_path):
     assert report["pause"]["paused"] is True
     assert report["pause"]["reason"].startswith("PAUSA:")
     assert PAPER_ONLY == "ACTIVE" and REAL_ORDERS == 0
+
+def test_unlocked_mode_cannot_bypass_negative_expectancy():
+    result = run_protocol(_base(wilson_lb=0.4, unlocked_paper=True))
+    assert result["verdict"] == "AGUARDAR"
+    expectancy_stage = next(stage for stage in result["trace"]["stages"] if stage["id"] == "h")
+    assert expectancy_stage["pass"] is False
+    assert expectancy_stage["detail"] == "E=-0.28"
+
+
+def test_protocol_records_the_primary_timeframe():
+    result = run_protocol(_base(primary_interval="15m"))
+    assert result["trace"]["primary_interval"] == "15m"
+
+
+
+def test_agent_card_weight_penalizes_recent_tool_drift_per_timeframe():
+    card = {"tools": ["ema"], "default_weight": 1.0}
+    stats = {
+        ("ema", "trend", "1m"): {
+            "n_oos": 30,
+            "wilson_lb": 0.82,
+            "drift_detected": True,
+        },
+        ("ema", "trend", "5m"): {
+            "n_oos": 30,
+            "wilson_lb": 0.82,
+            "drift_detected": False,
+        },
+    }
+    assert _card_weight(card, "trend", stats, "1m") == 0.5
+    assert _card_weight(card, "trend", stats, "5m") == 0.82

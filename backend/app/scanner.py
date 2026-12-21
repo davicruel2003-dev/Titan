@@ -121,6 +121,38 @@ def _best_expiry(probs: dict[str, float | None], side: str) -> tuple[str | None,
     return best_interval, best_ev
 
 
+def select_primary_timeframe(
+    probs: dict[str, float | None],
+    thresholds: dict[str, float],
+    live_flags: dict[str, bool],
+) -> tuple[str | None, float | None, float, str | None]:
+    """Escolhe direção apenas com concordância de pelo menos 2 previsões MTF ao vivo."""
+    votes: list[tuple[str, str, float, float]] = []
+    for interval in ("1m", "5m", "15m"):
+        raw = probs.get(interval)
+        if not live_flags.get(interval) or raw is None:
+            continue
+        p_up = float(raw)
+        threshold = float(thresholds.get(interval, 0.55))
+        if p_up >= threshold and p_up >= 0.5:
+            votes.append((interval, "COMPRA", p_up, threshold))
+        elif (1.0 - p_up) >= threshold and p_up < 0.5:
+            votes.append((interval, "VENDA", p_up, threshold))
+    buys = [vote for vote in votes if vote[1] == "COMPRA"]
+    sells = [vote for vote in votes if vote[1] == "VENDA"]
+    if len(buys) >= 2 and len(buys) > len(sells):
+        aligned = buys
+        side = "COMPRA"
+    elif len(sells) >= 2 and len(sells) > len(buys):
+        aligned = sells
+        side = "VENDA"
+    else:
+        return None, None, 0.55, None
+    # A timeframe com maior margem acima do próprio limiar define a probabilidade-base.
+    primary = max(aligned, key=lambda vote: (abs(vote[2] - 0.5) - (vote[3] - 0.5), ("1m", "5m", "15m").index(vote[0])))
+    return primary[0], primary[2], primary[3], side
+
+
 class Scanner:
     def __init__(self) -> None:
         self.last: dict | None = None
@@ -180,7 +212,9 @@ class Scanner:
         meta = item.get("meta_gate") or {}
         cert = item.get("cert_lock") or {}
         verdict = decision.get("verdict")
-        p_up = (item.get("probs") or {}).get("1m")
+        p_up = (decision.get("trace") or {}).get("nn_p")
+        if p_up is None:
+            p_up = (item.get("probs") or {}).get("1m")
         side = verdict if verdict in ("COMPRA", "VENDA") else ("COMPRA" if (p_up or 0.5) >= 0.5 else "VENDA")
         expiry = decision.get("expiry") or ("5m" if is_sniper else "1m")
         vetoed = meta.get("meta_decision") == "VETO"
@@ -355,16 +389,19 @@ class Scanner:
         is_sniper: bool = False,
     ) -> dict:
         probs: dict[str, float | None] = {}
-        threshold = 0.55
+        thresholds: dict[str, float] = {}
+        live_flags: dict[str, bool] = {}
         market_closed = False
         for interval, panel in panels.items():
             found = next((row for row in panel.get("rows") or [] if row.get("symbol") == symbol), {})
             if found.get("marketClosed") or found.get("market_closed"):
                 market_closed = True
+            is_live = bool(found.get("live_probability"))
             raw = found.get("p_up")
-            probs[interval] = None if raw is None else float(raw)
-            if interval == "1m" and found.get("threshold") is not None:
-                threshold = float(found["threshold"])
+            # O scanner não pode escolher prazo com uma probabilidade histórica congelada.
+            probs[interval] = None if raw is None or not is_live else float(raw)
+            thresholds[interval] = float(found.get("threshold") or 0.55)
+            live_flags[interval] = is_live
         closed_set = getattr(hub, "market_closed_symbols", None) or set()
         if symbol in closed_set:
             market_closed = True
@@ -382,22 +419,25 @@ class Scanner:
         if forming and forming.get("close"):
             price = float(forming["close"])
         if price is not None:
-            settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
+            settle_due_filter_observations(hub.store, symbol=symbol, now_ms=int(now_ms))
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
-        row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
+        primary_interval, primary_p_up, threshold, primary_side = select_primary_timeframe(probs, thresholds, live_flags)
+        primary_row = next((item for item in (panels.get(primary_interval or "1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
+        tool_frames = frames_by_tf.get(primary_interval or "1m") or frames_by_tf.get("1m") or []
         tool_rows = [
             {"open": candle.open, "high": candle.high, "low": candle.low, "close": candle.close, "volume": candle.volume}
-            for candle in (hub._frames(symbol, "1m")[-80:])
+            for candle in tool_frames[-80:]
         ]
         decision = run_protocol({
             "symbol": symbol,
             "rows": tool_rows,
             "stats": getattr(hub, "_tool_stats", None) or {},
-            "wilson_lb": wilson_lower(row1),
-            "p_up": probs.get("1m"),
+            "wilson_lb": wilson_lower(primary_row),
+            "p_up": primary_p_up,
             "threshold": threshold,
+            "primary_interval": primary_interval,
             "probs": probs,
             "enabled": enabled,
             "fresh": fresh,
@@ -408,18 +448,21 @@ class Scanner:
             "balance": float(hub.auto.store.auto_account().get("balance") or 0),
             "max_open": max_open,
             "market_closed": market_closed,
-            "unlocked_paper": bool(enabled),
+            # Não permitir que o modo automático contorne o veto de expectativa estatística.
+            "unlocked_paper": False,
             "blocked_keys": evo.blocked_keys() if evo is not None else set(),
             "loss_context_key": (getattr(hub, "_loss_context", {}) or {}).get(symbol),
         })
         if not hasattr(hub, "_tool_context"):
             hub._tool_context = {}
         hub._tool_context[symbol] = {"context_key": decision["trace"].get("context_key")}
-        p_up_1m = probs.get("1m")
-        rank_prob = None if p_up_1m is None else max(float(p_up_1m), 1.0 - float(p_up_1m))
+        p_up_primary = primary_p_up
+        rank_prob = None if p_up_primary is None else max(float(p_up_primary), 1.0 - float(p_up_primary))
         consensus = decision.get("consensus")
         confidence = None if rank_prob is None else abs(rank_prob - 0.5) * 2.0 * float(consensus or 0.0)
-        candidate_dir = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
+        # O meta-labeling é calculado em paralelo ao protocolo: um veto anterior
+        # não pode apagar a leitura independente de risco/volatilidade do candidato.
+        candidate_dir = primary_side if primary_side in ("COMPRA", "VENDA") else None
         sniper_expiry_eval = None
         if is_sniper:
             sniper_expiry_eval = select_sniper_expiry(
@@ -430,12 +473,12 @@ class Scanner:
             )
             chosen_exp = sniper_expiry_eval.get("selected_expiry") or "5m"
             primary_meta_tf = chosen_exp if len(frames_by_tf.get(chosen_exp) or []) >= 25 else "1m"
-            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else p_up_1m
+            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else primary_p_up
             cert_lock = sniper_expiry_eval.get("selected_cert_lock")
         else:
             chosen_exp = decision.get("expiry") or "1m"
             primary_meta_tf = chosen_exp if chosen_exp in frames_by_tf else "1m"
-            meta_prob = p_up_1m
+            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else primary_p_up
             cert_frames = frames_by_tf.get(chosen_exp) or hub._frames(symbol, chosen_exp) or frames_by_tf.get("1m") or []
             cert_lock = evaluate_certification_lock(
                 symbol=symbol,
@@ -457,6 +500,9 @@ class Scanner:
             "symbol": symbol,
             "probs": probs,
             "threshold": threshold,
+            "primary_interval": primary_interval,
+            "primary_probability": primary_p_up,
+            "meta_direction": candidate_dir,
             "price": price,
             "fresh": fresh,
             "paused": paused,
@@ -536,6 +582,37 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
+        # Registra vetos do meta-filtro mesmo quando outro estágio do protocolo
+        # já colocou o veredito em AGUARDAR. Isso permite medir, sem abrir ordens,
+        # quais filtros realmente evitam perdas no forward test.
+        meta_direction = item.get("meta_direction")
+        if (
+            enabled
+            and not market_closed
+            and fresh
+            and price is not None
+            and meta_direction in ("COMPRA", "VENDA")
+            and not direction
+            and meta_gate.get("meta_decision") == "VETO"
+        ):
+            vol_reason = meta_gate.get("reason") or "veto do meta-labeling"
+            record_filter_observation(
+                hub.store,
+                decided_at_ms=int(now_ms),
+                symbol=symbol,
+                timeframe=item.get("primary_interval") or "1m",
+                direction=meta_direction,
+                stage="VETOED_META",
+                veto_reason=vol_reason,
+                meta_label_score=meta_gate.get("meta_label_score"),
+                mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                regime_state=meta_gate.get("regime_state"),
+                cert_positive=cert_lock.get("certified_positive"),
+                cert_expectancy=cert_lock.get("backtest_expectancy"),
+                entry_close=price,
+                horizon=1,
+                trade_id=None,
+            )
         if enabled and market_closed and price is not None:
             record_filter_observation(
                 hub.store,
@@ -652,8 +729,11 @@ class Scanner:
             "sniper_gate": sniper_gate,
             "sniper_selected_expiry": sniper_selected_expiry,
             "statistical_seal": STATISTICAL_SEAL,
-            "p_up": p_up_1m,
-            "p_down": None if p_up_1m is None else 1.0 - float(p_up_1m),
+            "p_up": item.get("primary_probability"),
+            "p_down": None if item.get("primary_probability") is None else 1.0 - float(item["primary_probability"]),
+            "p_up_1m": p_up_1m,
+            "primary_interval": item.get("primary_interval"),
+            "primary_probability": item.get("primary_probability"),
             "probability": item["rank_prob"],
             "confidence": item["confidence"],
             "p_up_by_expiry": probs,

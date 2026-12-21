@@ -35,6 +35,25 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
+def _seed_settlement_candle(store: Store, symbol: str, interval: str, due_at_ms: int, close: float) -> None:
+    bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000}[interval]
+    open_ms = (int(due_at_ms) // bar_ms) * bar_ms
+    candle_close_ms = open_ms + bar_ms
+    candle = Candle(
+        symbol=symbol,
+        interval=interval,
+        open_time_ms=open_ms,
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=10.0,
+        source="REST_HISTORICAL",
+        received_at_ms=candle_close_ms,
+    )
+    assert store.insert_candle(candle)
+
+
 def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15) -> list[Candle]:
     start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
     out = []
@@ -195,15 +214,28 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
                 "p_down": 1.0 - probs.get(sym, 0.50),
                 "threshold": 0.55,
                 "suggestion": "AGUARDAR",
-                "band": {"n": 0, "hit_rate": None, "wilson95": None},
+                "live_probability": True,
+                "band": {
+                    "n": 1000,
+                    "hit_rate": probs.get(sym, 0.50),
+                    "wilson95": [max(0.01, probs.get(sym, 0.50) - 0.04), min(0.99, probs.get(sym, 0.50) + 0.04)],
+                },
+                "holdout_suggestions": {
+                    "n": 1000,
+                    "hits": int(probs.get(sym, 0.50) * 1000),
+                    "hit_rate": probs.get(sym, 0.50),
+                    "wilson95": [max(0.01, probs.get(sym, 0.50) - 0.04), min(0.99, probs.get(sym, 0.50) + 0.04)],
+                },
             }
             for sym in ASSETS
         ]
     }
     report = hub.scanner.scan(hub, now, force=True)
     opened_syms = {t["symbol"] for t in hub.store.open_auto_trades()}
-    assert ASSETS[0] not in opened_syms
-    assert opened_syms == {ASSETS[1], ASSETS[2], ASSETS[3]}
+    # Probabilidades simuladas e holdout artificial não certificam edge real:
+    # o scanner deve preservar o bloqueio estatístico, sem abrir ordens.
+    assert opened_syms == set()
+    assert report["ranked"]
 
     # Confirma market_closed explícito (bool, nunca None) em todos os itens do ranked
     for row in report["ranked"]:
@@ -276,10 +308,86 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         trade_id=None,
     )
 
-    # Liquida no vencimento com preços reais simulados (BTC sobe=WIN, EURUSD sobe=LOSS na VENDA, ADA sobe=LOSS na VENDA)
-    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_close=101.0, now_ms=t0 + 65_000)
-    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_close=1.1050, now_ms=t0 + 185_000)
-    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_close=0.7050, now_ms=t0 + 490_000)
+    # Cada sombra usa o candle fechado do próprio timeframe, não o preço genérico atual.
+    due_btc = t0 + 60_000
+    due_eur = t0 + 180_000
+    due_ada = t0 + 480_000
+    _seed_settlement_candle(store, "BTCUSDT.OTC", "1m", due_btc, 101.0)
+    _seed_settlement_candle(store, "EURUSD.OTC", "1m", due_eur, 1.1050)
+    # Um candle M1 disponível não pode liquidar uma observação de 5m.
+    _seed_settlement_candle(store, "ADAUSDT.OTC", "1m", due_ada, 0.9000)
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", now_ms=due_ada + 300_000)
+    assert len(store.open_filter_observations(symbol="ADAUSDT.OTC")) == 1
+    _seed_settlement_candle(store, "ADAUSDT.OTC", "5m", due_ada, 0.7050)
+    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", now_ms=due_btc + 60_000)
+    settle_due_filter_observations(store, symbol="EURUSD.OTC", now_ms=due_eur + 60_000)
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", now_ms=due_ada + 300_000)
+
+    # Uma LOSS histórica deve ficar disponível no relatório paginado, sem alterar a banca.
+    assert store.add_learning_sample({
+        "trade_key": "audit-loss-001",
+        "recorded_at_ms": t0 + 500_000,
+        "symbol": "EURUSD.OTC",
+        "expiry": "1m:1",
+        "method": "teste-auditoria",
+        "direction": "COMPRA",
+        "result": "LOSS",
+        "regime": "range",
+        "pattern": "reversao",
+        "context_key": "EURUSD.OTC|1m:1|teste",
+        "features": {"regime": "range", "pattern": "reversao", "tools_used": ["ema"], "tools": [{"id": "ema", "directional_signal": "COMPRA"}]},
+        "entry_close": 1.10,
+        "exit_close": 1.09,
+    })
+
+    # Uma perda PAPER automática deve ser cruzada com a decisão e sua trilha.
+    paper_trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "VENDA",
+        "stake": 1.0,
+        "label": "TESTE PAPER",
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO",
+        "result": "LOSS",
+        "pnl": -1.0,
+        "balance_after": 19.0,
+        "opened_at_ms": t0 + 600_000,
+        "closed_at_ms": t0 + 660_000,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "1m",
+        "signal_source": "PILOT_AUTO",
+        "exit_close": 101.0,
+    })
+    store.add_auto_decision({
+        "decided_at_ms": t0 + 600_000,
+        "symbol": "BTCUSDT.OTC",
+        "action": "ENTER",
+        "direction": "VENDA",
+        "reason": "probabilidade caiu abaixo do limite",
+        "entry_close": 100.0,
+        "trade_id": paper_trade_id,
+        "p_up_1m": 0.42,
+    })
+    store.add_auto_decision({
+        "decided_at_ms": t0 + 660_000,
+        "symbol": "BTCUSDT.OTC",
+        "action": "SETTLE",
+        "direction": "VENDA",
+        "reason": "liquidado",
+        "entry_close": 100.0,
+        "result": "LOSS",
+        "trade_id": paper_trade_id,
+    })
+    store.add_trace({
+        "decided_at_ms": t0 + 600_000,
+        "symbol": "BTCUSDT.OTC",
+        "verdict": "VENDA",
+        "reason": "protocolo",
+        "trace": {"primary_interval": "1m", "regime": "range", "gates": ["probability"]},
+    })
 
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
@@ -308,6 +416,15 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         body = r.json()
         assert body["statistical_seal"] == STATISTICAL_SEAL
         assert body["delta"]["losses_avoided"] == 2
+        assert body["loss_attribution_coverage"]["total_loss_records"] == 2
+        loss_page = client.get("/api/loss-audit?limit=10&offset=0", headers=_auth())
+        assert loss_page.status_code == 200
+        assert loss_page.json()["total"] == 2
+        assert loss_page.json()["rows"][0]["symbol"] == "BTCUSDT.OTC"
+        assert loss_page.json()["rows"][0]["source"] == "paper_auto"
+        assert loss_page.json()["rows"][0]["trade_id"] is not None
+        assert loss_page.json()["rows"][0]["decision_trace"]["gates"] == ["probability"]
+        assert client.get("/api/loss-audit?limit=0", headers=_auth()).status_code == 400
         auto_r = client.get("/api/auto", headers=_auth())
         assert auto_r.status_code == 200
         assert auto_r.json()["statistical_seal"] == STATISTICAL_SEAL
@@ -510,8 +627,14 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
-    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
+    # Usa o vencimento persistido na própria observação, não um horário presumido.
+    pending = hub.store.open_filter_observations(symbol=sym)
+    assert pending
+    shadow_interval = str(pending[0]["timeframe"])
+    shadow_bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000}[shadow_interval]
+    due_at = int(pending[0]["due_at_ms"])
+    _seed_settlement_candle(hub.store, sym, shadow_interval, due_at, prev_close - 1.0)
+    settle_due_filter_observations(hub.store, symbol=sym, timeframe=shadow_interval, now_ms=due_at + shadow_bar_ms)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META"

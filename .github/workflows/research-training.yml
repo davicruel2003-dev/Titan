@@ -1,0 +1,68 @@
+name: Pesquisa e treinamento histórico do TITAN
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Dias de histórico M1 a solicitar (10 a 180)"
+        required: true
+        default: "60"
+        type: string
+  push:
+    branches:
+      - fix/accuracy-timeframes-2026-12-20
+    paths:
+      - "backend/research/**"
+      - "backend/app/probability.py"
+      - "backend/app/features.py"
+      - ".github/workflows/research-training.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: titan-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Preparar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Instalar dependências mínimas de pesquisa
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-research.txt
+
+      - name: Baixar candles históricos M1
+        working-directory: backend
+        env:
+          HISTORY_DAYS: ${{ github.event.inputs.days || '60' }}
+        run: python -m research.download --days "$HISTORY_DAYS"
+
+      - name: Auditar dados e treinar probabilidades
+        working-directory: backend
+        run: python -m research.run_probabilities
+
+      - name: Guardar dados e relatórios da pesquisa
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: titan-research-${{ github.run_number }}
+          path: |
+            backend/data/m1.npz
+            backend/artifacts/auditoria-dados-v1.json
+            backend/artifacts/probabilidades-v1.json
+          if-no-files-found: warn
+          retention-days: 14

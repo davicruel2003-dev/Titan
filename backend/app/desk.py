@@ -35,16 +35,21 @@ def expectancy(lower: float | None, payout: float | None = ASSUMED_PAYOUT_RATE) 
 
 
 def wilson_lower(row: dict | None) -> float | None:
+    """Limite inferior do acerto direcional no holdout independente.
+
+    Não usa band (frequência de alta em uma faixa de probabilidade) nem
+    walk-forward agregado como substituto do holdout. O holdout já contabiliza
+    corretamente acertos de COMPRA e VENDA; se não houver amostra, não há edge.
+    """
     if not row:
         return None
-    for key in ("band", "holdout_suggestions", "walkforward_suggestions"):
-        src = row.get(key) or {}
-        if not int(src.get("n") or 0):
-            continue
-        interval = src.get("wilson95")
-        if interval and interval[0] is not None:
-            return float(interval[0])
-    return None
+    source = row.get("holdout_suggestions") or {}
+    if int(source.get("n") or 0) <= 0:
+        return None
+    interval = source.get("wilson95")
+    if not interval or interval[0] is None:
+        return None
+    return float(interval[0])
 
 
 def risk_block(

@@ -14,6 +14,7 @@ from app.probability import (
     expected_value,
     monte_carlo,
     suggest,
+    suggestion_record_by_fold,
     with_suggestion,
 )
 from app.safety import (
@@ -132,3 +133,74 @@ def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
         assert "localhost" not in script
         assert "window.location" in script
         assert 'protocol === "https:"' in script
+
+
+def test_walkforward_metrics_keep_each_fold_threshold():
+    blocks = [
+        (np.array([0.60, 0.40]), np.array([1.0, 0.0]), 0.55),
+        (np.array([0.60, 0.40]), np.array([1.0, 0.0]), 0.65),
+    ]
+    result = suggestion_record_by_fold(blocks)
+    # O primeiro fold gera duas operações corretas; no segundo, tau=0.65
+    # corretamente impede operações. Aplicar o último tau a todo o passado
+    # apagaria indevidamente os dois resultados do primeiro fold.
+    assert result["n"] == 2
+    assert result["hits"] == 2
+    assert result["hit_rate"] == 1.0
+    assert result["thresholds_by_fold"] == [0.55, 0.65]
+    assert result["threshold_policy"].startswith("limiar selecionado")
+
+
+
+def test_time_gaps_reset_features_and_invalidate_horizon_labels():
+    from app.features import NAMES
+
+    base = 1_700_000_000_000
+    times = np.concatenate([
+        base + np.arange(30, dtype=np.int64) * 60_000,
+        base + (40 + np.arange(25, dtype=np.int64)) * 60_000,
+    ])
+    close = np.linspace(100.0, 110.0, len(times))
+    open_ = np.concatenate(([close[0]], close[:-1]))
+    high = np.maximum(open_, close) * 1.001
+    low = np.minimum(open_, close) * 0.999
+    volume = np.full(len(times), 5.0)
+    matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=60_000)
+    ret20 = matrix[:, NAMES.index("ret_20")]
+    labels = vertical_labels(close, 1, times=times, bar_ms=60_000)
+    assert np.isnan(ret20[30:50]).all()
+    assert np.isfinite(ret20[50])
+    assert np.isfinite(labels[28])
+    assert np.isnan(labels[29])
+    assert np.isfinite(labels[30])
+
+
+def test_research_data_audit_rejects_bad_ohlcv_and_counts_missing_bars(tmp_path, monkeypatch):
+    from app.safety import ASSETS
+    from research import run_probabilities
+
+    monkeypatch.setattr(run_probabilities, "MIN_CANDLES_PER_ASSET", 2)
+    monkeypatch.setattr(run_probabilities, "MAX_MISSING_1M_BARS", 2)
+    payload = {}
+    for symbol in ASSETS:
+        payload[f"{symbol}_t"] = np.array([0, 60_000, 180_000], dtype=np.int64)
+        payload[f"{symbol}_o"] = np.array([100.0, 101.0, 102.0])
+        payload[f"{symbol}_h"] = np.array([101.0, 102.0, 103.0])
+        payload[f"{symbol}_l"] = np.array([99.0, 100.0, 101.0])
+        payload[f"{symbol}_c"] = np.array([100.5, 101.5, 102.5])
+        payload[f"{symbol}_v"] = np.array([1.0, 1.0, 1.0])
+    # Uma lacuna simples é contabilizada, não preenchida artificialmente.
+    payload[f"{ASSETS[0]}_t"] = np.array([0, 60_000, 600_000], dtype=np.int64)
+    # Candle inválido e timestamps fora de ordem devem bloquear o treino.
+    payload[f"{ASSETS[1]}_h"][1] = 90.0
+    payload[f"{ASSETS[2]}_t"] = np.array([0, 120_000, 60_000], dtype=np.int64)
+    path = tmp_path / "m1.npz"
+    np.savez_compressed(path, **payload)
+    audit = run_probabilities.audit_npz(path)
+    assert audit["symbols"][ASSETS[0]]["missing_1m_bars"] == 8
+    assert audit["symbols"][ASSETS[1]]["invalid_ohlc"] == 1
+    assert audit["symbols"][ASSETS[2]]["non_monotonic_steps"] == 1
+    errors = run_probabilities.data_quality_errors(audit)
+    assert any(ASSETS[0] in error and "lacunas" in error for error in errors)
+    assert any(ASSETS[1] in error and "OHLCV" in error for error in errors)
+    assert any(ASSETS[2] in error and "fora de ordem" in error for error in errors)

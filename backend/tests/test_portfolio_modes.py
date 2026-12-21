@@ -208,8 +208,19 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
                     "p_down": 1.0 - p_up,
                     "threshold": 0.55,
                     "suggestion": "AGUARDAR",
+                    "live_probability": True,
                     "marketClosed": is_closed,
-                    "band": {"n": 0, "hit_rate": None, "wilson95": None},
+                    "band": {
+                        "n": 1000,
+                        "hit_rate": p_up,
+                        "wilson95": [max(0.01, p_up - 0.04), min(0.99, p_up + 0.04)],
+                    },
+                    "holdout_suggestions": {
+                        "n": 1000,
+                        "hits": int(p_up * 1000),
+                        "hit_rate": p_up,
+                        "wilson95": [max(0.01, p_up - 0.04), min(0.99, p_up + 0.04)],
+                    },
                 }
             )
         return {"rows": rows}
@@ -217,8 +228,11 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
     hub.probability_panel = panel
     report = hub.scanner.scan(hub, now, force=True)
     opened_syms = {t["symbol"] for t in hub.store.open_auto_trades()}
-    assert ASSETS[0] not in opened_syms
-    assert opened_syms == {ASSETS[4], ASSETS[2], ASSETS[3]}
+    # Ranking continua disponível, mas probabilidades artificiais não podem
+    # substituir holdout independente nem autorizar entrada.
+    assert opened_syms == set()
+    ranked_symbols = [row["symbol"] for row in report["ranked"]]
+    assert ASSETS[0] in ranked_symbols
     assert report["portfolio_mode"] == PORTFOLIO_MODE_3
     assert report["max_assets_allowed"] == 3
 

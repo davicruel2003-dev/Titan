@@ -7,11 +7,13 @@ liquidando o desfecho hipotético no vencimento com o preço real de fechamento 
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import Any
 
 from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE
 from .meta_labeling import HOLDOUT, STATISTICAL_SEAL, governance_snapshot
+from .chart_tools import tool_attribution_report
 from .protocol import INTERVAL_MS
 from .bucket_quarantine import bucket_quarantine_snapshot
 
@@ -66,23 +68,50 @@ def settle_due_filter_observations(
     store,
     *,
     symbol: str,
-    exit_close: float | None,
     now_ms: int,
     timeframe: str | None = None,
     payout_rate: float = ASSUMED_PAYOUT_RATE,
 ) -> int:
-    """Liquida observações vencidas usando preço real da XGlobal. Impacto ZERO na banca."""
-    if exit_close is None:
-        return 0
+    """Liquida cada sombra no primeiro candle completo do seu próprio timeframe após o vencimento.
+
+    Não reutiliza o preço atual de 1m para observações de 5m/15m. Se não houver
+    candle completo dentro da tolerância de uma barra após o vencimento, mantém
+    a observação pendente em vez de fabricar um resultado com preço atrasado.
+    """
+    from .safety import CANDLE_SOURCES
+
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
+    candle_cache: dict[str, list[dict]] = {}
     for obs in pending:
-        if timeframe and obs.get("timeframe") != timeframe:
+        interval = str(obs.get("timeframe") or "1m")
+        if timeframe and interval != timeframe:
             continue
-        if int(now_ms) < int(obs["due_at_ms"]):
+        bar_ms = INTERVAL_MS.get(interval)
+        if bar_ms is None:
+            continue
+        if interval not in candle_cache:
+            candle_cache[interval] = [
+                row for row in store.candles(symbol, interval)
+                if row.get("source") in CANDLE_SOURCES
+                and bool(row.get("complete"))
+                and bool(row.get("integrity_ok"))
+            ]
+        due_at = int(obs["due_at_ms"])
+        decision_at = int(obs["decided_at_ms"])
+        candidate = next(
+            (
+                row for row in candle_cache[interval]
+                if int(row["open_time_ms"]) >= decision_at - bar_ms
+                and due_at <= int(row["open_time_ms"]) + bar_ms <= due_at + bar_ms
+                and int(row["open_time_ms"]) + bar_ms <= int(now_ms)
+            ),
+            None,
+        )
+        if candidate is None:
             continue
         entry = float(obs["entry_close"])
-        exit_val = float(exit_close)
+        exit_val = float(candidate["close"])
         if exit_val == entry:
             result = "EMPATE"
             pnl = 0.0
@@ -179,6 +208,106 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
     }
 
 
+
+def _loss_audit_samples(store) -> list[dict]:
+    """Une replay histórico a perdas PAPER liquidadas e suas decisões/trilhas."""
+    samples = store.learning_samples()
+    sample_trade_ids = set()
+    sample_fingerprints = set()
+    for sample in samples:
+        features = sample.get("features") or {}
+        if isinstance(features, str):
+            try:
+                features = json.loads(features)
+            except json.JSONDecodeError:
+                features = {}
+        trade_id = sample.get("trade_id") or features.get("trade_id")
+        if trade_id is not None:
+            sample_trade_ids.add(int(trade_id))
+        sample_fingerprints.add((
+            str(sample.get("symbol")),
+            str(sample.get("expiry")),
+            str(sample.get("direction")),
+            int(sample.get("recorded_at_ms") or 0),
+            sample.get("entry_close"),
+            sample.get("exit_close"),
+            sample.get("session_id"),
+        ))
+    decisions = store.auto_decisions()
+    entries = {
+        int(row["trade_id"]): row
+        for row in decisions
+        if row.get("action") == "ENTER" and row.get("trade_id") is not None
+    }
+    traces = {}
+    for row in store.recent_traces(limit=100_000):
+        traces.setdefault(
+            (str(row.get("symbol")), int(row.get("decided_at_ms") or 0)),
+            {"reason": row.get("reason"), "trace": row.get("trace") or {}},
+        )
+    for trade in store.settled_auto_trades():
+        if trade.get("result") != "LOSS" or trade.get("signal_source") == "SIMULACAO":
+            continue
+        trade_id = int(trade["id"])
+        interval = str(trade.get("interval") or "1m")
+        horizon = max(1, int(trade.get("horizon") or 1))
+        trade_fingerprint = (
+            str(trade.get("symbol")),
+            f"{interval}:{horizon}",
+            str(trade.get("direction")),
+            int(trade.get("closed_at_ms") or 0),
+            trade.get("entry_close"),
+            trade.get("exit_close"),
+            trade.get("session_id"),
+        )
+        if trade_id in sample_trade_ids or trade_fingerprint in sample_fingerprints:
+            continue
+        decision = entries.get(trade_id) or {}
+        decision_at = int(decision.get("decided_at_ms") or trade.get("opened_at_ms") or 0)
+        trace_row = traces.get((str(trade.get("symbol")), decision_at), {})
+        trace = trace_row.get("trace") or {}
+        samples.append({
+            "trade_id": trade_id,
+            "source": "paper_auto",
+            "recorded_at_ms": int(trade.get("closed_at_ms") or 0),
+            "symbol": trade["symbol"],
+            "expiry": f"{interval}:{horizon}",
+            "method": str(trade.get("signal_source") or "paper_auto"),
+            "direction": trade.get("direction"),
+            "result": "LOSS",
+            "regime": trace.get("regime") or "desconhecido",
+            "pattern": trace.get("pattern") or "desconhecido",
+            "context_key": None,
+            "reason": decision.get("reason") or trace_row.get("reason") or trade.get("label") or "motivo não registrado",
+            "entry_close": trade.get("entry_close"),
+            "exit_close": trade.get("exit_close"),
+            "features": {
+                "source": "paper_auto",
+                "trade_id": trade_id,
+                "tools": [],
+                "tools_used": [],
+                "decision_trace": trace,
+                "probabilities": {
+                    "p_up_1m": decision.get("p_up_1m"),
+                    "p_up_5m": decision.get("p_up_5m"),
+                    "p_up_15m": decision.get("p_up_15m"),
+                    "p_up_30m": decision.get("p_up_30m"),
+                },
+            },
+        })
+    return samples
+
+
+def build_loss_audit_page(store, *, limit: int = 100, offset: int = 0) -> dict:
+    report = tool_attribution_report(_loss_audit_samples(store), loss_limit=limit, loss_offset=offset)
+    return {
+        "total": report["loss_audit_total"],
+        "limit": limit,
+        "offset": offset,
+        "rows": report["loss_audit"],
+        "causality": report["causality"],
+    }
+
 def build_filter_monitor_report(
     store,
     *,
@@ -189,6 +318,8 @@ def build_filter_monitor_report(
     """Monta o relatório completo Antes vs. Depois por ativo e por timeframe."""
     rows = store.filter_observations(limit=2000)
     overall = _group_report(rows)
+    audit_samples = _loss_audit_samples(store)
+    attribution = tool_attribution_report(audit_samples)
 
     by_asset_rows: dict[str, list[dict]] = defaultdict(list)
     by_tf_rows: dict[str, list[dict]] = defaultdict(list)
@@ -223,6 +354,14 @@ def build_filter_monitor_report(
             "currently_closed_symbols": sorted(set(market_closed_symbols or [])),
         },
         "recent_observations": rows[:30],
+        "tool_attribution": attribution["by_tool"],
+        "loss_audit": attribution["loss_audit"],
+        "loss_attribution_coverage": {
+            "samples_with_directional_tool_signals": attribution["samples_with_directional_tool_signals"],
+            "legacy_or_unscored_samples": attribution["legacy_or_unscored_samples"],
+            "total_loss_records": attribution["loss_audit_total"],
+            "causality": attribution["causality"],
+        },
         "volatility_spread_blocks": {
             "count": len(vol_rows),
             "shadow": _metrics(vol_rows),

@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .candles import session_day
-from .filter_monitor import build_filter_monitor_report
+from .filter_monitor import build_filter_monitor_report, build_loss_audit_page
+from .chart_tools import tool_attribution_report
 from .bridge_routes import build_router as build_bridge_router
 from .http_auth import PasswordGate
 from .probability import monte_carlo
@@ -325,6 +326,12 @@ def build_app(store: Store | None = None) -> FastAPI:
             meta_labeling_snapshot=app.state.hub.auto._latest_meta,
             market_closed_symbols=sorted(getattr(app.state.hub, "market_closed_symbols", None) or set()),
         )
+
+    @app.get("/api/loss-audit")
+    def loss_audit(limit: int = 100, offset: int = 0):
+        if not 1 <= limit <= 500 or offset < 0:
+            raise HTTPException(status_code=400, detail="limite deve ser 1–500 e deslocamento não pode ser negativo")
+        return build_loss_audit_page(app.state.hub.store, limit=limit, offset=offset)
 
     @app.get("/api/auto/decisions.csv")
     def decisions_csv():
