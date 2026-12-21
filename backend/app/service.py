@@ -135,6 +135,9 @@ class Hub:
 
     def on_status(self, status: str) -> None:
         self.status = status
+        if status == "RECONECTANDO":
+            for builder in self.builders.values():
+                builder.discard_forming_after_disconnect()
         self.store.audit("ws_status", {"status": status})
 
     def add_tick_listener(self, fn) -> None:
@@ -187,6 +190,27 @@ class Hub:
     def on_price(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
         self.last_rx[symbol] = received_at_ms
+        audit_clock = getattr(self, "_feed_audit_at", None)
+        if audit_clock is None:
+            audit_clock = self._feed_audit_at = {}
+        now_mono = time.monotonic()
+        if now_mono - audit_clock.get(symbol, 0.0) >= 60.0:
+            store = getattr(self, "store", None)
+            if store is not None:
+                count, tip = store.candle_tip(symbol, "1m")
+                self._audit_safely(
+                    "feed_heartbeat",
+                    {
+                        "symbol": symbol,
+                        "status": getattr(self, "status", "DESCONHECIDO"),
+                        "received_at_ms": int(received_at_ms),
+                        "tick_time_ms": int(micro["time_ms"]),
+                        "stored_m1_count": count,
+                        "stored_m1_tip_ms": tip,
+                        "builder_gap_count": len(self.builders[symbol].gaps),
+                    },
+                )
+            audit_clock[symbol] = now_mono
         self.volume_diagnostics[symbol].observe(
             int(micro["time_ms"]),
             micro.get("volume") if micro.get("volume_present", True) else None,
@@ -214,6 +238,10 @@ class Hub:
         rows = self.store.candles(symbol, "1m")
         m1 = []
         for row in rows:
+            # Não reclassificar registros persistidos como íntegros: respeitar
+            # os marcadores gravados antes de reconstruir/verificar o candle.
+            if not bool(row.get("complete", 1)) or not bool(row.get("integrity_ok", 1)):
+                continue
             candle = Candle(
                 symbol=row["symbol"], interval="1m", open_time_ms=row["open_time_ms"],
                 open=row["open"], high=row["high"], low=row["low"], close=row["close"], volume=row["volume"],
@@ -480,13 +508,23 @@ class Hub:
                 try:
                     candles = await fetch_candles(client, symbol, "1m", start, now)
                 except Exception as exc:
-                    self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+                    self._audit_safely("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
                     continue
                 await asyncio.to_thread(self._store_candles, candles)
 
-    def _store_candles(self, candles) -> None:
+    def _audit_safely(self, kind: str, payload: dict) -> bool:
+        try:
+            self.store.audit(kind, payload)
+            return True
+        except Exception:
+            # Observabilidade nunca pode interromper o feed nem o backfill.
+            return False
+
+    def _store_candles(self, candles) -> int:
+        inserted = 0
         for candle in candles:
-            self.store.insert_candle(candle)
+            inserted += int(bool(self.store.insert_candle(candle)))
+        return inserted
 
     def ensure_recent_candles(self, symbol: str, minimum: int = 120) -> int:
         """Garante histórico 1m real da XGlobal sem nunca bloquear a resposta HTTP.
@@ -496,8 +534,24 @@ class Hub:
         gravado. Nunca usa asyncio.run e nunca inventa velas (SYNTHETIC_DATA=PROHIBITED).
         """
         count, _tip = self.store.candle_tip(symbol, "1m")
-        if count >= minimum:
+        if minimum <= 0:
             return count
+        tail = self.store.recent_candles(symbol, "1m", minimum)
+        try:
+            contiguous = (
+                len(tail) == minimum
+                and all(bool(row.get("complete", 1)) and bool(row.get("integrity_ok", 1)) for row in tail)
+                and all(
+                    int(current["open_time_ms"]) - int(previous["open_time_ms"]) == INTERVAL_MS["1m"]
+                    for previous, current in zip(tail, tail[1:])
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            contiguous = False
+        if contiguous:
+            return count
+        # A contagem total pode estar alta mesmo quando há um buraco recente
+        # (por exemplo, após reconexão). Nesse caso, solicitar REST também.
         self.request_candle_backfill(symbol)
         return count
 
@@ -532,9 +586,12 @@ class Hub:
         import httpx
 
         ok = False
+        now = int(time.time() * 1000)
+        start = now - 8 * 3_600_000
+        inserted = 0
+        fetched = 0
+        self._audit_safely("backfill_started", {"symbol": symbol, "interval": "1m", "start_ms": start, "end_ms": now})
         try:
-            now = int(time.time() * 1000)
-            start = now - 8 * 3_600_000
             async with httpx.AsyncClient(
                 headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
                 timeout=CANDLE_BACKFILL_TIMEOUT_S,
@@ -542,20 +599,41 @@ class Hub:
                 candles = await asyncio.wait_for(
                     fetch_candles(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
                 )
-            await asyncio.to_thread(self._store_candles, candles)
-            ok = bool(candles)
+            fetched = len(candles)
+            inserted = await asyncio.to_thread(self._store_candles, candles)
+            tail = self.store.recent_candles(symbol, "1m", 120)
+            tail_contiguous = (
+                len(tail) == 120
+                and all(bool(row.get("complete", 1)) and bool(row.get("integrity_ok", 1)) for row in tail)
+                and all(
+                    int(current["open_time_ms"]) - int(previous["open_time_ms"]) == INTERVAL_MS["1m"]
+                    for previous, current in zip(tail, tail[1:])
+                )
+            )
+            ok = bool(candles) and tail_contiguous
+            self._audit_safely(
+                "backfill_completed",
+                {
+                    "symbol": symbol,
+                    "interval": "1m",
+                    "fetched_count": fetched,
+                    "inserted_count": inserted,
+                    "stored_count": self.store.candle_tip(symbol, "1m")[0],
+                    "tail_count": len(tail),
+                    "tail_contiguous": tail_contiguous,
+                    "tail_first_open_ms": int(tail[0]["open_time_ms"]) if tail else None,
+                    "tail_last_open_ms": int(tail[-1]["open_time_ms"]) if tail else None,
+                },
+            )
         except Exception as exc:
             self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
         finally:
             failed = getattr(self, "_candle_backfill_failed_at", None)
             if failed is None:
                 failed = self._candle_backfill_failed_at = {}
-            # Cooldown após qualquer tentativa que não completou o histórico evita repetir REST a cada request.
             failed[symbol] = time.monotonic()
             if ok:
-                count, _tip = self.store.candle_tip(symbol, "1m")
-                if count >= 120:
-                    failed.pop(symbol, None)
+                failed.pop(symbol, None)
             getattr(self, "_candle_backfill_inflight", set()).discard(symbol)
 
     def note_heartbeat(self) -> None:
