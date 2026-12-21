@@ -258,6 +258,7 @@ def build_filter_monitor_report(
         "loss_attribution_coverage": {
             "samples_with_directional_tool_signals": attribution["samples_with_directional_tool_signals"],
             "legacy_or_unscored_samples": attribution["legacy_or_unscored_samples"],
+            "total_loss_records": attribution["loss_audit_total"],
             "causality": attribution["causality"],
         },
         "volatility_spread_blocks": {
