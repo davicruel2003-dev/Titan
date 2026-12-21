@@ -466,7 +466,7 @@ class Scanner:
             )
             chosen_exp = sniper_expiry_eval.get("selected_expiry") or "5m"
             primary_meta_tf = chosen_exp if len(frames_by_tf.get(chosen_exp) or []) >= 25 else "1m"
-            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else p_up_1m
+            meta_prob = probs.get(chosen_exp) if probs.get(chosen_exp) is not None else primary_p_up
             cert_lock = sniper_expiry_eval.get("selected_cert_lock")
         else:
             chosen_exp = decision.get("expiry") or "1m"
