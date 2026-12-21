@@ -287,6 +287,8 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float | np.ndarray) 
 
 def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval: str) -> dict:
     bar = INTERVAL_MS[interval]
+    if np.any(np.diff(np.asarray(times, dtype=np.int64)) <= 0):
+        return _empty(interval, "timestamps duplicados ou fora de ordem")
     Xfull = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar)
     X = Xfull[:, list(FEATURE_INDEX)]
     y = vertical_labels(close, HORIZON, times=times, bar_ms=bar)
@@ -433,6 +435,8 @@ def _acted_side(p_up: float, tau: float) -> str:
 def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str) -> list[dict]:
     """Decisões fora da amostra, cada uma contra o fechamento real. Não preenche buracos."""
     bar = INTERVAL_MS[interval]
+    if np.any(np.diff(np.asarray(times, dtype=np.int64)) <= 0):
+        return []
     Xfull = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar)
     X = Xfull[:, list(FEATURE_INDEX)]
     y = vertical_labels(close, HORIZON, times=times, bar_ms=bar)
