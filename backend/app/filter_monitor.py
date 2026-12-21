@@ -211,6 +211,27 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
 def _loss_audit_samples(store) -> list[dict]:
     """Une replay histórico a perdas PAPER liquidadas e suas decisões/trilhas."""
     samples = store.learning_samples()
+    sample_trade_ids = set()
+    sample_fingerprints = set()
+    for sample in samples:
+        features = sample.get("features") or {}
+        if isinstance(features, str):
+            try:
+                features = json.loads(features)
+            except json.JSONDecodeError:
+                features = {}
+        trade_id = sample.get("trade_id") or features.get("trade_id")
+        if trade_id is not None:
+            sample_trade_ids.add(int(trade_id))
+        sample_fingerprints.add((
+            str(sample.get("symbol")),
+            str(sample.get("expiry")),
+            str(sample.get("direction")),
+            int(sample.get("recorded_at_ms") or 0),
+            sample.get("entry_close"),
+            sample.get("exit_close"),
+            sample.get("session_id"),
+        ))
     decisions = store.auto_decisions()
     entries = {
         int(row["trade_id"]): row
@@ -227,11 +248,22 @@ def _loss_audit_samples(store) -> list[dict]:
         if trade.get("result") != "LOSS" or trade.get("signal_source") == "SIMULACAO":
             continue
         trade_id = int(trade["id"])
+        interval = str(trade.get("interval") or "1m")
+        horizon = max(1, int(trade.get("horizon") or 1))
+        trade_fingerprint = (
+            str(trade.get("symbol")),
+            f"{interval}:{horizon}",
+            str(trade.get("direction")),
+            int(trade.get("closed_at_ms") or 0),
+            trade.get("entry_close"),
+            trade.get("exit_close"),
+            trade.get("session_id"),
+        )
+        if trade_id in sample_trade_ids or trade_fingerprint in sample_fingerprints:
+            continue
         decision = entries.get(trade_id) or {}
         trace_row = traces.get((str(trade.get("symbol")), int(trade.get("opened_at_ms") or 0)), {})
         trace = trace_row.get("trace") or {}
-        interval = str(trade.get("interval") or "1m")
-        horizon = max(1, int(trade.get("horizon") or 1))
         samples.append({
             "trade_id": trade_id,
             "source": "paper_auto",
