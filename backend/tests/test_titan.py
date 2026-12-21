@@ -403,5 +403,22 @@ def test_store_connection_closes_after_app_lifespan(tmp_path, monkeypatch):
     with TestClient(app):
         assert store._conn.execute("SELECT 1").fetchone()[0] == 1
 
+    assert app.state.background.done()
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         store._conn.execute("SELECT 1")
+
+
+def test_hub_stop_waits_for_feed_task(tmp_path):
+    from app.service import Hub
+
+    async def scenario():
+        hub = Hub(Store(tmp_path / "hub-stop.db"))
+        task = asyncio.create_task(asyncio.sleep(30))
+        hub.task = task
+        await hub.stop()
+        assert task.done()
+        assert task.cancelled()
+        assert hub.task is None
+        hub.store.close()
+
+    asyncio.run(scenario())
