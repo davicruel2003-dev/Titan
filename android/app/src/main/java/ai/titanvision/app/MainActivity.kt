@@ -162,8 +162,9 @@ class MainActivity : Activity() {
 
     private fun enableOverlay() {
         if (Settings.canDrawOverlays(this)) {
-            startService(Intent(this, JarvisOverlayService::class.java))
-            status.text = "Bolha JARVIS ativada. Toque nela para voltar ao aplicativo."
+            val overlayIntent = Intent(this, JarvisOverlayService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(overlayIntent) else startService(overlayIntent)
+            status.text = "Solicitando ativação da bolha JARVIS."
         } else {
             val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             startActivityForResult(intent, REQUEST_OVERLAY)
