@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .candles import session_day
-from .filter_monitor import build_filter_monitor_report
+from .filter_monitor import build_filter_monitor_report, build_loss_audit_page
 from .chart_tools import tool_attribution_report
 from .bridge_routes import build_router as build_bridge_router
 from .http_auth import PasswordGate
@@ -331,18 +331,7 @@ def build_app(store: Store | None = None) -> FastAPI:
     def loss_audit(limit: int = 100, offset: int = 0):
         if not 1 <= limit <= 500 or offset < 0:
             raise HTTPException(status_code=400, detail="limite deve ser 1–500 e deslocamento não pode ser negativo")
-        report = tool_attribution_report(
-            app.state.hub.store.learning_samples(),
-            loss_limit=limit,
-            loss_offset=offset,
-        )
-        return {
-            "total": report["loss_audit_total"],
-            "limit": limit,
-            "offset": offset,
-            "rows": report["loss_audit"],
-            "causality": report["causality"],
-        }
+        return build_loss_audit_page(app.state.hub.store, limit=limit, offset=offset)
 
     @app.get("/api/auto/decisions.csv")
     def decisions_csv():
