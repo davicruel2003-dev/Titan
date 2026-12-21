@@ -36,6 +36,7 @@ class ScreenCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            sendStatus("Captura encerrada pelo usuário.")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -49,13 +50,15 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
         if (data == null || resultCode != RESULT_OK) {
+            sendStatus("Falha: autorização de captura ausente ou inválida.")
             stopSelf()
             return START_NOT_STICKY
         }
         return try {
             startProjection(resultCode, data)
             START_NOT_STICKY
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            sendStatus("Falha ao iniciar captura: ${error.javaClass.simpleName}")
             stopSelf()
             START_NOT_STICKY
         }
@@ -76,6 +79,7 @@ class ScreenCaptureService : Service() {
         }
         projection?.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
+                sendStatus("Captura interrompida pelo Android.")
                 releaseCapture(stopProjection = false)
                 stopSelf()
             }
@@ -90,6 +94,8 @@ class ScreenCaptureService : Service() {
             null,
             handler
         )
+        if (virtualDisplay == null) throw IllegalStateException("VirtualDisplay não foi criado")
+        sendStatus("Captura ativa. OCR processando quadros em memória.")
     }
 
     private fun processLatestImage(source: ImageReader) {
@@ -128,6 +134,14 @@ class ScreenCaptureService : Service() {
             image.close()
             processing = false
         }
+    }
+
+    private fun sendStatus(message: String) {
+        sendBroadcast(
+            Intent(ACTION_CAPTURE_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_STATUS, message)
+        )
     }
 
     private fun buildNotification(): Notification {
@@ -195,6 +209,8 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val ACTION_STOP = "ai.titanvision.app.STOP_CAPTURE"
+        const val ACTION_CAPTURE_STATUS = "ai.titanvision.app.CAPTURE_STATUS"
+        const val EXTRA_STATUS = "capture_status"
         private const val CHANNEL_ID = "titan_screen_capture"
         private const val NOTIFICATION_ID = 4101
         private const val RESULT_OK = -1
