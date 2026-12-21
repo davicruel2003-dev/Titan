@@ -280,6 +280,23 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
         "threshold": tau,
     }
 
+def suggestion_record_by_fold(blocks: list[tuple[np.ndarray, np.ndarray, float]]) -> dict:
+    """Agrega resultados OOS mantendo o limiar próprio de cada fold."""
+    fold_rows = [suggestion_record(prob, target, tau) for prob, target, tau in blocks]
+    n = int(sum(row["n"] for row in fold_rows))
+    hits = int(sum(row["hits"] for row in fold_rows))
+    interval = wilson_interval(hits, n) if n else None
+    return {
+        "n": n,
+        "hits": hits,
+        "hit_rate": None if n == 0 else hits / n,
+        "wilson95": None if interval is None else [interval[0], interval[1]],
+        "threshold": None if not fold_rows else fold_rows[-1]["threshold"],
+        "thresholds_by_fold": [row["threshold"] for row in fold_rows],
+        "threshold_policy": "limiar selecionado na validação imediatamente anterior de cada fold",
+        "folds": len(fold_rows),
+    }
+
 
 def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval: str) -> dict:
     Xfull = causal_matrix(times, open_, high, low, close, volume)
@@ -292,6 +309,7 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
     bar = INTERVAL_MS[interval]
     oos_p: list[np.ndarray] = []
     oos_y: list[np.ndarray] = []
+    oos_blocks: list[tuple[np.ndarray, np.ndarray, float]] = []
     last_tau = FALLBACK_TAU
     last_method = "platt"
     for fold in folds:
@@ -313,13 +331,15 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
         if len(p_tau):
             last_tau = _choose_tau(p_tau, y_tau)
         last_method = method
-        oos_p.append(apply(x_te))
+        fold_p = apply(x_te)
+        oos_p.append(fold_p)
         oos_y.append(y_te)
+        oos_blocks.append((fold_p, y_te, last_tau))
     pooled_p = np.concatenate(oos_p) if oos_p else np.array([])
     pooled_y = np.concatenate(oos_y) if oos_y else np.array([])
     hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, bar, last_method)
     seal = suggestion_record(hold_p, hold_y, last_tau) if len(hold_p) else suggestion_record(np.array([]), np.array([]), last_tau)
-    pooled = suggestion_record(pooled_p, pooled_y, last_tau) if len(pooled_p) else suggestion_record(np.array([]), np.array([]), last_tau)
+    pooled = suggestion_record_by_fold(oos_blocks) if oos_blocks else suggestion_record_by_fold([])
     latest_idx = len(close) - 1
     p_up = calibrated_at(X, y, latest_idx, last_method)
     band = _band_for(pooled_p, pooled_y, p_up)
