@@ -323,6 +323,23 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
     settle_due_filter_observations(store, symbol="EURUSD.OTC", now_ms=due_eur + 60_000)
     settle_due_filter_observations(store, symbol="ADAUSDT.OTC", now_ms=due_ada + 300_000)
 
+    # Uma LOSS histórica deve ficar disponível no relatório paginado, sem alterar a banca.
+    assert store.add_learning_sample({
+        "trade_key": "audit-loss-001",
+        "recorded_at_ms": t0 + 500_000,
+        "symbol": "EURUSD.OTC",
+        "expiry": "1m:1",
+        "method": "teste-auditoria",
+        "direction": "COMPRA",
+        "result": "LOSS",
+        "regime": "range",
+        "pattern": "reversao",
+        "context_key": "EURUSD.OTC|1m:1|teste",
+        "features": {"regime": "range", "pattern": "reversao", "tools_used": ["ema"], "tools": [{"id": "ema", "directional_signal": "COMPRA"}]},
+        "entry_close": 1.10,
+        "exit_close": 1.09,
+    })
+
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
 
@@ -350,6 +367,12 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         body = r.json()
         assert body["statistical_seal"] == STATISTICAL_SEAL
         assert body["delta"]["losses_avoided"] == 2
+        assert body["loss_attribution_coverage"]["total_loss_records"] == 1
+        loss_page = client.get("/api/loss-audit?limit=10&offset=0", headers=_auth())
+        assert loss_page.status_code == 200
+        assert loss_page.json()["total"] == 1
+        assert loss_page.json()["rows"][0]["symbol"] == "EURUSD.OTC"
+        assert client.get("/api/loss-audit?limit=0", headers=_auth()).status_code == 400
         auto_r = client.get("/api/auto", headers=_auth())
         assert auto_r.status_code == 200
         assert auto_r.json()["statistical_seal"] == STATISTICAL_SEAL
