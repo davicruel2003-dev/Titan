@@ -391,3 +391,17 @@ def test_diagnostic_export_snapshot_isolated_from_decision_writes(tmp_path):
     assert len(live) == 2
     assert live[original_id]["outcome"] == "alta"
     assert live[new_id]["outcome"] == "pending"
+
+
+def test_store_connection_closes_after_app_lifespan(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    store = Store(tmp_path / "lifecycle.db")
+    app = build_app(store)
+
+    with TestClient(app):
+        assert store._conn.execute("SELECT 1").fetchone()[0] == 1
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        store._conn.execute("SELECT 1")
