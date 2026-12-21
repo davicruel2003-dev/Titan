@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
 from app.certify import approve_asset, asset_certificate
 from app.champion import compare_promotion, should_open_cycle, should_suspend_asset
 from app.committee import chair_arrays, classical_votes
@@ -653,3 +653,104 @@ def test_rest_candle_rejects_missing_volume_but_accepts_explicit_zero():
     assert "volume inválido" in missing.issues
     assert explicit_zero.integrity_ok is True
     assert explicit_zero.volume == 0.0
+
+
+def test_has_contiguous_tail_rejects_history_that_crosses_a_large_gap():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    frames = [
+        Candle("BTCUSDT.OTC", "5m", start + i * 300_000, 100, 101, 99, 100, 5, "REST_HISTORICAL", start + (i + 1) * 300_000)
+        for i in range(29)
+    ]
+    current = Candle(
+        "BTCUSDT.OTC", "5m", start + 29 * 300_000 + 220 * 60_000,
+        100, 101, 99, 100, 5, "LIVE_WS", start + 30 * 300_000 + 220 * 60_000,
+    )
+    frames.append(current)
+    assert has_contiguous_tail(frames, "5m", 30) is False
+    assert has_contiguous_tail(frames[-1:], "5m", 30) is False
+
+
+def test_hub_does_not_emit_decision_when_latest_frame_is_current_but_history_has_gap():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não deve gerar decisão usando histórico que atravessa uma lacuna")
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._touch_experimental = lambda candle: None
+    hub._settle_due = lambda candle: None
+    hub._quality = lambda symbol: (1.0, True)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    old_frames = [
+        Candle("BTCUSDT.OTC", "5m", start + i * 300_000, 100, 101, 99, 100, 5, "REST_HISTORICAL", start + (i + 1) * 300_000)
+        for i in range(29)
+    ]
+    current_start = start + 29 * 300_000 + 220 * 60_000
+    old_frames.append(Candle(
+        "BTCUSDT.OTC", "5m", current_start,
+        100, 101, 99, 100, 5, "LIVE_WS", current_start + 300_000,
+    ))
+    hub._frames = lambda symbol, interval: old_frames
+    hub._auto_consider = lambda candle, decision, fresh: None
+    current_m1 = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", current_start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", current_start + 5 * 60_000,
+    ))
+    hub._on_closed_m1(current_m1)
+
+
+def test_paper_trade_settles_only_on_exact_m1_horizon_close():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    due = start + 600_000
+    trade = {
+        "id": 1, "decision_id": 7, "symbol": "BTCUSDT.OTC",
+        "opened_at_ms": start + 300_000, "horizon": 1,
+        "entry_close": 100.0, "direction": "COMPRA", "stake": 1.0,
+    }
+
+    class FakeStore:
+        def __init__(self):
+            self.resolved = []
+
+        def open_trades(self):
+            return [trade]
+
+        def resolve_decision(self, decision_id, outcome, close, resolved_at):
+            self.resolved.append((decision_id, outcome, close, resolved_at))
+
+    class FakePaper:
+        def __init__(self):
+            self.settled = []
+
+        def settle(self, trade_row, close, settled_at, day_key):
+            self.settled.append((trade_row["id"], close, settled_at, day_key))
+
+    hub = object.__new__(Hub)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    hub.store = FakeStore()
+    hub.paper = FakePaper()
+
+    exact = Candle(
+        "BTCUSDT.OTC", "1m", due - 60_000,
+        100, 102, 99, 101, 1, "LIVE_WS", due + 700,
+    )
+    hub._settle_due(exact)
+    assert len(hub.paper.settled) == 1
+    assert hub.paper.settled[0][1:3] == (101, due)
+    assert hub.store.resolved == [(7, "alta", 101, due)]
+
+    later = Candle(
+        "BTCUSDT.OTC", "1m", due,
+        101, 103, 100, 102, 1, "LIVE_WS", due + 60_700,
+    )
+    hub._settle_due(later)
+    assert len(hub.paper.settled) == 1
+    assert len(hub.store.resolved) == 1
