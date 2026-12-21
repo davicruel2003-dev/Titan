@@ -21,7 +21,7 @@ class VolumeDiagnostics:
 
     def observe(self, time_ms: int, volume: float, received_at_ms: int) -> None:
         try:
-            value = float(volume or 0)
+            value = float(volume)
         except (TypeError, ValueError):
             with self._lock:
                 self.invalid_samples += 1
