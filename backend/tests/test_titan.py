@@ -679,8 +679,8 @@ def test_live_decisions_use_measured_quality_without_artificial_floor(monkeypatc
     def fake_decide(symbol, opens, highs, lows, closes, spec, quality, **kwargs):
         seen_quality.append(quality)
         return {
-            "p_up": 0.51, "p_down": 0.49, "confidence": 0.1,
-            "signal": "AGUARDAR", "approved": False,
+            "symbol": symbol, "p_up": 0.51, "p_down": 0.49, "confidence": 0.1,
+            "signal": "AGUARDAR", "approved": False, "data_quality": quality,
         }
 
     monkeypatch.setattr(service_module, "decide", fake_decide)
