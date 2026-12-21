@@ -31,18 +31,25 @@ class MainActivity : Activity() {
 
     private val ocrReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val text = intent?.getStringExtra(ScreenCaptureService.EXTRA_TEXT).orEmpty()
-            if (text.isNotBlank()) {
-                val parsed = ScreenTextParser.parse(text)
-                status.text = buildString {
-                    append("OCR da tela (texto bruto):\n$text\n\n")
-                    append("Ativo visível: ${parsed.symbol ?: "não identificado"}\n")
-                    append("Período visível: ${parsed.timeframe ?: "não identificado"}\n")
-                    append("Valor decimal: ${parsed.decimalValue ?: "não identificado"}\n")
-                    append("Temporizador: ${parsed.timer ?: "não identificado"}\n")
-                    append("Rótulo COMPRA: ${if (parsed.showsBuy) "presente" else "ausente"}\n")
-                    append("Rótulo VENDA: ${if (parsed.showsSell) "presente" else "ausente"}\n")
-                    append("Extração visual apenas; nenhum sinal ou ordem foi gerado.")
+            when (intent?.action) {
+                ScreenCaptureService.ACTION_CAPTURE_STATUS -> {
+                    status.text = intent.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: "Estado da captura atualizado."
+                }
+                ScreenCaptureService.ACTION_OCR_RESULT -> {
+                    val text = intent.getStringExtra(ScreenCaptureService.EXTRA_TEXT).orEmpty()
+                    if (text.isNotBlank()) {
+                        val parsed = ScreenTextParser.parse(text)
+                        status.text = buildString {
+                            append("OCR da tela (texto bruto):\n$text\n\n")
+                            append("Ativo visível: ${parsed.symbol ?: "não identificado"}\n")
+                            append("Período visível: ${parsed.timeframe ?: "não identificado"}\n")
+                            append("Valor decimal: ${parsed.decimalValue ?: "não identificado"}\n")
+                            append("Temporizador: ${parsed.timer ?: "não identificado"}\n")
+                            append("Rótulo COMPRA: ${if (parsed.showsBuy) "presente" else "ausente"}\n")
+                            append("Rótulo VENDA: ${if (parsed.showsSell) "presente" else "ausente"}\n")
+                            append("Extração visual apenas; nenhum sinal ou ordem foi gerado.")
+                        }
+                    }
                 }
             }
         }
@@ -58,7 +65,10 @@ class MainActivity : Activity() {
         ContextCompat.registerReceiver(
             this,
             ocrReceiver,
-            IntentFilter(ScreenCaptureService.ACTION_OCR_RESULT),
+            IntentFilter().apply {
+                addAction(ScreenCaptureService.ACTION_OCR_RESULT)
+                addAction(ScreenCaptureService.ACTION_CAPTURE_STATUS)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
     }
@@ -98,7 +108,7 @@ class MainActivity : Activity() {
         content.addView(actionButton("Iniciar captura de tela") { requestScreenCapture() })
         content.addView(actionButton("Parar captura") {
             stopService(Intent(this, ScreenCaptureService::class.java))
-            status.text = "Captura parada."
+            status.text = "Solicitando encerramento da captura..."
         })
         content.addView(actionButton("Mostrar bolha JARVIS") { enableOverlay() })
         content.addView(actionButton("Ocultar bolha JARVIS") {
@@ -202,7 +212,7 @@ class MainActivity : Activity() {
                 jarvisMemory.tasks().joinToString("\n").ifBlank { "JARVIS: nenhuma tarefa registrada." }
             command.contains("parar captura") -> {
                 stopService(Intent(this, ScreenCaptureService::class.java))
-                "JARVIS: captura de tela interrompida."
+                "JARVIS: solicitei o encerramento da captura."
             }
             command.contains("abrir titan") || command.contains("abrir aplicativo") ->
                 "JARVIS: o TITAN já está aberto."
@@ -222,7 +232,7 @@ class MainActivity : Activity() {
                         putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service) else startService(service)
-                    status.text = "Captura autorizada e iniciada. O OCR será exibido aqui."
+                    status.text = "Permissão concedida. Solicitando inicialização do serviço de captura..."
                 } else {
                     status.text = "Permissão de captura negada. Nenhuma tela foi capturada."
                 }
