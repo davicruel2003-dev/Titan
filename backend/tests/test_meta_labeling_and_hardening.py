@@ -184,6 +184,8 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
     for sym in ASSETS[:5]:
         for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)]):
             hub.store.insert_candle(c)
+    now = hub._frames(ASSETS[0], "1m")[-1].open_time_ms + 61_000
+    for sym in ASSETS[:5]:
         hub.last_rx[sym] = now
 
     probs = {ASSETS[0]: 0.95, ASSETS[1]: 0.85, ASSETS[2]: 0.80, ASSETS[3]: 0.78, ASSETS[4]: 0.65}
