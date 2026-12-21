@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from app.candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
 from app.certify import approve_asset, asset_certificate
 from app.champion import compare_promotion, should_open_cycle, should_suspend_asset
 from app.committee import chair_arrays, classical_votes
@@ -31,6 +31,7 @@ from app.safety import (
 )
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
+from app.service import Hub, resolve_due_decisions
 from app.walkforward import purged_mask
 from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
@@ -426,7 +427,7 @@ def test_injected_store_remains_open_after_app_lifespan(tmp_path, monkeypatch):
 
 
 def test_hub_stop_waits_for_feed_task(tmp_path):
-    from app.service import Hub
+    from app.service import Hub, resolve_due_decisions
 
     async def scenario():
         hub = Hub(Store(tmp_path / "hub-stop.db"))
@@ -533,3 +534,168 @@ def test_probability_panel_distinguishes_historical_from_live(tmp_path):
     assert stale["p_up"] == pytest.approx(0.72)
     assert stale["suggestion"] == "AGUARDAR"
     store.close()
+
+
+
+def test_contiguous_tail_rejects_gap_between_rest_and_live_frames():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    frames = [
+        Candle("BTCUSDT.OTC", "5m", start + i * 300_000, 100, 101, 99, 100, 5, "REST_HISTORICAL", start + (i + 1) * 300_000)
+        for i in range(29)
+    ]
+    live_start = start + 29 * 300_000 + 220 * 60_000
+    frames.append(Candle(
+        "BTCUSDT.OTC", "5m", live_start,
+        100, 101, 99, 100, 5, "LIVE_WS", live_start + 300_000,
+    ))
+    assert has_contiguous_tail(frames, "5m", 30) is False
+
+
+def test_decisions_resolve_without_paper_trade_using_exact_horizon_candle(tmp_path):
+    store = Store(tmp_path / "exact-decision.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    decision_id = store.add_decision({
+        "decided_at_ms": start + 800,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 2,
+        "signal": "COMPRA",
+        "features": {"audit": True},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    entry = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", start,
+    ))
+    exit_exact = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 9 * 60_000,
+        100, 102, 99, 102, 1, "LIVE_WS", start + 10 * 60_000 + 500,
+    ))
+    later = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 10 * 60_000,
+        102, 104, 101, 103, 1, "LIVE_WS", start + 11 * 60_000 + 500,
+    ))
+    assert store.insert_candle(entry)
+    assert store.insert_candle(exit_exact)
+    assert store.insert_candle(later)
+    assert resolve_due_decisions(store, later) == 1
+    row = store.recent_decisions(1)[0]
+    assert row["id"] == decision_id
+    assert row["outcome"] == "alta"
+    assert row["close_at_horizon"] == 102.0
+    assert row["resolved_at_ms"] == start + 10 * 60_000
+    assert store.open_trades() == []
+    store.close()
+
+
+def test_decision_remains_pending_when_exact_horizon_candle_is_missing(tmp_path):
+    store = Store(tmp_path / "missing-exact-decision.db")
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    store.add_decision({
+        "decided_at_ms": start,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 1,
+        "signal": "VENDA",
+        "features": {},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    entry = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", start,
+    ))
+    late = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 6 * 60_000,
+        100, 103, 99, 103, 1, "LIVE_WS", start + 7 * 60_000,
+    ))
+    assert store.insert_candle(entry)
+    assert store.insert_candle(late)
+    assert resolve_due_decisions(store, late) == 0
+    assert store.recent_decisions(1)[0]["outcome"] == "pending"
+    store.close()
+
+
+def test_hub_blocks_signal_when_current_timeframe_contains_a_historical_gap():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def open_trades(self):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não deve gerar decisão atravessando uma lacuna")
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._touch_experimental = lambda candle: None
+    hub._quality = lambda symbol: (1.0, True)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    old = [
+        Candle("BTCUSDT.OTC", "5m", start + i * 300_000, 100, 101, 99, 100, 5, "REST_HISTORICAL", start + (i + 1) * 300_000)
+        for i in range(29)
+    ]
+    live_start = start + 29 * 300_000 + 220 * 60_000
+    old.append(Candle(
+        "BTCUSDT.OTC", "5m", live_start,
+        100, 101, 99, 100, 5, "LIVE_WS", live_start + 300_000,
+    ))
+    hub._frames = lambda symbol, interval: old
+    hub._auto_consider = lambda candle, decision, fresh: None
+    current_m1 = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", live_start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", live_start + 5 * 60_000,
+    ))
+    hub._on_closed_m1(current_m1)
+
+
+def test_paper_settlement_uses_exact_m1_horizon_close_not_later_candle():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    due = start + 600_000
+    trade = {
+        "id": 1, "decision_id": None, "symbol": "BTCUSDT.OTC",
+        "opened_at_ms": start + 300_800, "horizon": 1,
+        "entry_close": 100.0, "direction": "COMPRA", "stake": 1.0,
+    }
+
+    class FakeStore:
+        def open_trades(self):
+            return [trade]
+
+        def candle_close_at(self, symbol, close_at_ms):
+            if close_at_ms == start + 300_000:
+                return {"close": 100.0}
+            return None
+
+    class FakePaper:
+        def __init__(self):
+            self.settled = []
+
+        def settle(self, trade_row, close, settled_at, day_key):
+            self.settled.append((trade_row["id"], close, settled_at))
+
+    hub = object.__new__(Hub)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    hub.store = FakeStore()
+    hub.paper = FakePaper()
+    exact = Candle(
+        "BTCUSDT.OTC", "1m", due - 60_000,
+        100, 102, 99, 101, 1, "LIVE_WS", due + 900,
+    )
+    hub._settle_due(exact)
+    assert hub.paper.settled == [(1, 101, due)]
+    later = Candle(
+        "BTCUSDT.OTC", "1m", due,
+        101, 103, 100, 102, 1, "LIVE_WS", due + 60_900,
+    )
+    hub._settle_due(later)
+    assert hub.paper.settled == [(1, 101, due)]
