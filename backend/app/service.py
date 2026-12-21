@@ -12,11 +12,12 @@ from pathlib import Path
 import numpy as np
 
 from .auto_paper import AutoPaper
-from .candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
 from .engine import decide
 from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
+from .protocol import INTERVAL_MS
 from .probability import latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
@@ -50,6 +51,43 @@ def load_limit() -> dict | None:
         return json.loads(LIMIT.read_text())
     except json.JSONDecodeError:
         return None
+
+
+def resolve_due_decisions(store, candle: Candle) -> int:
+    """Rotula previsões somente com candles M1 de entrada e saída nos horários exatos."""
+    resolved = 0
+    for row in store.pending_decisions(candle.symbol):
+        interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
+        horizon = int(row.get("horizon") or 0)
+        entry = row.get("close_at_decision")
+        if interval_ms is None or horizon <= 0 or entry is None:
+            continue
+        recorded_at_ms = int(row["decided_at_ms"])
+        decision_close_at_ms = (recorded_at_ms // interval_ms) * interval_ms
+        if recorded_at_ms - decision_close_at_ms >= INTERVAL_MS["1m"]:
+            continue
+        entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
+        if entry_candle is None or not np.isclose(
+            float(entry_candle["close"]), float(entry), rtol=1e-10, atol=1e-12
+        ):
+            continue
+        due_at_ms = decision_close_at_ms + horizon * interval_ms
+        exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
+        if exit_candle is None:
+            continue
+        exit_close = float(exit_candle["close"])
+        signal = str(row.get("signal") or "").upper()
+        if signal == "AGUARDAR":
+            outcome = "sem_sinal"
+        elif signal in ("COMPRA", "VENDA"):
+            outcome = "empate" if exit_close == float(entry) else (
+                "alta" if exit_close > float(entry) else "baixa"
+            )
+        else:
+            continue
+        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
+        resolved += 1
+    return resolved
 
 
 def load_artifact() -> dict:
@@ -203,16 +241,23 @@ class Hub:
         return max(0.0, score), connected
 
     def _on_closed_m1(self, candle: Candle) -> None:
+        resolve_due_decisions(self.store, candle)
+        self._settle_due(candle)
         self._touch_experimental(candle)
         decision = {"signal": "AGUARDAR", "approved": False}
         _quality_now, fresh = self._quality(candle.symbol)
         spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
         interval = spec.get("timeframe") or "5m"
-        bar = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}[interval]
-        aligned = (candle.open_time_ms + 60_000) % bar == 0
+        bar = INTERVAL_MS.get(interval)
+        aligned = bar is not None and (candle.open_time_ms + INTERVAL_MS["1m"]) % bar == 0
         if aligned:
             frames = self._frames(candle.symbol, interval)
-            if len(frames) >= 30:
+            expected_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
+            received_lag_ms = candle.received_at_ms - expected_close_at_ms
+            feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
+            frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
+            frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
+            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh and fresh:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
@@ -224,11 +269,12 @@ class Hub:
                     quality,
                     allow_unlocked_paper=True,
                 )
-                decision["decided_at_ms"] = candle.received_at_ms
+                decision_close_at_ms = frames[-1].open_time_ms + bar
+                decision["decided_at_ms"] = decision_close_at_ms
                 decision["close_at_decision"] = frames[-1].close
                 decision_id = self.store.add_decision(
                     {
-                        "decided_at_ms": candle.received_at_ms,
+                        "decided_at_ms": decision_close_at_ms,
                         "symbol": candle.symbol,
                         "interval": interval,
                         "horizon": int(decision["horizon"]),
@@ -248,9 +294,7 @@ class Hub:
                     }
                 )
                 self.decisions[candle.symbol] = decision
-                self._settle_due(candle)
                 if decision["signal"] in ("COMPRA", "VENDA"):
-                    approved = [s for s, row in (self.artifact.get("assets") or {}).items() if row.get("approved")]
                     open_symbols = [t["symbol"] for t in self.store.open_trades()]
                     try:
                         asyncio.get_running_loop().create_task(self.maybe_advisors(candle.symbol))
@@ -264,7 +308,7 @@ class Hub:
                         symbol=candle.symbol,
                         direction=decision["signal"],
                         approved=bool(decision["approved"]),
-                        now_ms=candle.received_at_ms,
+                        now_ms=decision_close_at_ms,
                         horizon=int(decision["horizon"]),
                         entry_close=frames[-1].close,
                         open_symbols=open_symbols,
@@ -334,22 +378,39 @@ class Hub:
         if not self.auto.store.auto_enabled():
             return
         # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
-        self.auto._settle_due(candle.symbol, candle.close, candle.received_at_ms, "1m")
+        self.auto._settle_due(candle.symbol, candle, "1m")
         try:
             self.scanner.scan(self, candle.received_at_ms, force=True)
         except Exception:
             return
 
     def _touch_experimental(self, candle: Candle) -> None:
-        bars = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+        candle_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
         for trade in self.store.open_experimental():
             if trade["symbol"] != candle.symbol:
                 continue
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * bars.get(trade["interval"], 60_000)
-            if candle.received_at_ms >= due:
-                self.experimental.settle(trade, candle.close, candle.received_at_ms)
-        bar = bars.get(self.interval, 60_000)
-        if (candle.open_time_ms + 60_000) % bar != 0:
+            interval_ms = INTERVAL_MS.get(str(trade.get("interval") or ""))
+            horizon = int(trade.get("horizon") or 0)
+            if interval_ms is None or horizon <= 0:
+                continue
+            recorded_opened_at_ms = int(trade["opened_at_ms"])
+            entry_close_at_ms = (recorded_opened_at_ms // interval_ms) * interval_ms
+            if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
+                continue
+            entry_candle = self.store.candle_close_at(candle.symbol, entry_close_at_ms)
+            if entry_candle is None or not np.isclose(
+                float(entry_candle["close"]), float(trade["entry_close"]), rtol=1e-10, atol=1e-12
+            ):
+                continue
+            due_at_ms = entry_close_at_ms + horizon * interval_ms
+            if candle_close_at_ms != due_at_ms:
+                continue
+            self.experimental.settle(trade, float(candle.close), due_at_ms)
+        bar = INTERVAL_MS.get(self.interval, INTERVAL_MS["1m"])
+        if candle_close_at_ms % bar != 0:
+            return
+        frames = self._frames(candle.symbol, self.interval)
+        if not has_contiguous_tail(frames, self.interval, min(30, len(frames))) or len(frames) < 30:
             return
         panel = {row["symbol"]: row for row in self.probability_panel(self.interval)["rows"]}
         row = panel.get(candle.symbol) or {}
@@ -359,7 +420,7 @@ class Hub:
         self.experimental.try_open(
             symbol=candle.symbol,
             direction=row["suggestion"],
-            now_ms=candle.received_at_ms,
+            now_ms=candle_close_at_ms,
             horizon=int(row.get("horizon") or 1),
             entry_close=candle.close,
             interval=self.interval,
@@ -367,22 +428,34 @@ class Hub:
         )
 
     def _settle_due(self, candle: Candle) -> None:
-        horizon_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+        """Liquida PAPER somente no candle M1 cujo fechamento é o vencimento exato."""
+        interval = (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m")
+        interval_ms = INTERVAL_MS.get(interval)
+        if interval_ms is None:
+            return
+        candle_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
         for trade in self.store.open_trades():
             if trade["symbol"] != candle.symbol:
                 continue
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * horizon_ms.get(
-                (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m"), 300_000
-            )
-            if candle.received_at_ms < due:
+            recorded_opened_at_ms = int(trade["opened_at_ms"])
+            entry_close_at_ms = (recorded_opened_at_ms // interval_ms) * interval_ms
+            if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
                 continue
-            self.paper.settle(trade, candle.close, candle.received_at_ms, session_day(candle.open_time_ms))
+            entry_candle = self.store.candle_close_at(candle.symbol, entry_close_at_ms)
+            if entry_candle is None or not np.isclose(
+                float(entry_candle["close"]), float(trade["entry_close"]), rtol=1e-10, atol=1e-12
+            ):
+                continue
+            due_at_ms = entry_close_at_ms + int(trade["horizon"]) * interval_ms
+            if candle_close_at_ms != due_at_ms:
+                continue
+            self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
             if trade.get("decision_id"):
                 outcome = "empate" if candle.close == float(trade["entry_close"]) else (
                     "alta" if candle.close > float(trade["entry_close"]) else "baixa"
                 )
                 try:
-                    self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, candle.received_at_ms)
+                    self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, due_at_ms)
                 except Exception:
                     pass
 
