@@ -191,13 +191,16 @@ def test_research_data_audit_rejects_bad_ohlcv_and_counts_missing_bars(tmp_path,
         payload[f"{symbol}_v"] = np.array([1.0, 1.0, 1.0])
     # Uma lacuna simples é contabilizada, não preenchida artificialmente.
     payload[f"{ASSETS[0]}_t"] = np.array([0, 60_000, 600_000], dtype=np.int64)
-    # Candle inválido deve bloquear o treino.
+    # Candle inválido e timestamps fora de ordem devem bloquear o treino.
     payload[f"{ASSETS[1]}_h"][1] = 90.0
+    payload[f"{ASSETS[2]}_t"] = np.array([0, 120_000, 60_000], dtype=np.int64)
     path = tmp_path / "m1.npz"
     np.savez_compressed(path, **payload)
     audit = run_probabilities.audit_npz(path)
     assert audit["symbols"][ASSETS[0]]["missing_1m_bars"] == 8
     assert audit["symbols"][ASSETS[1]]["invalid_ohlc"] == 1
+    assert audit["symbols"][ASSETS[2]]["non_monotonic_steps"] == 1
     errors = run_probabilities.data_quality_errors(audit)
     assert any(ASSETS[0] in error and "lacunas" in error for error in errors)
     assert any(ASSETS[1] in error and "OHLCV" in error for error in errors)
+    assert any(ASSETS[2] in error and "fora de ordem" in error for error in errors)
