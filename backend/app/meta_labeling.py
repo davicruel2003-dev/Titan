@@ -428,9 +428,7 @@ def _fit_online_meta_prob(
     X_tr = np.nan_to_num(np.asarray(X_rows, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
     y_tr = np.asarray(y_rows, dtype=np.int64)
 
-    scaler = StandardScaler().fit(X_tr)
-    clf = LogisticRegression(C=0.2, max_iter=300, random_state=42)
-    clf.fit(scaler.transform(X_tr), y_tr)
+    scaler, clf = _fit_cached_meta_model(X_tr, y_tr)
 
     # Feature vector na barra atual n-1 (estritamente causal)
     idx = n - 1
