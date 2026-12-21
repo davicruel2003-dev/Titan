@@ -94,7 +94,7 @@ class JarvisOverlayService : Service() {
         bubble = view
         try {
             windowManager?.addView(view, params)
-        } catch (_: SecurityException) {
+        } catch (_: Exception) {
             stopSelf()
         }
     }
