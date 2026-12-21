@@ -419,7 +419,7 @@ class Scanner:
         if forming and forming.get("close"):
             price = float(forming["close"])
         if price is not None:
-            settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
+            settle_due_filter_observations(hub.store, symbol=symbol, now_ms=int(now_ms))
         fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
