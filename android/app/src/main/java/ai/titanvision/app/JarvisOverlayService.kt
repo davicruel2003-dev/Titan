@@ -31,22 +31,27 @@ class JarvisOverlayService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val bubbleSizePx = (68f * resources.displayMetrics.density).toInt()
         val view = TextView(this).apply {
             text = "JARVIS"
-            textSize = 13f
-            setTextColor(0xFFFFFFFF.toInt())
-            setPadding(18, 12, 18, 12)
+            textSize = 9f
+            setTextColor(0xFF55B9FF.toInt())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            includeFontPadding = false
+            setPadding(4, 4, 4, 4)
+            contentDescription = "Bolha flutuante JARVIS. Toque para abrir o aplicativo."
             background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 48f
-                setColor(0xEE123B78.toInt())
+                shape = GradientDrawable.OVAL
+                setColor(0xEE071A35.toInt())
                 setStroke(2, 0xFF55B9FF.toInt())
             }
             elevation = 12f
         }
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            bubbleSizePx,
+            bubbleSizePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
