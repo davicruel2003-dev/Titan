@@ -179,16 +179,38 @@ class MinuteBuilder:
         self.symbol = symbol
         self.current: dict | None = None
         self.gaps: list[int] = []
+        self._discard_bucket: int | None = None
+
+    def discard_forming_after_disconnect(self) -> None:
+        """Descarta a barra parcial e impede completá-la com dados pós-reconexão."""
+        if self.current is not None:
+            self._discard_bucket = int(self.current["open_time_ms"])
+            self.gaps.append(self._discard_bucket)
+            self.current = None
 
     def update(self, micro: dict, received_at_ms: int) -> list[Candle]:
         bucket = (int(micro["time_ms"]) // 60_000) * 60_000
         closed: list[Candle] = []
-        if self.current is not None and bucket > self.current["open_time_ms"]:
-            closed.append(self._finish(received_at_ms))
-            step = self.current["open_time_ms"] + 60_000
+        if self._discard_bucket is not None:
+            if bucket <= self._discard_bucket:
+                return closed
+            step = self._discard_bucket + 60_000
             while step < bucket:
                 self.gaps.append(step)
                 step += 60_000
+            self._discard_bucket = None
+        if self.current is not None and bucket > self.current["open_time_ms"]:
+            current_bucket = int(self.current["open_time_ms"])
+            if bucket == current_bucket + 60_000:
+                closed.append(self._finish(received_at_ms))
+            else:
+                # A barra anterior ficou parcial durante a interrupção: não rotular
+                # como candle completo nem persistir OHLC incompleto.
+                self.gaps.append(current_bucket)
+                step = current_bucket + 60_000
+                while step < bucket:
+                    self.gaps.append(step)
+                    step += 60_000
             self.current = None
         if bucket < (self.current["open_time_ms"] if self.current else bucket):
             return closed
