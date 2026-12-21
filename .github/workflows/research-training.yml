@@ -2,6 +2,12 @@ name: Pesquisa e treinamento histórico do TITAN
 
 on:
   workflow_dispatch:
+    inputs:
+      days:
+        description: "Dias de histórico M1 a solicitar (10 a 180)"
+        required: true
+        default: "60"
+        type: string
   push:
     branches:
       - fix/accuracy-timeframes-2026-12-20
@@ -21,7 +27,7 @@ concurrency:
 jobs:
   research:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Baixar código
         uses: actions/checkout@v4
@@ -41,7 +47,9 @@ jobs:
 
       - name: Baixar candles históricos M1
         working-directory: backend
-        run: python -m research.download
+        env:
+          HISTORY_DAYS: ${{ github.event.inputs.days || '60' }}
+        run: python -m research.download --days "$HISTORY_DAYS"
 
       - name: Auditar dados e treinar probabilidades
         working-directory: backend
