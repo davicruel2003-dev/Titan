@@ -120,6 +120,7 @@ class ScreenCaptureService : Service() {
             val input = InputImage.fromBitmap(frameBitmap, 0)
             recognizer.process(input)
                 .addOnSuccessListener { result ->
+                    saveSnapshot(result.text)
                     sendBroadcast(
                         Intent(ACTION_OCR_RESULT)
                             .setPackage(packageName)
@@ -138,7 +139,24 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    private fun saveSnapshot(text: String) {
+        val parsed = ScreenTextParser.parse(text)
+        getSharedPreferences(PREFS_CAPTURE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SYMBOL, parsed.symbol)
+            .putString(KEY_TIMEFRAME, parsed.timeframe)
+            .putString(KEY_DECIMAL_VALUE, parsed.decimalValue)
+            .putString(KEY_TIMER, parsed.timer)
+            .putBoolean(KEY_SHOWS_BUY, parsed.showsBuy)
+            .putBoolean(KEY_SHOWS_SELL, parsed.showsSell)
+            .putLong(KEY_OCR_UPDATED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
     private fun sendStatus(message: String) {
+        getSharedPreferences(PREFS_CAPTURE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_STATUS, message)
+            .putLong(KEY_STATUS_UPDATED_AT, System.currentTimeMillis())
+            .apply()
         sendBroadcast(
             Intent(ACTION_CAPTURE_STATUS)
                 .setPackage(packageName)
@@ -213,6 +231,16 @@ class ScreenCaptureService : Service() {
         const val ACTION_STOP = "ai.titanvision.app.STOP_CAPTURE"
         const val ACTION_CAPTURE_STATUS = "ai.titanvision.app.CAPTURE_STATUS"
         const val EXTRA_STATUS = "capture_status"
+        const val PREFS_CAPTURE = "titan_capture_state"
+        const val KEY_SYMBOL = "symbol"
+        const val KEY_TIMEFRAME = "timeframe"
+        const val KEY_DECIMAL_VALUE = "decimal_value"
+        const val KEY_TIMER = "timer"
+        const val KEY_SHOWS_BUY = "shows_buy"
+        const val KEY_SHOWS_SELL = "shows_sell"
+        const val KEY_OCR_UPDATED_AT = "ocr_updated_at"
+        const val KEY_STATUS = "capture_status_message"
+        const val KEY_STATUS_UPDATED_AT = "status_updated_at"
         private const val CHANNEL_ID = "titan_screen_capture"
         private const val NOTIFICATION_ID = 4101
         private const val RESULT_OK = -1
