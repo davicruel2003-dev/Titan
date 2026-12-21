@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import os
 import secrets
 import threading
@@ -119,7 +121,51 @@ def _locked(retry_after: float) -> tuple[int, bytes, list[tuple[bytes, bytes]]]:
     return 429, body, headers
 
 
-def _decision(scope) -> tuple[int, bytes, list[tuple[bytes, bytes]]] | None:
+SESSION_COOKIE = "titan_session"
+SESSION_TTL_SECONDS = 8 * 60 * 60
+
+
+def _session_token(password: str, expires_at: int) -> str:
+    message = str(expires_at).encode("ascii")
+    signature = hmac.new(password.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return f"{expires_at}.{signature}"
+
+
+def _session_valid(scope, expected: str) -> bool:
+    raw_cookie = _header(scope, b"cookie")
+    token = ""
+    for part in raw_cookie.split(";"):
+        name, separator, value = part.strip().partition("=")
+        if separator and name == SESSION_COOKIE:
+            token = value
+            break
+    expires_text, separator, signature = token.partition(".")
+    if not separator or not expires_text.isdigit() or not signature:
+        return False
+    expires_at = int(expires_text)
+    if expires_at <= int(time.time()) or expires_at > int(time.time()) + SESSION_TTL_SECONDS + 60:
+        return False
+    expected_signature = _session_token(expected, expires_at).partition(".")[2]
+    return secrets.compare_digest(signature, expected_signature)
+
+
+def _session_cookie(scope, password: str) -> bytes:
+    expires_at = int(time.time()) + SESSION_TTL_SECONDS
+    token = _session_token(password, expires_at)
+    parts = [
+        f"{SESSION_COOKIE}={token}",
+        "Path=/",
+        f"Max-Age={SESSION_TTL_SECONDS}",
+        "HttpOnly",
+        "SameSite=Strict",
+    ]
+    forwarded_proto = _header(scope, b"x-forwarded-proto").split(",", 1)[0].strip().lower()
+    if scope.get("scheme") == "https" or forwarded_proto == "https":
+        parts.append("Secure")
+    return "; ".join(parts).encode("latin-1")
+
+
+def _decision(scope, allow_session: bool = False) -> tuple[int, bytes, list[tuple[bytes, bytes]]] | None:
     password = os.environ.get("APP_PASSWORD")
     if password is None or password == "":
         body = b'{"detail":"authentication unavailable"}'
@@ -130,6 +176,10 @@ def _decision(scope) -> tuple[int, bytes, list[tuple[bytes, bytes]]] | None:
     retry = _blocked_for(ip, now)
     if retry is not None:
         return _locked(retry)
+
+    if allow_session and _session_valid(scope, password):
+        _record_success(ip)
+        return None
 
     provided = _basic_password(scope)
     # No password was supplied (missing header, or a header that is not
@@ -171,9 +221,29 @@ class PasswordGate:
         if scope["type"] == "http" and scope.get("method") == "GET" and scope.get("path") in ("/healthz", "/api/version"):
             await self.app(scope, receive, send)
             return
-        decision = _decision(scope)
+        decision = _decision(scope, allow_session=scope["type"] == "websocket")
         if decision is None:
-            await self.app(scope, receive, send)
+            basic = _basic_password(scope)
+            expected = os.environ.get("APP_PASSWORD")
+            issue_cookie = (
+                scope["type"] == "http"
+                and basic is not None
+                and expected not in (None, "")
+                and _passwords_match(basic, expected)
+            )
+            if issue_cookie:
+                cookie = _session_cookie(scope, expected)
+
+                async def send_with_session(message):
+                    if message["type"] == "http.response.start":
+                        headers = list(message.get("headers") or [])
+                        headers.append((b"set-cookie", cookie))
+                        message = {**message, "headers": headers}
+                    await send(message)
+
+                await self.app(scope, receive, send_with_session)
+            else:
+                await self.app(scope, receive, send)
             return
         status, body, headers = decision
         await _reject(send, scope["type"], status, body, headers)
