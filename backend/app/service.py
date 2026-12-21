@@ -17,6 +17,7 @@ from .engine import decide
 from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
+from .protocol import INTERVAL_MS
 from .probability import latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
@@ -50,6 +51,35 @@ def load_limit() -> dict | None:
         return json.loads(LIMIT.read_text())
     except json.JSONDecodeError:
         return None
+
+
+def resolve_due_decisions(store, candle: Candle) -> int:
+    """Rotula previsões vencidas independentemente de terem virado operações PAPER.
+
+    O primeiro fechamento M1 recebido no instante devido ou depois dele é usado
+    como preço de saída. O registro original da decisão permanece imutável.
+    """
+    resolved = 0
+    for row in store.pending_decisions(candle.symbol):
+        interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
+        horizon = int(row.get("horizon") or 0)
+        entry = row.get("close_at_decision")
+        if interval_ms is None or horizon <= 0 or entry is None:
+            continue
+        due_at_ms = int(row["decided_at_ms"]) + horizon * interval_ms
+        if int(candle.received_at_ms) < due_at_ms:
+            continue
+        exit_close = float(candle.close)
+        entry_close = float(entry)
+        outcome = "empate" if exit_close == entry_close else ("alta" if exit_close > entry_close else "baixa")
+        store.resolve_decision(
+            int(row["id"]),
+            outcome,
+            exit_close,
+            int(candle.received_at_ms),
+        )
+        resolved += 1
+    return resolved
 
 
 def load_artifact() -> dict:
@@ -202,6 +232,7 @@ class Hub:
         return max(0.0, score), connected
 
     def _on_closed_m1(self, candle: Candle) -> None:
+        resolve_due_decisions(self.store, candle)
         self._touch_experimental(candle)
         decision = {"signal": "AGUARDAR", "approved": False}
         _quality_now, fresh = self._quality(candle.symbol)
