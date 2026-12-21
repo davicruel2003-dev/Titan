@@ -39,6 +39,36 @@ def _rising(store, symbol, n=120):
         )
 
 
+def _rising_with_fresh_impulse(store, symbol, n=120):
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
+    closes = [100.0 + i * 0.4 for i in range(n)]
+    base = closes[-5]
+    closes[-4:] = [base - 0.20, base - 0.15, base - 0.25, base - 0.15]
+    for i, close in enumerate(closes):
+        if i == n - 4:
+            open_ = close + 0.05
+        elif i == n - 3:
+            open_ = close - 0.02
+        elif i == n - 2:
+            open_ = close + 0.02
+        else:
+            open_ = close - 0.10
+        store.insert_candle(
+            Candle(
+                symbol=symbol,
+                interval="1m",
+                open_time_ms=start + i * 60_000,
+                open=open_,
+                high=max(open_, close) + 0.05,
+                low=min(open_, close) - 0.05,
+                close=close,
+                volume=1.0,
+                source="REST_HISTORICAL",
+                received_at_ms=start + (i + 1) * 60_000,
+            )
+        )
+
+
 def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
     from app.safety import ASSETS
 
@@ -86,7 +116,7 @@ def test_trend_and_pause_rules():
 
 def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
+    _rising_with_fresh_impulse(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
     now = 1_700_100_000_000
     hub.last_rx["BTCUSDT.OTC"] = now
