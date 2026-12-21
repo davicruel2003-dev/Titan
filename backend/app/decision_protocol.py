@@ -30,7 +30,8 @@ def _card_weight(card: dict, regime: str, stats: dict, expiry: str | None = None
         if stat is None:
             stat = stats.get((tool_id, regime))
         if stat and stat.get("n_oos", 0) >= 20 and stat.get("wilson_lb") is not None:
-            learned.append(float(stat["wilson_lb"]))
+            lower_bound = float(stat["wilson_lb"])
+            learned.append(min(0.5, lower_bound) if stat.get("drift_detected") else lower_bound)
     if learned:
         return sum(learned) / len(learned)
     return float(card.get("default_weight") or 1.0)
