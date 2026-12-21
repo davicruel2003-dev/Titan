@@ -87,7 +87,13 @@ def resolve_due_decisions(store, candle: Candle) -> int:
             continue
 
         exit_close = float(exit_candle["close"])
-        outcome = "empate" if exit_close == entry_close else ("alta" if exit_close > entry_close else "baixa")
+        signal = str(row.get("signal") or "").upper()
+        if signal == "AGUARDAR":
+            outcome = "sem_sinal"
+        elif signal in ("COMPRA", "VENDA"):
+            outcome = "empate" if exit_close == entry_close else ("alta" if exit_close > entry_close else "baixa")
+        else:
+            continue
         store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
         resolved += 1
     return resolved
