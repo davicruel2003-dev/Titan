@@ -284,7 +284,7 @@ def test_tool_attribution_measures_individual_direction_not_causality():
 def test_replay_does_not_deduplicate_distinct_decisions_on_same_bar(tmp_path):
     store = Store(tmp_path / "distinct-decisions.db")
     start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
-    for offset, close in ((0, 10.0), (60_000, 10.5), (120_000, 10.7), (180_000, 10.9)):
+    for offset, close in ((0, 10.5), (60_000, 10.7), (120_000, 10.9), (180_000, 11.0)):
         store.insert_candle(_candle("BTCUSDT.OTC", start + offset, close))
     first_id = store.add_decision(
         {
