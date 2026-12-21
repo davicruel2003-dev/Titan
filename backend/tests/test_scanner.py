@@ -92,7 +92,7 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     hub.last_rx["BTCUSDT.OTC"] = now
     report = hub.scanner.scan(hub, now, force=True)
     opened = hub.store.open_auto_trades()
-    assert len(opened) == 1
+    assert len(opened) == 1, report["ranked"]
     assert opened[0]["stake"] == 1.0
     assert opened[0]["label"] == UNCERTIFIED_LABEL
     assert opened[0]["direction"] == "COMPRA"
