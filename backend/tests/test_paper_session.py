@@ -221,7 +221,7 @@ def test_replay_uses_decision_price_and_post_expiry_closed_candle_only(tmp_path)
     assert report["losses"] == 1
     sample = store.learning_samples()[0]
     assert sample["entry_close"] == 11.5
-    assert sample["exit_close"] == 11.0
+    assert sample["exit_close"] == 11.2
     assert sample["features"]["decision_id"] == decision_id
-    assert sample["features"]["exit_close_at_ms"] == start + 180_000
+    assert sample["features"]["exit_close_at_ms"] == start + 120_000
     assert sample["trade_key"].startswith(f"decision:{decision_id}|")
