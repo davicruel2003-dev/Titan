@@ -398,7 +398,7 @@ class Hub:
         # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
         self.auto._settle_due(candle.symbol, candle, "1m")
         try:
-            self.scanner.scan(self, int(candle.open_time_ms) + INTERVAL_MS["1m"], force=True)
+            self.scanner.scan(self, candle.received_at_ms, force=True)
         except Exception as exc:
             self.store.audit("scanner_closed_candle_error", {
                 "symbol": candle.symbol, "error": type(exc).__name__
