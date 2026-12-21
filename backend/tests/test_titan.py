@@ -564,6 +564,7 @@ def test_volume_diagnostics_export_preserves_raw_samples_and_bounded_window():
     assert exported["symbol"] == "BTCUSDT.OTC"
     assert exported["sample_count"] == 2
     assert exported["invalid_sample_count"] == 1
+    assert exported["dropped_sample_count"] == 1
     assert exported["window_limit"] == 2
     assert exported["truncated"] is True
     assert exported["semantics"].startswith("UNKNOWN")
