@@ -10,6 +10,6 @@ object VoiceCommandParser {
             .lowercase(Locale.ROOT)
         val start = normalized.indexOf("jarvis")
         if (start < 0) return null
-        return normalized.substring(start + "jarvis".length).trim().takeIf { it.isNotEmpty() }
+        return normalized.substring(start + "jarvis".length).trim().trimStart(',', ':', ';', '-').trim().takeIf { it.isNotEmpty() }
     }
 }
