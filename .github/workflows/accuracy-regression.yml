@@ -1,13 +1,14 @@
 name: Testes de regressão da assertividade
 
 on:
-  push:
-    branches:
-      - fix/accuracy-timeframes-2026-12-20
   pull_request:
     branches:
       - main
   workflow_dispatch:
+
+concurrency:
+  group: titan-accuracy-regression-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
