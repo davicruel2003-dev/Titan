@@ -434,8 +434,9 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
     if not folds:
         return []
     bar = INTERVAL_MS[interval]
-    staged: list[tuple[int, float]] = []
-    last_tau = FALLBACK_TAU
+    # Cada bloco OOS conserva o limiar escolhido exclusivamente na validação
+    # imediatamente anterior. Nunca aplicar o limiar do último fold a todo o passado.
+    staged: list[tuple[int, float, float]] = []
     for fold in folds:
         tr = purged_mask(times, *fold["train"], HORIZON, bar, fold["val_cal"][0])
         cal = purged_mask(times, *fold["val_cal"], HORIZON, bar, fold["val_tau"][0])
@@ -453,17 +454,16 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         if apply is None:
             continue
         p_tau = apply(x_tau) if len(y_tau) else np.array([])
-        if len(p_tau):
-            last_tau = _choose_tau(p_tau, y_tau)
+        fold_tau = _choose_tau(p_tau, y_tau) if len(p_tau) else FALLBACK_TAU
         probs = apply(X[idx])
-        staged.extend((int(i), float(p)) for i, p in zip(idx.tolist(), probs.tolist()))
+        staged.extend((int(i), float(p), float(fold_tau)) for i, p in zip(idx.tolist(), probs.tolist()))
     seen: set[int] = set()
     trades: list[dict] = []
-    for i, p_up in staged:
+    for i, p_up, fold_tau in staged:
         if i in seen:
             continue
         seen.add(i)
-        direction = _acted_side(p_up, last_tau)
+        direction = _acted_side(p_up, fold_tau)
         if direction == "AGUARDAR":
             continue
         entry = float(close[i])
