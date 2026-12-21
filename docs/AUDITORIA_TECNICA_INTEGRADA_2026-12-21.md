@@ -6,24 +6,25 @@ Auditoria executada na branch `integration/audit-combined-2026-12-21`, criada a 
 
 ## Resultado automatizado
 
-- GitHub Actions: execução `50824978688`.
+- GitHub Actions: execução `50825865582`.
 - Python 3.14.11.
 - Comando: `python -m pytest -q backend/tests`.
-- Resultado: **192 aprovados, 0 reprovados, 1 aviso**, em 14,22 s.
+- Resultado: **193 aprovados, 0 reprovados, 1 aviso**, em 12,13 s.
 - Aviso restante: `StarletteDeprecationWarning` sobre o uso de `httpx` com `starlette.testclient`.
 
 ## Correções incluídas
 
-1. Rejeição de volumes não finitos e negativos nos candles.
-2. Diagnóstico distingue volume ausente de zero explícito sem alterar o valor usado no construtor de candles.
-3. Instrumentação de volume protegida por lock; teste concorrente com 5.000 atualizações.
-4. Cache LRU limitado para Meta-Labeling, invalidado quando dados, rótulos ou hiperparâmetros mudam.
-5. Exportação autenticada, somente leitura, em gzip, cobrindo 19 tabelas.
-6. Snapshot SQLite consistente: lock somente durante a cópia, streaming em arquivo independente.
-7. Testes de exportação verificam isolamento diante de gravações e atualizações concorrentes.
-8. Fechamento da conexão SQLite no encerramento quando o Store pertence à aplicação.
-9. Store injetado por chamador não é fechado automaticamente; o chamador mantém sua propriedade.
-10. Encerramento aguarda tarefas de monitoramento, ping, feed e socket antes de fechar a conexão.
+1. Rejeição de volumes ausentes, não finitos e negativos em candles REST; zero explícito continua válido.
+2. Rejeição de volumes não finitos e negativos nos candles.
+3. Diagnóstico distingue volume ausente de zero explícito no feed ao vivo sem alterar o valor usado no construtor de candles.
+4. Instrumentação de volume protegida por lock; teste concorrente com 5.000 atualizações.
+5. Cache LRU limitado para Meta-Labeling, invalidado quando dados, rótulos ou hiperparâmetros mudam.
+6. Exportação autenticada, somente leitura, em gzip, cobrindo 19 tabelas.
+7. Snapshot SQLite consistente: lock somente durante a cópia, streaming em arquivo independente.
+8. Testes de exportação verificam isolamento diante de gravações e atualizações concorrentes.
+9. Fechamento da conexão SQLite no encerramento quando o Store pertence à aplicação.
+10. Store injetado por chamador não é fechado automaticamente; o chamador mantém sua propriedade.
+11. Encerramento aguarda tarefas de monitoramento, ping, feed e socket antes de fechar a conexão.
 
 ## Auditoria estática de concorrência do Store
 
