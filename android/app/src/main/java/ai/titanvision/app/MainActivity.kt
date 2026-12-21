@@ -37,19 +37,7 @@ class MainActivity : Activity() {
                 }
                 ScreenCaptureService.ACTION_OCR_RESULT -> {
                     val text = intent.getStringExtra(ScreenCaptureService.EXTRA_TEXT).orEmpty()
-                    if (text.isNotBlank()) {
-                        val parsed = ScreenTextParser.parse(text)
-                        status.text = buildString {
-                            append("OCR da tela (texto bruto):\n$text\n\n")
-                            append("Ativo visível: ${parsed.symbol ?: "não identificado"}\n")
-                            append("Período visível: ${parsed.timeframe ?: "não identificado"}\n")
-                            append("Valor decimal: ${parsed.decimalValue ?: "não identificado"}\n")
-                            append("Temporizador: ${parsed.timer ?: "não identificado"}\n")
-                            append("Rótulo COMPRA: ${if (parsed.showsBuy) "presente" else "ausente"}\n")
-                            append("Rótulo VENDA: ${if (parsed.showsSell) "presente" else "ausente"}\n")
-                            append("Extração visual apenas; nenhum sinal ou ordem foi gerado.")
-                        }
-                    }
+                    if (text.isNotBlank()) renderSnapshot(ScreenTextParser.parse(text), System.currentTimeMillis())
                 }
             }
         }
@@ -71,6 +59,7 @@ class MainActivity : Activity() {
             },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        restoreLatestSnapshot()
     }
 
     override fun onStop() {
@@ -123,6 +112,39 @@ class MainActivity : Activity() {
         })
         content.addView(actionButton("Limpar resultado") { status.text = "Pronto." })
         setContentView(ScrollView(this).apply { addView(content) })
+    }
+
+    private fun restoreLatestSnapshot() {
+        val prefs = getSharedPreferences(ScreenCaptureService.PREFS_CAPTURE, MODE_PRIVATE)
+        val updatedAt = prefs.getLong(ScreenCaptureService.KEY_OCR_UPDATED_AT, 0L)
+        if (updatedAt > 0L) {
+            renderSnapshot(
+                ScreenSnapshot(
+                    symbol = prefs.getString(ScreenCaptureService.KEY_SYMBOL, null),
+                    timeframe = prefs.getString(ScreenCaptureService.KEY_TIMEFRAME, null),
+                    decimalValue = prefs.getString(ScreenCaptureService.KEY_DECIMAL_VALUE, null),
+                    timer = prefs.getString(ScreenCaptureService.KEY_TIMER, null),
+                    showsBuy = prefs.getBoolean(ScreenCaptureService.KEY_SHOWS_BUY, false),
+                    showsSell = prefs.getBoolean(ScreenCaptureService.KEY_SHOWS_SELL, false)
+                ),
+                updatedAt
+            )
+        } else {
+            status.text = prefs.getString(ScreenCaptureService.KEY_STATUS, "Pronto.")
+        }
+    }
+
+    private fun renderSnapshot(snapshot: ScreenSnapshot, updatedAt: Long) {
+        status.text = buildString {
+            append("Última leitura OCR (ms): $updatedAt\\n")
+            append("Ativo visível: ${snapshot.symbol ?: "não identificado"}\\n")
+            append("Período visível: ${snapshot.timeframe ?: "não identificado"}\\n")
+            append("Valor decimal: ${snapshot.decimalValue ?: "não identificado"}\\n")
+            append("Temporizador: ${snapshot.timer ?: "não identificado"}\\n")
+            append("Rótulo COMPRA: ${if (snapshot.showsBuy) "presente" else "ausente"}\\n")
+            append("Rótulo VENDA: ${if (snapshot.showsSell) "presente" else "ausente"}\\n")
+            append("Somente extração visual; nenhum sinal ou ordem foi gerado.")
+        }
     }
 
     private fun actionButton(label: String, action: () -> Unit): Button =
