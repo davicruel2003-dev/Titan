@@ -847,7 +847,8 @@ def test_minute_builder_discards_partial_minute_across_reconnect():
 
 @pytest.mark.parametrize("target,minutes", [("5m", 5), ("15m", 15), ("30m", 30), ("1h", 60)])
 def test_aggregate_timeframes_require_every_minute_and_recover_after_gap(target, minutes):
-    start = 1_700_000_000_000
+    # Alinhado à hora para que o início também seja válido em H1.
+    start = 1_700_002_800_000
     complete = [
         Candle(
             symbol="BTCUSDT.OTC",
