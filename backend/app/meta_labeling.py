@@ -66,7 +66,9 @@ def _fit_cached_meta_model(
         _META_MODEL_CACHE.move_to_end(key)
         return cached
 
-    scaler, clf = _fit_cached_meta_model(X_tr, y_tr)
+    scaler = StandardScaler().fit(X_tr)
+    clf = LogisticRegression(C=0.2, max_iter=300, random_state=42)
+    clf.fit(scaler.transform(X_tr), y_tr)
     _META_MODEL_CACHE[key] = (scaler, clf)
     _META_MODEL_CACHE.move_to_end(key)
     while len(_META_MODEL_CACHE) > _META_MODEL_CACHE_MAX:
