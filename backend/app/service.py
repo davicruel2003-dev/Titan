@@ -495,9 +495,23 @@ class Hub:
         ativo, timeout limitado e cooldown após falha) e devolve na hora o que já está
         gravado. Nunca usa asyncio.run e nunca inventa velas (SYNTHETIC_DATA=PROHIBITED).
         """
-        count, _tip = self.store.candle_tip(symbol, "1m")
-        if count >= minimum:
+        rows = self.store.candles(symbol, "1m")
+        count = len(rows)
+        tail = rows[-minimum:] if minimum > 0 else []
+        contiguous = (
+            minimum > 0
+            and len(tail) == minimum
+            and all(
+                int(current["open_time_ms"]) - int(previous["open_time_ms"]) == INTERVAL_MS["1m"]
+                and bool(current.get("complete", 1))
+                and bool(current.get("integrity_ok", 1))
+                for previous, current in zip(tail, tail[1:])
+            )
+        )
+        if contiguous:
             return count
+        # A contagem total pode estar alta mesmo quando há um buraco recente
+        # (por exemplo, após reconexão). Nesse caso, solicitar REST também.
         self.request_candle_backfill(symbol)
         return count
 
