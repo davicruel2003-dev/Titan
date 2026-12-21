@@ -114,6 +114,20 @@ def session_day(open_time_ms: int) -> str:
     return moment.date().isoformat()
 
 
+def has_contiguous_tail(candles: list[Candle], interval: str, count: int) -> bool:
+    """Exige uma sequência temporal contínua no final da série, sem atravessar lacunas."""
+    bar = INTERVAL_MS.get(interval)
+    if bar is None or count <= 0 or len(candles) < count:
+        return False
+    tail = candles[-count:]
+    for previous, current in zip(tail, tail[1:]):
+        if current.symbol != previous.symbol or current.interval != interval:
+            return False
+        if current.open_time_ms - previous.open_time_ms != bar:
+            return False
+    return all(item.interval == interval and item.complete and item.integrity_ok for item in tail)
+
+
 def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     """Agrega M1 fechados e íntegros. Baldes incompletos são descartados."""
     if target not in INTERVAL_MS:
