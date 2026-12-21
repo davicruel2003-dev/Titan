@@ -32,7 +32,7 @@ from app.safety import (
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
 from app.walkforward import purged_mask
-from app.xglobal import guard_rest, parse_ws_message, subscribe_payload
+from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
 
 def _series(n=120, drift=0.0, seed=1):
@@ -439,3 +439,22 @@ def test_hub_stop_waits_for_feed_task(tmp_path):
         hub.store.close()
 
     asyncio.run(scenario())
+
+
+def test_rest_candle_rejects_missing_volume_but_accepts_explicit_zero():
+    base = {
+        "time": 60_000,
+        "openPrice": 1.0,
+        "highPrice": 1.1,
+        "lowPrice": 0.9,
+        "closePrice": 1.0,
+    }
+    missing = rest_candle(base, "BTCUSDT.OTC", "1m", 120_000)
+    explicit_zero = rest_candle(
+        {**base, "volume": 0.0}, "BTCUSDT.OTC", "1m", 120_000
+    )
+
+    assert missing.integrity_ok is False
+    assert "volume inválido" in missing.issues
+    assert explicit_zero.integrity_ok is True
+    assert explicit_zero.volume == 0.0
