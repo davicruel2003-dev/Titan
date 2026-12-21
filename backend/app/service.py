@@ -62,8 +62,9 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         entry = row.get("close_at_decision")
         if interval_ms is None or horizon <= 0 or entry is None:
             continue
-        decision_close_at_ms = int(row["decided_at_ms"])
-        if decision_close_at_ms % interval_ms != 0:
+        recorded_at_ms = int(row["decided_at_ms"])
+        decision_close_at_ms = (recorded_at_ms // interval_ms) * interval_ms
+        if recorded_at_ms - decision_close_at_ms >= INTERVAL_MS["1m"]:
             continue
         entry_candle = store.candle_close_at(candle.symbol, decision_close_at_ms)
         if entry_candle is None or not np.isclose(
@@ -420,7 +421,16 @@ class Hub:
         for trade in self.store.open_trades():
             if trade["symbol"] != candle.symbol:
                 continue
-            due_at_ms = int(trade["opened_at_ms"]) + int(trade["horizon"]) * interval_ms
+            recorded_opened_at_ms = int(trade["opened_at_ms"])
+            entry_close_at_ms = (recorded_opened_at_ms // interval_ms) * interval_ms
+            if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
+                continue
+            entry_candle = self.store.candle_close_at(candle.symbol, entry_close_at_ms)
+            if entry_candle is None or not np.isclose(
+                float(entry_candle["close"]), float(trade["entry_close"]), rtol=1e-10, atol=1e-12
+            ):
+                continue
+            due_at_ms = entry_close_at_ms + int(trade["horizon"]) * interval_ms
             if candle_close_at_ms != due_at_ms:
                 continue
             self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
