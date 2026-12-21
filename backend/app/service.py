@@ -196,7 +196,7 @@ class Hub:
         now_mono = time.monotonic()
         if now_mono - audit_clock.get(symbol, 0.0) >= 60.0:
             count, tip = self.store.candle_tip(symbol, "1m")
-            self.store.audit(
+            self._audit_safely(
                 "feed_heartbeat",
                 {
                     "symbol": symbol,
@@ -506,9 +506,17 @@ class Hub:
                 try:
                     candles = await fetch_candles(client, symbol, "1m", start, now)
                 except Exception as exc:
-                    self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+                    self._audit_safely("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
                     continue
                 await asyncio.to_thread(self._store_candles, candles)
+
+    def _audit_safely(self, kind: str, payload: dict) -> bool:
+        try:
+            self.store.audit(kind, payload)
+            return True
+        except Exception:
+            # Observabilidade nunca pode interromper o feed nem o backfill.
+            return False
 
     def _store_candles(self, candles) -> int:
         inserted = 0
@@ -580,7 +588,7 @@ class Hub:
         start = now - 8 * 3_600_000
         inserted = 0
         fetched = 0
-        self.store.audit("backfill_started", {"symbol": symbol, "interval": "1m", "start_ms": start, "end_ms": now})
+        self._audit_safely("backfill_started", {"symbol": symbol, "interval": "1m", "start_ms": start, "end_ms": now})
         try:
             async with httpx.AsyncClient(
                 headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
@@ -601,7 +609,7 @@ class Hub:
                 )
             )
             ok = bool(candles) and tail_contiguous
-            self.store.audit(
+            self._audit_safely(
                 "backfill_completed",
                 {
                     "symbol": symbol,
