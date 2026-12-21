@@ -105,6 +105,7 @@ function rowFor(symbol) {
     && Number.isFinite(decidedAt)
     && Date.now() >= decidedAt
     && Date.now() - decidedAt <= 90_000
+    && decision.p_up != null
     && Number.isFinite(Number(decision.p_up));
   if (!decisionIsCurrent) return row;
   return {
@@ -1233,7 +1234,7 @@ function patchOperar() {
   const isLiveProbability = row.live_probability === true;
   const pUpVal = isLiveProbability ? Number(row.p_up) : null;
   const pDownVal = isLiveProbability
-    ? (Number.isFinite(Number(row.p_down)) ? Number(row.p_down) : 1 - pUpVal)
+    ? (row.p_down != null && Number.isFinite(Number(row.p_down)) ? Number(row.p_down) : 1 - pUpVal)
     : null;
   const currentDecision = row.probability_source === "DECISAO_AO_VIVO" ? liveDec : null;
   const confText = currentDecision?.confidence != null ? ` · Confiança ${(currentDecision.confidence * 100).toFixed(0)}%` : "";
