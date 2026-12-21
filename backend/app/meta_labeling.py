@@ -577,7 +577,34 @@ def evaluate_certification_lock(
     Se a expectativa histórica não for claramente positiva (EV > 0 com guarda de amostra),
     veta a entrada com CERT_LOCK.
     """
-    _t, _o, _h, _l, close = _extract_ohlc(frames)
+    times, _o, _h, _l, close = _extract_ohlc(frames)
+    interval_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000}.get(timeframe)
+    if interval_ms is None:
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "certified_positive": False,
+            "backtest_expectancy": None,
+            "backtest_win_rate": None,
+            "backtest_samples": 0,
+            "min_samples": int(min_samples),
+            "veto_reason": f"CERT_LOCK: timeframe não suportado para certificação ({timeframe})",
+            "statistical_seal": STATISTICAL_SEAL,
+            "payout_seal": PAYOUT_SEAL,
+            "xglobal_only": XGLOBAL_ONLY,
+            "synthetic_data": SYNTHETIC_DATA,
+            "holdout": HOLDOUT,
+        }
+
+    # Certificação usa somente o trecho contínuo mais recente. Não concatena
+    # candles separados por lacunas, duplicidades ou timestamps fora de ordem.
+    if len(times) > 1:
+        breaks = np.flatnonzero(np.diff(times) != interval_ms)
+        if len(breaks):
+            start = int(breaks[-1]) + 1
+            times = times[start:]
+            close = close[start:]
+
     n = len(close)
     if n < 20:
         return {
