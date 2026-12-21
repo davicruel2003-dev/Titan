@@ -397,6 +397,8 @@ class Hub:
 
     def _touch_experimental(self, candle: Candle) -> None:
         self.experimental.settle_due_candle(candle)
+        # O horário de referência é o fechamento nominal da vela M1, não o recebimento.
+        candle_close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
         bar = INTERVAL_MS.get(self.interval, INTERVAL_MS["1m"])
         if candle_close_at_ms % bar != 0:
             return
