@@ -60,10 +60,9 @@ def test_calibration_ignores_the_future():
 
 
 def test_calibration_uses_alpha_without_deprecated_c_warning():
-    X, y = _xy(n=360, seed=17)
-    valid = np.isfinite(X).all(axis=1) & np.isfinite(y)
-    X, y = X[valid], y[valid]
-    assert len(X) >= 320
+    rng = np.random.default_rng(17)
+    X = rng.normal(size=(320, 8))
+    y = (X[:, 0] + 0.25 * X[:, 1] > 0).astype(int)
     with warnings.catch_warnings(record=True) as captured:
         warnings.filterwarnings(
             "always",
