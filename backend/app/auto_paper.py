@@ -466,7 +466,7 @@ class AutoPaper:
             if trade_bar is None or horizon <= 0:
                 continue
             recorded_opened_at_ms = int(trade["opened_at_ms"])
-            entry_close_at_ms = (recorded_opened_at_ms // trade_bar) * trade_bar
+            entry_close_at_ms = (recorded_opened_at_ms // INTERVAL_MS["1m"]) * INTERVAL_MS["1m"]
             if recorded_opened_at_ms - entry_close_at_ms >= INTERVAL_MS["1m"]:
                 continue
             entry_candle = self.store.candle_close_at(symbol, entry_close_at_ms)
