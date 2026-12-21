@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.auto_paper import UNCERTIFIED_LABEL
 from app.candles import Candle
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
-from app.scanner import PAUSE_MS, pause_until, trend_alignment
+from app.scanner import PAUSE_MS, pause_until, select_primary_timeframe, trend_alignment
 from app.service import Hub
 from app.store import Store
 
@@ -54,6 +54,7 @@ def _panel(high_symbol, p_high=0.72, p_low=0.40, threshold=0.55):
                     "p_down": 1 - p_up,
                     "threshold": threshold,
                     "suggestion": "AGUARDAR",
+                    "live_probability": True,
                     "band": {"n": 80, "hit_rate": p_up, "wilson95": [lower, min(0.99, p_up + 0.08)]},
                 }
             )
@@ -221,3 +222,39 @@ def test_scanner_endpoints_require_auth_and_csv_is_append_only(tmp_path, monkeyp
         assert "/api/heartbeat" in script
         assert "SUPOSITO" not in script
         assert "PAYOUT SUPOSTO 80%" in script
+
+def test_primary_timeframe_requires_two_live_confirmations():
+    interval, p_up, threshold, side = select_primary_timeframe(
+        {"1m": 0.72, "5m": 0.51, "15m": 0.50},
+        {"1m": 0.55, "5m": 0.55, "15m": 0.55},
+        {"1m": True, "5m": True, "15m": True},
+    )
+    assert (interval, p_up, threshold, side) == (None, None, 0.55, None)
+
+
+def test_primary_timeframe_uses_each_interval_threshold_and_live_flag():
+    interval, p_up, threshold, side = select_primary_timeframe(
+        {"1m": 0.57, "5m": 0.64, "15m": 0.62},
+        {"1m": 0.60, "5m": 0.58, "15m": 0.61},
+        {"1m": True, "5m": True, "15m": False},
+    )
+    assert interval == "5m"
+    assert p_up == 0.64
+    assert threshold == 0.58
+    assert side == "COMPRA"
+
+
+def test_primary_timeframe_blocks_conflicting_majority_and_stale_only():
+    interval, p_up, threshold, side = select_primary_timeframe(
+        {"1m": 0.70, "5m": 0.30, "15m": 0.52},
+        {"1m": 0.55, "5m": 0.55, "15m": 0.55},
+        {"1m": True, "5m": True, "15m": False},
+    )
+    assert (interval, p_up, threshold, side) == (None, None, 0.55, None)
+    interval, p_up, threshold, side = select_primary_timeframe(
+        {"1m": 0.70, "5m": 0.68, "15m": 0.66},
+        {"1m": 0.55, "5m": 0.55, "15m": 0.55},
+        {"1m": False, "5m": False, "15m": False},
+    )
+    assert (interval, p_up, threshold, side) == (None, None, 0.55, None)
+
