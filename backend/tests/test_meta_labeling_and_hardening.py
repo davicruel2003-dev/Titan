@@ -213,7 +213,10 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
     report = hub.scanner.scan(hub, now, force=True)
     opened_syms = {t["symbol"] for t in hub.store.open_auto_trades()}
     assert ASSETS[0] not in opened_syms
-    assert opened_syms == {ASSETS[1], ASSETS[2], ASSETS[3]}
+    assert opened_syms == {ASSETS[1], ASSETS[2], ASSETS[3]}, [
+        (row.get("symbol"), row.get("state"), row.get("reason"), row.get("fresh"))
+        for row in report.get("ranked", [])
+    ]
 
     # Confirma market_closed explícito (bool, nunca None) em todos os itens do ranked
     for row in report["ranked"]:
@@ -504,9 +507,15 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     calm = _calm_bars(60)
     prev_close = calm[-1][3]
     spike = calm + [(prev_close, prev_close + 4.0, prev_close - 0.1, prev_close + 3.8)]
-    for c in _ohlc_candles(sym, spike):
+    candles = _ohlc_candles(sym, spike)
+    last = candles[-1]
+    candles[-1] = Candle(
+        last.symbol, last.interval, last.open_time_ms, last.open, last.high, last.low,
+        last.close, last.volume, "LIVE_WS", last.received_at_ms,
+    )
+    for c in candles:
         hub.store.insert_candle(c)
-    last = _ohlc_candles(sym, spike)[-1]
+    last = candles[-1]
     now = last.received_at_ms
     hub.last_rx[sym] = now
     hub.probability_panel = lambda _i: {
