@@ -183,9 +183,10 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
     hub = Hub(Store(tmp_path / "rank.db"))
     hub.auto.set_enabled(True)
     hub.auto.set_portfolio_mode(PORTFOLIO_MODE_3)
-    now = 1_700_100_000_000
     for sym in ASSETS[:6]:
         _seed_trend(hub.store, sym, n=80, step=0.4)
+    now = hub._frames(ASSETS[0], "1m")[-1].open_time_ms + 61_000
+    for sym in ASSETS[:6]:
         hub.last_rx[sym] = now
 
     probs_map = {
