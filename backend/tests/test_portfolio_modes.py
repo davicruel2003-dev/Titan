@@ -208,8 +208,13 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
                     "p_down": 1.0 - p_up,
                     "threshold": 0.55,
                     "suggestion": "AGUARDAR",
+                    "live_probability": True,
                     "marketClosed": is_closed,
-                    "band": {"n": 0, "hit_rate": None, "wilson95": None},
+                    "band": {
+                        "n": 1000,
+                        "hit_rate": p_up,
+                        "wilson95": [max(0.01, p_up - 0.04), min(0.99, p_up + 0.04)],
+                    },
                 }
             )
         return {"rows": rows}
