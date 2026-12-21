@@ -1523,11 +1523,13 @@ function renderEstudo() {
   const lossRows = losses.map((row) => `
     <article class="card">
       <b>${row.symbol || "—"} · ${row.timeframe || "—"} · ${row.direction || "—"} → LOSS</b>
+      <p class="muted">Origem: ${row.source || "histórico"} · operação ${row.trade_id ? "#" + row.trade_id : "sem ID"}</p>
       <p>${row.pattern || "padrão não registrado"} · ${row.regime || "regime não registrado"}</p>
       <p>Entrada: ${row.entry_close ?? "—"} · Saída: ${row.exit_close ?? "—"}</p>
       <p>Ferramentas alinhadas: ${(row.aligned_tools || []).join(", ") || "nenhuma registrada"}</p>
       <p>Ferramentas contrárias: ${(row.opposing_tools || []).join(", ") || "nenhuma registrada"}</p>
       <p class="muted">${row.reason || "sem motivo registrado"} · ${row.attribution_quality || "parcial"}</p>
+      ${row.decision_trace ? `<details><summary>Trilha do protocolo</summary><pre>${JSON.stringify(row.decision_trace, null, 2)}</pre></details>` : ""}
     </article>
   `).join("");
   const toolRows = tools.map((tool) => `
