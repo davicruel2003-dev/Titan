@@ -1,0 +1,19 @@
+# TITAN VISION AI — aplicativo Android nativo
+
+Módulo Kotlin independente do backend PWA.
+
+## Recursos desta primeira base
+- Captura de tela somente após consentimento explícito via MediaProjection.
+- Serviço em primeiro plano para manter a sessão de captura visível e interrompível.
+- OCR local com ML Kit; o texto reconhecido é apresentado no aplicativo e não é gravado em disco.
+- Bolha flutuante JARVIS, habilitada somente após permissão de sobreposição do Android.
+- Reconhecimento de voz em português iniciado pelo usuário; o parser reconhece a palavra JARVIS dentro da sessão ativa.
+
+## Limites desta versão
+- Não há escuta contínua em segundo plano nem palavra de ativação sempre ativa. A captura de voz é iniciada pelo botão e depende da permissão de microfone.
+- Não há integração automática com IQ Option, execução de ordens, leitura de credenciais ou automação de cliques.
+- A homologação física no Galaxy S24 FE ainda é necessária.
+- O app não armazena imagens capturadas; o OCR processa quadros em memória e fecha cada imagem após o processamento.
+
+## Compilação
+Abra a pasta `android` em um ambiente Android com Gradle 8.9+ e JDK 17; compile a variante `debug`.
