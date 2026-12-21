@@ -715,10 +715,11 @@ def test_ensure_recent_candles_requests_backfill_when_recent_history_has_gap():
     ]
 
     class FakeStore:
-        def candles(self, symbol, interval):
-            assert symbol == "BTCUSDT.OTC"
-            assert interval == "1m"
-            return rows
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
 
     hub = object.__new__(Hub)
     hub.store = FakeStore()
@@ -743,8 +744,11 @@ def test_ensure_recent_candles_skips_backfill_for_contiguous_recent_history():
     ]
 
     class FakeStore:
-        def candles(self, symbol, interval):
-            return rows
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
 
     hub = object.__new__(Hub)
     hub.store = FakeStore()
@@ -769,8 +773,11 @@ def test_ensure_recent_candles_requests_backfill_when_first_candle_is_incomplete
     ]
 
     class FakeStore:
-        def candles(self, symbol, interval):
-            return rows
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
 
     hub = object.__new__(Hub)
     hub.store = FakeStore()
@@ -796,8 +803,11 @@ def test_ensure_recent_candles_requests_backfill_when_timestamp_is_invalid():
     rows[-1]["open_time_ms"] = None
 
     class FakeStore:
-        def candles(self, symbol, interval):
-            return rows
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
 
     hub = object.__new__(Hub)
     hub.store = FakeStore()
