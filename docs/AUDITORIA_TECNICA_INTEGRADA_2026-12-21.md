@@ -2,7 +2,7 @@
 
 ## Escopo e isolamento
 
-Auditoria executada na branch `integration/audit-combined-2026-12-21`, criada a partir do commit de produção `1d97a3147fcd85bd91070154a470713acca2ec05`. Nenhuma alteração desta branch foi mesclada em `main`.
+Auditoria executada na branch `integration/audit-combined-2026-12-21`, criada a partir do commit de produção `1d97a3147fcd85bd91070154a470713acca2ec05`. As correções foram mescladas pelo PR #5 no commit `49c41757b07e58fcf66e947ee547534e1328a625` e publicadas no Render pelo deploy `dep-dckjph8u01pc73ffe1dg`, confirmado como LIVE em 21/12/2026.
 
 ## Resultado automatizado
 
@@ -34,19 +34,19 @@ Todos os métodos operacionais que acessam `self._conn` usam `self._lock`. As ex
 
 ## Limitações restantes
 
-- O endpoint de exportação ainda não está publicado.
+- O endpoint de exportação está publicado em `/api/diagnostics/export`, protegido por HTTP Basic e somente leitura. Os logs do Render registraram uma resposta HTTP 200 para GET nessa rota em 21/12/2026; o conteúdo do arquivo ainda precisa ser anexado e validado.
 - O banco de produção não foi exportado; candles, decisões e LOSS reais ainda não foram analisados individualmente.
 - A exportação só recupera registros que ainda existam no SQLite.
 - O SQLite local do Render continua em filesystem efêmero, com risco de perda após reinício.
 - Turso Free é apenas candidato de migração; não houve conta, credencial ou teste de compatibilidade.
 - A semântica incremental/acumulada do volume XGlobal continua desconhecida sem amostras reais.
 - Não há prova de aumento de assertividade nem nova validação independente da estratégia.
-- Nenhuma mudança desta branch foi publicada em produção.
+- As correções desta auditoria foram publicadas em produção após o merge do PR #5. A nova correção do volume WebSocket descrita no PR #6 permanece isolada e não publicada.
 
 ## Próximas dependências
 
-1. Autorização específica para publicação controlada.
-2. Exportar e preservar o banco existente.
+1. Anexar e validar o arquivo exportado do banco de produção.
+2. Preservar os dados recuperados antes de qualquer reinício, migração ou alteração de armazenamento.
 3. Obter amostras XGlobal para classificar semântica de volume.
 4. Executar análise vela por vela, LOSS por LOSS e validação fora da amostra.
 5. Decidir separadamente sobre migração gratuita e liberação em produção.
