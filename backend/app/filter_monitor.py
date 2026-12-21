@@ -12,6 +12,7 @@ from typing import Any
 
 from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE
 from .meta_labeling import HOLDOUT, STATISTICAL_SEAL, governance_snapshot
+from .chart_tools import tool_attribution_report
 from .protocol import INTERVAL_MS
 from .bucket_quarantine import bucket_quarantine_snapshot
 
@@ -216,6 +217,8 @@ def build_filter_monitor_report(
     """Monta o relatório completo Antes vs. Depois por ativo e por timeframe."""
     rows = store.filter_observations(limit=2000)
     overall = _group_report(rows)
+    learning_samples = store.learning_samples()
+    attribution = tool_attribution_report(learning_samples)
 
     by_asset_rows: dict[str, list[dict]] = defaultdict(list)
     by_tf_rows: dict[str, list[dict]] = defaultdict(list)
@@ -250,6 +253,13 @@ def build_filter_monitor_report(
             "currently_closed_symbols": sorted(set(market_closed_symbols or [])),
         },
         "recent_observations": rows[:30],
+        "tool_attribution": attribution["by_tool"],
+        "loss_audit": attribution["loss_audit"],
+        "loss_attribution_coverage": {
+            "samples_with_directional_tool_signals": attribution["samples_with_directional_tool_signals"],
+            "legacy_or_unscored_samples": attribution["legacy_or_unscored_samples"],
+            "causality": attribution["causality"],
+        },
         "volatility_spread_blocks": {
             "count": len(vol_rows),
             "shadow": _metrics(vol_rows),
