@@ -121,3 +121,16 @@ def test_feedback_updates_every_component(tmp_path):
     assert report["pause"]["paused"] is True
     assert report["pause"]["reason"].startswith("PAUSA:")
     assert PAPER_ONLY == "ACTIVE" and REAL_ORDERS == 0
+
+def test_unlocked_mode_cannot_bypass_negative_expectancy():
+    result = run_protocol(_base(wilson_lb=0.4, unlocked_paper=True))
+    assert result["verdict"] == "AGUARDAR"
+    expectancy_stage = next(stage for stage in result["trace"]["stages"] if stage["id"] == "h")
+    assert expectancy_stage["pass"] is False
+    assert expectancy_stage["detail"] == "E=-0.28"
+
+
+def test_protocol_records_the_primary_timeframe():
+    result = run_protocol(_base(primary_interval="15m"))
+    assert result["trace"]["primary_interval"] == "15m"
+
