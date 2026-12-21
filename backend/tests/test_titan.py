@@ -24,6 +24,7 @@ from app.safety import (
     KellyLocked,
     MartingaleBlocked,
     SYNTHETIC_DATA,
+    SafetyError,
     assert_no_stake_increase_after_loss,
     kelly_fraction,
 )
@@ -80,8 +81,8 @@ def test_store_rejects_synthetic_and_keeps_decision_features(tmp_path):
     store = Store(tmp_path / "t.db")
     candle = check_integrity(Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1, 1, "REST_HISTORICAL", 120_000))
     assert store.insert_candle(candle)
-    with pytest.raises(Exception):
-        store.insert_candle(Candle("BTCUSDT.OTC", "1m", 120_000, 1, 1, 1, 1, 1,0, "SYNTHETIC_FIXTURE", 120_000, True, True))
+    with pytest.raises(SafetyError):
+        store.insert_candle(Candle("BTCUSDT.OTC", "1m", 120_000, 1, 1, 1, 1, 1, "SYNTHETIC_FIXTURE", 120_000, True, True))
     decision_id = store.add_decision(
         {"decided_at_ms": 1, "symbol": "BTCUSDT.OTC", "interval": "1m", "horizon": 1, "signal": "AGUARDAR", "features": {"a": 1}, "votes": []}
     )
