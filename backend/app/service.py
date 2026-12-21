@@ -509,13 +509,14 @@ class Hub:
 
     def _scan_once(self) -> None:
         now_ms = int(time.time() * 1000)
+        # Previsões e painéis devem continuar atualizados mesmo com o piloto automático desligado.
+        self._score_one_changed_asset()
         if not self.auto.store.auto_enabled():
             return
         try:
             self.scanner.scan(self, now_ms)
         except Exception:
             return
-        self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
         # A rotação é rápida o suficiente para atualizar cada ativo sem esperar
