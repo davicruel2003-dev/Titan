@@ -74,3 +74,37 @@ def test_snapshot_is_safe_while_feed_is_appending():
     assert final["sample_count"] == 128
     assert final["invalid_sample_count"] > 0
     assert len(snapshots) == 500
+
+
+def test_missing_volume_is_not_treated_as_a_valid_zero():
+    diag = VolumeDiagnostics()
+    diag.observe(240_000, None, 250_000)
+    diag.observe(241_000, "", 251_000)
+    diag.observe(242_000, 0.0, 252_000)
+
+    result = diag.snapshot()
+    assert result["invalid_sample_count"] == 2
+    assert result["sample_count"] == 1
+    assert result["minutes"][-1]["sum_received"] == 0.0
+
+
+def test_ws_parser_marks_missing_volume_while_preserving_zero_fallback():
+    import json
+    from app.xglobal import parse_ws_message
+
+    parsed = parse_ws_message(json.dumps({
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "otc",
+            "time": 60_000,
+            "openPrice": 1.0,
+            "highPrice": 1.1,
+            "lowPrice": 0.9,
+            "closePrice": 1.0,
+        },
+    }))
+    assert parsed["kind"] == "price"
+    assert parsed["volume"] == 0.0
+    assert parsed["volume_present"] is False
