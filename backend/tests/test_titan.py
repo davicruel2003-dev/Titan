@@ -722,3 +722,84 @@ def test_live_decisions_do_not_emit_when_feed_is_not_fresh(monkeypatch):
     hub.market_closed_symbols = set()
     hub.decisions = {}
     assert hub.live_decisions() == []
+
+
+
+def test_paper_settlement_uses_only_exact_expiry_candle(tmp_path):
+    store = Store(tmp_path / "paper-exact.db")
+    store.ensure_account()
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    entry_close_at = start + 300_000
+    store.insert_candle(check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", entry_close_at - 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", entry_close_at,
+    )))
+    trade_id = store.add_trade({
+        "decision_id": None, "symbol": "BTCUSDT.OTC", "direction": "COMPRA",
+        "stake": 1.0, "payout_source": "HIPOTETICO", "payout_rate": 0.8,
+        "result": None, "pnl": None, "balance_after": None,
+        "opened_at_ms": entry_close_at, "closed_at_ms": None, "horizon": 1,
+        "entry_close": 100.0,
+    })
+    hub = object.__new__(Hub)
+    hub.store = store
+    hub.paper = PaperEngine(store)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+
+    later = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", entry_close_at + 300_000,
+        100, 103, 99, 103, 1, "LIVE_WS", entry_close_at + 360_000,
+    ))
+    store.insert_candle(later)
+    hub._settle_due(later)
+    assert store.open_trades()[0]["id"] == trade_id
+
+    exact = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", entry_close_at + 240_000,
+        100, 102, 99, 102, 1, "LIVE_WS", entry_close_at + 300_000,
+    ))
+    store.insert_candle(exact)
+    hub._settle_due(exact)
+    settled = store.trades(1)[0]
+    assert settled["id"] == trade_id
+    assert settled["result"] == "WIN"
+    assert settled["closed_at_ms"] == entry_close_at + 300_000
+    store.close()
+
+
+def test_hub_blocks_signal_if_latest_timeframe_has_a_gap():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def open_trades(self):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não pode gerar decisão atravessando gap")
+
+    frames = [
+        Candle("BTCUSDT.OTC", "5m", start + i * 300_000, 100, 101, 99, 100, 1, "REST_HISTORICAL", start + (i + 1) * 300_000)
+        for i in range(29)
+    ]
+    live_start = start + 29 * 300_000 + 220 * 60_000
+    frames.append(Candle(
+        "BTCUSDT.OTC", "5m", live_start, 100, 101, 99, 100, 1, "LIVE_WS", live_start + 300_000
+    ))
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    hub._quality = lambda symbol: (1.0, True)
+    hub._frames = lambda symbol, interval: frames
+    hub._settle_due = lambda candle: None
+    hub._touch_experimental = lambda candle: None
+    hub._auto_consider = lambda candle, decision, fresh: None
+    candle = Candle(
+        "BTCUSDT.OTC", "1m", live_start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", live_start + 5 * 60_000,
+    )
+    hub._on_closed_m1(candle)
