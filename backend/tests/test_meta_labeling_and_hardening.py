@@ -36,7 +36,7 @@ def _auth():
 
 
 def _seed_settlement_candle(store: Store, symbol: str, interval: str, due_at_ms: int, close: float) -> None:
-    bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000}[interval]
+    bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000}[interval]
     open_ms = (int(due_at_ms) // bar_ms) * bar_ms
     candle_close_ms = open_ms + bar_ms
     candle = Candle(
@@ -630,9 +630,11 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     # Usa o vencimento persistido na própria observação, não um horário presumido.
     pending = hub.store.open_filter_observations(symbol=sym)
     assert pending
+    shadow_interval = str(pending[0]["timeframe"])
+    shadow_bar_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000}[shadow_interval]
     due_at = int(pending[0]["due_at_ms"])
-    _seed_settlement_candle(hub.store, sym, "1m", due_at, prev_close - 1.0)
-    settle_due_filter_observations(hub.store, symbol=sym, now_ms=due_at + 60_000)
+    _seed_settlement_candle(hub.store, sym, shadow_interval, due_at, prev_close - 1.0)
+    settle_due_filter_observations(hub.store, symbol=sym, timeframe=shadow_interval, now_ms=due_at + shadow_bar_ms)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META"
