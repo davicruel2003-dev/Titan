@@ -284,7 +284,7 @@ def test_live_probability_is_scored_from_each_timeframe_closed_candles(tmp_path,
                 received_at_ms=start + (i + 1) * 60_000,
             )
         )
-    monkeypatch.setattr("app.service.latest_probability", lambda times, *_args: len(times) / 1000.0)
+    monkeypatch.setattr("app.service.latest_probability", lambda times, *_args: min(0.99, len(times) / 1500.0))
     hub._score_one_changed_asset()
     assert (symbol, "1m") in hub._live_p
     assert (symbol, "5m") in hub._live_p
