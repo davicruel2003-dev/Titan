@@ -627,8 +627,10 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra pelo candle M1 completo correspondente ao vencimento.
-    due_at = now + 60_000
+    # Usa o vencimento persistido na própria observação, não um horário presumido.
+    pending = hub.store.open_filter_observations(symbol=sym)
+    assert pending
+    due_at = int(pending[0]["due_at_ms"])
     _seed_settlement_candle(hub.store, sym, "1m", due_at, prev_close - 1.0)
     settle_due_filter_observations(hub.store, symbol=sym, now_ms=due_at + 60_000)
     rep = build_filter_monitor_report(hub.store)
