@@ -460,7 +460,9 @@ class Scanner:
         rank_prob = None if p_up_primary is None else max(float(p_up_primary), 1.0 - float(p_up_primary))
         consensus = decision.get("consensus")
         confidence = None if rank_prob is None else abs(rank_prob - 0.5) * 2.0 * float(consensus or 0.0)
-        candidate_dir = decision["verdict"] if decision["verdict"] in ("COMPRA", "VENDA") else None
+        # O meta-labeling é calculado em paralelo ao protocolo: um veto anterior
+        # não pode apagar a leitura independente de risco/volatilidade do candidato.
+        candidate_dir = primary_side if primary_side in ("COMPRA", "VENDA") else None
         sniper_expiry_eval = None
         if is_sniper:
             sniper_expiry_eval = select_sniper_expiry(
@@ -500,6 +502,7 @@ class Scanner:
             "threshold": threshold,
             "primary_interval": primary_interval,
             "primary_probability": primary_p_up,
+            "meta_direction": candidate_dir,
             "price": price,
             "fresh": fresh,
             "paused": paused,
@@ -579,6 +582,36 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
+        # Registra vetos do meta-filtro mesmo quando outro estágio do protocolo
+        # já colocou o veredito em AGUARDAR. Isso permite medir, sem abrir ordens,
+        # quais filtros realmente evitam perdas no forward test.
+        meta_direction = item.get("meta_direction")
+        if (
+            enabled
+            and not market_closed
+            and fresh
+            and price is not None
+            and meta_direction in ("COMPRA", "VENDA")
+            and meta_gate.get("meta_decision") == "VETO"
+        ):
+            vol_reason = meta_gate.get("reason") or "veto do meta-labeling"
+            record_filter_observation(
+                hub.store,
+                decided_at_ms=int(now_ms),
+                symbol=symbol,
+                timeframe=item.get("primary_interval") or "1m",
+                direction=meta_direction,
+                stage="VETOED_META",
+                veto_reason=vol_reason,
+                meta_label_score=meta_gate.get("meta_label_score"),
+                mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                regime_state=meta_gate.get("regime_state"),
+                cert_positive=cert_lock.get("certified_positive"),
+                cert_expectancy=cert_lock.get("backtest_expectancy"),
+                entry_close=price,
+                horizon=1,
+                trade_id=None,
+            )
         if enabled and market_closed and price is not None:
             record_filter_observation(
                 hub.store,
