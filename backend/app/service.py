@@ -676,17 +676,18 @@ class Hub:
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
-        gap = 15 if self.page_open() else 60
-        if time.monotonic() - self._last_live_score < gap:
-            return
-        symbol = ASSETS[self._score_i % len(ASSETS)]
-        self._score_i += 1
-        tip = self.store.candle_tip(symbol, "1m")
-        if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
-            return
-        self._last_live_score = time.monotonic()
-        self._scored_tip[symbol] = tip
+        symbol = None
         try:
+            gap = 15 if self.page_open() else 60
+            if time.monotonic() - self._last_live_score < gap:
+                return
+            symbol = ASSETS[self._score_i % len(ASSETS)]
+            self._score_i += 1
+            tip = self.store.candle_tip(symbol, "1m")
+            if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
+                return
+            self._last_live_score = time.monotonic()
+            self._scored_tip[symbol] = tip
             frames = self._frames(symbol, "1m")
             if len(frames) < 80 or not has_contiguous_tail(frames, "1m", 80):
                 return
