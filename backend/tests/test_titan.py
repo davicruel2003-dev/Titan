@@ -843,3 +843,77 @@ def test_minute_builder_discards_partial_minute_across_reconnect():
     assert builder.update(next_minute, 130_000) == []
     assert builder.current["open_time_ms"] == 120_000
     assert 60_000 in builder.gaps
+
+
+@pytest.mark.parametrize("target,minutes", [("5m", 5), ("15m", 15), ("30m", 30), ("1h", 60)])
+def test_aggregate_timeframes_require_every_minute_and_recover_after_gap(target, minutes):
+    start = 1_700_000_000_000
+    complete = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=start + i * 60_000,
+            open=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            close=100.5 + i,
+            volume=1.0,
+            source="LIVE_WS",
+            received_at_ms=start + (i + 1) * 60_000,
+            complete=True,
+        )
+        for i in range(minutes)
+    ]
+    assert len(aggregate(complete, target)) == 1
+
+    # Um minuto ausente invalida o balde inteiro; nenhum agregado parcial é criado.
+    missing = complete[: minutes // 2] + complete[minutes // 2 + 1 :]
+    assert aggregate(missing, target) == []
+
+    # Um novo balde completo após o gap volta a ser agregado normalmente.
+    next_start = start + 2 * minutes * 60_000
+    recovered = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=next_start + i * 60_000,
+            open=200.0 + i,
+            high=201.0 + i,
+            low=199.0 + i,
+            close=200.5 + i,
+            volume=1.0,
+            source="LIVE_WS",
+            received_at_ms=next_start + (i + 1) * 60_000,
+            complete=True,
+        )
+        for i in range(minutes)
+    ]
+    assert len(aggregate(recovered, target)) == 1
+
+
+def test_store_recovers_candle_history_after_database_reopen(tmp_path):
+    db_path = tmp_path / "restart-continuity.db"
+    store = Store(db_path)
+    start = 1_700_000_000_000
+    candle = Candle(
+        symbol="BTCUSDT.OTC",
+        interval="1m",
+        open_time_ms=start,
+        open=100.0,
+        high=101.0,
+        low=99.0,
+        close=100.5,
+        volume=1.0,
+        source="REST_HISTORICAL",
+        received_at_ms=start + 60_000,
+        complete=True,
+    )
+    assert store.insert_candle(candle) is True
+    store.close()
+
+    reopened = Store(db_path)
+    rows = reopened.recent_candles("BTCUSDT.OTC", "1m", 10)
+    assert len(rows) == 1
+    assert rows[0]["open_time_ms"] == start
+    assert rows[0]["close"] == 100.5
+    reopened.close()
