@@ -471,6 +471,7 @@ class Scanner:
             "price": price,
             "fresh": fresh,
             "entry_at_ms": entry_at_ms,
+            "entry_close": float(m1_frames[-1].close) if m1_frames else None,
             "paused": paused,
             "has_open": has_open,
             "market_closed": bool(market_closed),
@@ -496,6 +497,7 @@ class Scanner:
     ) -> dict:
         symbol = item["symbol"]
         event_at_ms = int(item.get("entry_at_ms") or now_ms)
+        entry_close = item.get("entry_close")
         probs = item["probs"]
         threshold = item["threshold"]
         price = item["price"]
@@ -563,7 +565,7 @@ class Scanner:
                 regime_state=meta_gate.get("regime_state"),
                 cert_positive=cert_lock.get("certified_positive"),
                 cert_expectancy=cert_lock.get("backtest_expectancy"),
-                entry_close=price,
+                entry_close=entry_close,
                 horizon=1,
                 trade_id=None,
             )
