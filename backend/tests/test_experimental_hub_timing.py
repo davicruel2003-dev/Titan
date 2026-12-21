@@ -205,3 +205,38 @@ def test_paper_trade_settlement_failure_does_not_skip_decision_resolution():
     assert audit[0][0] == "candle_pipeline_stage_error"
     assert audit[0][1]["stage"] == "paper_trade_settlement"
     assert resolved == [(9, "alta", 101.0, start + 60_000)]
+
+
+def test_market_analysis_failure_is_audited_and_auto_stage_still_runs():
+    symbol = "BTCUSDT.OTC"
+    start = 1_700_000_000_000
+    start -= start % 300_000
+    events = []
+
+    class AuditStore:
+        def audit(self, kind, payload):
+            events.append((kind, payload))
+
+    hub = object.__new__(Hub)
+    hub.store = AuditStore()
+    hub.artifact = {"assets": {}}
+    hub._quality = lambda _symbol: (_ for _ in ()).throw(
+        RuntimeError("falha simulada na análise")
+    )
+    hub._auto_consider = lambda candle, decision, fresh: events.append(
+        ("auto_consider", {"signal": decision["signal"], "fresh": fresh})
+    )
+
+    candle = Candle(
+        symbol, "1m", start + 60_000,
+        100.0, 101.0, 99.0, 100.5, 1.0,
+        "LIVE_WS", start + 120_000,
+    )
+    hub._on_closed_m1(candle)
+
+    assert any(
+        kind == "candle_pipeline_stage_error"
+        and payload["stage"] == "market_analysis"
+        for kind, payload in events
+    )
+    assert any(kind == "auto_consider" for kind, _payload in events)
