@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import gzip
 import json
 import os
 from datetime import datetime, timezone
@@ -252,3 +253,59 @@ def test_reconnect_watchdog_parse_roundtrip():
         assert websockets.__version__
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("volume", [float("inf"), float("-inf"), float("nan"), -1.0, None])
+def test_candle_volume_rejects_non_finite_or_negative(volume):
+    candle = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1, volume, "REST_HISTORICAL", 120_000)
+    )
+    assert candle.integrity_ok is False
+    assert "volume inválido" in candle.issues
+
+
+def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "diagnostic-test-password")
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    store = Store(tmp_path / "diagnostics.db")
+    candle = check_integrity(
+        Candle("BTCUSDT.OTC", "1m", 60_000, 1, 1.1, 0.9, 1.05, 3.0, "REST_HISTORICAL", 120_000)
+    )
+    assert store.insert_candle(candle)
+    store.add_decision(
+        {
+            "decided_at_ms": 60_000,
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "horizon": 1,
+            "signal": "AGUARDAR",
+            "features": {"feature_probe": 7},
+            "votes": [],
+        }
+    )
+    app = build_app(store)
+    with TestClient(app) as client:
+        before_changes = store._conn.total_changes
+        unauthorized = client.get("/api/diagnostics/export")
+        assert unauthorized.status_code == 401
+
+        token = base64.b64encode(b"titan:diagnostic-test-password").decode()
+        response = client.get(
+            "/api/diagnostics/export",
+            headers={"Authorization": f"Basic {token}"},
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/gzip")
+        assert "attachment" in response.headers["content-disposition"]
+        payload = json.loads(gzip.decompress(response.content))
+
+        assert payload["schema_version"] == 1
+        assert payload["tables"]["candles"]["row_count"] == 1
+        assert payload["tables"]["candles"]["rows"][0]["symbol"] == "BTCUSDT.OTC"
+        assert payload["tables"]["decisions"]["row_count"] == 1
+        assert "paper_trades" in payload["tables"]
+        assert "auto_trades" in payload["tables"]
+        assert "learning_samples" in payload["tables"]
+        assert "filter_observations" in payload["tables"]
+        assert store._conn.total_changes == before_changes
+
