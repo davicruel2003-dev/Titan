@@ -17,6 +17,12 @@ class ScreenTextParserTest {
     }
 
     @Test
+    fun recognizesCryptoAndOtcSymbolsWithoutMatchingUiWords() {
+        assertEquals("BTCUSDT.OTC", ScreenTextParser.parse("BTCUSDT.OTC 5m").symbol)
+        assertEquals(null, ScreenTextParser.parse("Tela inicial aguardando").symbol)
+    }
+
+    @Test
     fun leavesMissingFieldsUnknown() {
         val parsed = ScreenTextParser.parse("Tela inicial\nAguardando dados")
         assertEquals(null, parsed.symbol)
