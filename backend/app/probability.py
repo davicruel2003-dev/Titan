@@ -299,14 +299,14 @@ def suggestion_record_by_fold(blocks: list[tuple[np.ndarray, np.ndarray, float]]
 
 
 def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval: str) -> dict:
-    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    bar = INTERVAL_MS[interval]
+    Xfull = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar)
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = vertical_labels(close, HORIZON, times=times, bar_ms=bar)
     if len(close) < 200:
         return _empty(interval, "série curta")
     t0, dev_end, _confirm_end, t_last = split_bounds(times)
     folds, _search = make_folds(t0, dev_end, interval)
-    bar = INTERVAL_MS[interval]
     oos_p: list[np.ndarray] = []
     oos_y: list[np.ndarray] = []
     oos_blocks: list[tuple[np.ndarray, np.ndarray, float]] = []
@@ -423,12 +423,17 @@ def _empty(interval: str, reason: str) -> dict:
     }
 
 
-def latest_probability(times, open_, high, low, close, volume, method: str = "platt") -> float:
+def latest_probability(times, open_, high, low, close, volume, method: str = "platt", interval: str | None = None) -> float:
     if len(close) < 80:
         return 0.5
-    matrix = causal_matrix(times, open_, high, low, close, volume)
+    bar = INTERVAL_MS.get(interval) if interval else None
+    if bar is None and len(times) > 1:
+        diffs = np.diff(np.asarray(times, dtype=np.int64))
+        positive = diffs[diffs > 0]
+        bar = int(np.median(positive)) if len(positive) else None
+    matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar)
     X = matrix[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = vertical_labels(close, HORIZON, times=times, bar_ms=bar)
     return calibrated_at(X, y, len(close) - 1, method)
 
 
@@ -444,16 +449,16 @@ def _acted_side(p_up: float, tau: float) -> str:
 
 def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str) -> list[dict]:
     """Decisões fora da amostra, cada uma contra o fechamento real. Não preenche buracos."""
-    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    bar = INTERVAL_MS[interval]
+    Xfull = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar)
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = vertical_labels(close, HORIZON, times=times, bar_ms=bar)
     if len(close) < 200:
         return []
     t0, dev_end, _confirm_end, _t_last = split_bounds(times)
     folds, _search = make_folds(t0, dev_end, interval)
     if not folds:
         return []
-    bar = INTERVAL_MS[interval]
     # Cada bloco OOS conserva o limiar escolhido exclusivamente na validação
     # imediatamente anterior. Nunca aplicar o limiar do último fold a todo o passado.
     staged: list[tuple[int, float, float]] = []
@@ -467,6 +472,7 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         x_tau, y_tau = _rows(X, y, tau_m)
         idx = np.where(te & np.isfinite(X).all(axis=1))[0]
         idx = idx[(idx + HORIZON) < len(close)]
+        idx = idx[np.isfinite(y[idx])]
         if len(y_tr) < 80 or len(y_cal) < 20 or len(idx) < 10:
             continue
         method = _choose_method(x_tr, y_tr, x_cal, y_cal, x_tau, y_tau)
