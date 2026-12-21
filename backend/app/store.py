@@ -555,6 +555,15 @@ class Store:
             rows = self._conn.execute("SELECT * FROM decisions ORDER BY decided_at_ms, id").fetchall()
         return [dict(row) for row in rows]
 
+    def pending_decisions(self, symbol: str) -> list[dict]:
+        """Retorna somente decisões ainda sem rótulo futuro para um ativo."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM decisions WHERE symbol=? AND outcome='pending' ORDER BY decided_at_ms, id",
+                (str(symbol),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def add_learning_sample(self, row: dict) -> bool:
         features = row.get("features") if isinstance(row.get("features"), str) else json.dumps(row.get("features") or {}, ensure_ascii=False, default=str)
         try:
