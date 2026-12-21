@@ -63,6 +63,7 @@ class AutoBody(BaseModel):
 
 
 def build_app(store: Store | None = None) -> FastAPI:
+    owns_store = store is None
     db = store or Store(DATA)
 
     @asynccontextmanager
@@ -80,7 +81,8 @@ def build_app(store: Store | None = None) -> FastAPI:
             try:
                 await app.state.hub.stop()
             finally:
-                db.close()
+                if owns_store:
+                    db.close()
 
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
     app.add_middleware(PasswordGate)
