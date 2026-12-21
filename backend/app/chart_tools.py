@@ -461,7 +461,7 @@ def describe(rows: list[dict], *, symbol: str, expiry: str, method: str, directi
 
 def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_offset: int = 0) -> dict:
     """Avalia o sinal direcional próprio de cada ferramenta; não infere causalidade."""
-    buckets: dict[tuple[str, str, str], list[dict]] = {}
+    buckets: dict[tuple[str, str, str, str, str], list[dict]] = {}
     loss_rows = []
     scored_samples = 0
     partial_samples = 0
@@ -490,7 +490,7 @@ def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_
             tool_id = str(tool.get("id") or "desconhecida")
             timeframe = str(sample.get("expiry") or "desconhecido")
             regime = str(features.get("regime") or sample.get("regime") or "desconhecido")
-            key = (tool_id, timeframe, regime)
+            key = (tool_id, timeframe, regime, str(sample.get("symbol") or "desconhecido"), signal)
             hit = (result == "WIN") if signal == sample.get("direction") else (result == "LOSS")
             buckets.setdefault(key, []).append({"hit": bool(hit), "result": result, "at": int(sample.get("recorded_at_ms") or 0)})
             if signal == sample.get("direction"):
@@ -516,7 +516,7 @@ def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_
                 "causal_claim": False,
             })
     by_tool = []
-    for (tool_id, timeframe, regime), rows in sorted(buckets.items()):
+    for (tool_id, timeframe, regime, symbol, tool_direction), rows in sorted(buckets.items()):
         n = len(rows)
         wins = sum(1 for row in rows if row["hit"])
         interval = wilson_interval(wins, n) if n else None
@@ -528,6 +528,8 @@ def tool_attribution_report(samples: list[dict], *, loss_limit: int = 100, loss_
             "tool": tool_id,
             "timeframe": timeframe,
             "regime": regime,
+            "symbol": symbol,
+            "direction": tool_direction,
             "samples": n,
             "wins": wins,
             "losses": n - wins,
