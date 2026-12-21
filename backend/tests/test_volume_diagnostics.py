@@ -108,3 +108,42 @@ def test_ws_parser_marks_missing_volume_while_preserving_zero_fallback():
     assert parsed["kind"] == "price"
     assert parsed["volume"] == 0.0
     assert parsed["volume_present"] is False
+
+
+def test_hub_sends_missing_volume_to_diagnostics_without_changing_tick():
+    from app.service import Hub
+
+    class RecordingDiagnostics:
+        def __init__(self):
+            self.values = []
+
+        def observe(self, time_ms, volume, received_at_ms):
+            self.values.append(volume)
+
+    class FakeBuilder:
+        def update(self, micro, received_at_ms):
+            return []
+
+        def snapshot_forming(self):
+            return {}
+
+    symbol = "BTCUSDT.OTC"
+    diagnostics = RecordingDiagnostics()
+    hub = Hub.__new__(Hub)
+    hub.last_rx = {}
+    hub.volume_diagnostics = {symbol: diagnostics}
+    hub.builders = {symbol: FakeBuilder()}
+    hub._tick_listeners = []
+
+    hub.on_price({
+        "symbol": symbol,
+        "time_ms": 60_000,
+        "open": 1.0,
+        "high": 1.1,
+        "low": 0.9,
+        "close": 1.0,
+        "volume": 0.0,
+        "volume_present": False,
+    }, 70_000)
+
+    assert diagnostics.values == [None]
