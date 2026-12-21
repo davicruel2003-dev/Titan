@@ -458,3 +458,30 @@ def test_rest_candle_rejects_missing_volume_but_accepts_explicit_zero():
     assert "volume inválido" in missing.issues
     assert explicit_zero.integrity_ok is True
     assert explicit_zero.volume == 0.0
+
+
+
+def test_minute_builder_gap_history_is_bounded_after_a_long_feed_gap():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    start = 60_000
+    builder.update(
+        {"time_ms": start, "open": 1, "high": 1.1, "low": 0.9, "close": 1, "volume": 1},
+        start + 10_000,
+    )
+
+    next_bucket = start + 1_501 * 60_000
+    builder.update(
+        {
+            "time_ms": next_bucket,
+            "open": 1,
+            "high": 1.1,
+            "low": 0.9,
+            "close": 1,
+            "volume": 1,
+        },
+        next_bucket + 10_000,
+    )
+
+    assert len(builder.gaps) == 1000
+    assert builder.gaps[-1] == next_bucket - 60_000
+    assert builder.gaps[0] == next_bucket - 1000 * 60_000
