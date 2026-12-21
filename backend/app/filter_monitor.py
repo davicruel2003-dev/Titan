@@ -7,6 +7,7 @@ liquidando o desfecho hipotético no vencimento com o preço real de fechamento 
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import Any
 
