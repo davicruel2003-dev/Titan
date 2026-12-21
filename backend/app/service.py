@@ -233,7 +233,10 @@ class Hub:
         fresh = age_ms is not None and 0 <= age_ms < 15_000
         frames = self._frames(symbol, "1m")
         continuous = has_contiguous_tail(frames, "1m", 30)
-        fresh = fresh and continuous
+        latest_close_at_ms = frames[-1].open_time_ms + INTERVAL_MS["1m"] if frames else None
+        candle_age_ms = None if latest_close_at_ms is None else int(time.time() * 1000) - latest_close_at_ms
+        current_candle = candle_age_ms is not None and -5_000 <= candle_age_ms <= 120_000
+        fresh = fresh and continuous and current_candle
         connected = self.status == "CONECTADO" and fresh
         builder = getattr(self, "builders", {}).get(symbol)
         gaps = len(builder.gaps[-30:]) if builder is not None else 0
