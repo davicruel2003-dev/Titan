@@ -258,6 +258,36 @@ def test_hub_does_not_emit_decision_from_stale_aggregate_frames():
     hub._on_closed_m1(current_m1)
 
 
+def test_hub_does_not_emit_decision_from_delayed_feed_candle():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não deve gerar decisão com evento de feed atrasado")
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._touch_experimental = lambda candle: None
+    hub._quality = lambda symbol: (1.0, True)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    current_frame = Candle(
+        "BTCUSDT.OTC", "5m", start,
+        100, 101, 99, 100, 5, "REST_HISTORICAL", start + 5 * 60_000,
+    )
+    hub._frames = lambda symbol, interval: [current_frame] * 30
+    hub._auto_consider = lambda candle, decision, fresh: None
+    delayed_m1 = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", start + 220 * 60_000,
+    ))
+
+    hub._on_closed_m1(delayed_m1)
+
+
 def test_causality_purge_and_hmm():
     times, open_, high, low, close, volume = _series()
     full = causal_matrix(times, open_, high, low, close, volume)
