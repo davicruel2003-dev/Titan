@@ -12,6 +12,7 @@ import numpy as np
 from .auto_paper import ASSUMED_PAYOUT_RATE
 from .chart_tools import describe, tool_report, usefulness
 from .quarantine import blocked_contexts, quarantine_rows
+from .protocol import INTERVAL_MS
 from .safety import CANDLE_SOURCES
 from .scanner import trend_sign
 from .stats import wilson_interval
@@ -314,47 +315,106 @@ class Evolution:
         self.consider_retrain(hub, int(now_ms))
 
     def ingest_settled(self, hub, now_ms: int) -> int:
-        """Cada WIN e cada LOSS vira amostra com feições e ferramentas. Uma perda não vira regra."""
+        """Ingere cada liquidação PAPER sem lookahead e com identidade única por trade."""
         added = 0
-        seen = {sample["trade_key"] for sample in self.store.learning_samples()}
-        stats = usefulness(self.store.learning_samples())
+        known = self.store.learning_samples()
+        seen_keys = {sample["trade_key"] for sample in known}
+        seen_trade_ids = {
+            int(sample.get("trade_id") or (sample.get("features") or {}).get("trade_id"))
+            for sample in known
+            if sample.get("trade_id") or (sample.get("features") or {}).get("trade_id")
+        }
+        def fingerprint(sample):
+            return (
+                str(sample.get("symbol")),
+                str(sample.get("expiry")),
+                str(sample.get("direction")),
+                int(sample.get("recorded_at_ms") or 0),
+                sample.get("entry_close"),
+                sample.get("exit_close"),
+                sample.get("session_id"),
+            )
+        seen_fingerprints = {fingerprint(sample) for sample in known}
+        entries = {
+            int(row["trade_id"]): row
+            for row in self.store.auto_decisions()
+            if row.get("action") == "ENTER" and row.get("trade_id") is not None
+        }
+        trace_lookup = {}
+        for trace_row in self.store.recent_traces(limit=100_000):
+            trace_lookup.setdefault(
+                (str(trace_row.get("symbol")), int(trace_row.get("decided_at_ms") or 0)),
+                {"reason": trace_row.get("reason"), "trace": trace_row.get("trace") or {}},
+            )
         for trade in hub.auto.store.settled_auto_trades():
             result = trade.get("result")
             if result not in ("WIN", "LOSS", "EMPATE"):
                 continue
-            opened = int(trade.get("opened_at_ms") or now_ms)
-            key = f"{trade['symbol']}|{opened}|{trade.get('direction')}|{result}"
-            if key in seen:
+            trade_id = int(trade["id"])
+            if trade_id in seen_trade_ids:
                 continue
             symbol = trade["symbol"]
-            interval = trade.get("interval") or "1m"
+            interval = str(trade.get("interval") or "1m")
+            if interval not in INTERVAL_MS:
+                continue
+            horizon = max(1, int(trade.get("horizon") or 1))
+            bar_ms = INTERVAL_MS[interval]
+            opened = int(trade.get("opened_at_ms") or now_ms)
+            closed = int(trade.get("closed_at_ms") or now_ms)
+            direction = trade.get("direction") or "COMPRA"
+            expiry = f"{interval}:{horizon}"
+            entry_close = trade.get("entry_close")
+            if entry_close is None or float(entry_close) <= 0:
+                continue
+            exit_close = trade.get("exit_close")
+            candidate = {
+                "symbol": symbol,
+                "expiry": expiry,
+                "direction": direction,
+                "recorded_at_ms": closed,
+                "entry_close": float(entry_close),
+                "exit_close": None if exit_close is None else float(exit_close),
+                "session_id": trade.get("session_id"),
+            }
+            if fingerprint(candidate) in seen_fingerprints:
+                continue
+            key = f"trade:{trade_id}|{symbol}|{interval}|{horizon}"
+            if key in seen_keys:
+                continue
             candles = []
             for candle in hub.store.candles(symbol, interval):
                 if candle.get("source") not in CANDLE_SOURCES or not candle.get("complete") or not candle.get("integrity_ok"):
                     continue
-                if int(candle["open_time_ms"]) <= opened:
-                    candles.append(
-                        {
-                            "open": float(candle["open"]),
-                            "high": float(candle["high"]),
-                            "low": float(candle["low"]),
-                            "close": float(candle["close"]),
-                            "volume": float(candle.get("volume") or 0),
-                        }
-                    )
-            expiry = f"{interval}:{int(trade.get('horizon') or 1)}"
-            direction = trade.get("direction") or "COMPRA"
+                # Somente candles já fechados antes da entrada; nunca usar a vela em formação.
+                if int(candle["open_time_ms"]) + bar_ms <= opened:
+                    candles.append({
+                        "open": float(candle["open"]),
+                        "high": float(candle["high"]),
+                        "low": float(candle["low"]),
+                        "close": float(candle["close"]),
+                        "volume": float(candle.get("volume") or 0),
+                    })
+            prior_samples = [
+                sample for sample in known
+                if int(sample.get("recorded_at_ms") or 0) < opened
+            ]
+            stats = usefulness(prior_samples)
             ctx = describe(candles, symbol=symbol, expiry=expiry, method="auto", direction=direction, stats=stats)
-            exit_close = trade.get("exit_close")
-            if exit_close is None:
-                exit_close = trade.get("entry_close")
+            decision = entries.get(trade_id) or {}
+            trace_row = trace_lookup.get((str(symbol), opened), {})
+            decision_trace = trace_row.get("trace") or {}
+            decision_reason = decision.get("reason") or trace_row.get("reason") or ""
             reason = ctx["pattern"]
+            if decision_reason:
+                reason = f"{reason} · decisão: {decision_reason}"
             if result == "LOSS" and ctx["tools_used"]:
-                reason = f"{ctx['pattern']} · atribuída a {', '.join(ctx['tools_used'])}"
+                reason = f"{reason} · ferramentas alinhadas: {', '.join(ctx['tools_used'])} (associação, não causalidade)"
             sample = {
                 "trade_key": key,
+                "trade_id": trade_id,
+                "source": "paper_auto",
                 "session_id": trade.get("session_id"),
-                "recorded_at_ms": int(trade.get("closed_at_ms") or now_ms),
+                "recorded_at_ms": closed,
                 "symbol": symbol,
                 "expiry": expiry,
                 "method": "auto",
@@ -365,18 +425,31 @@ class Evolution:
                 "context_key": ctx["context_key"],
                 "reason": reason,
                 "features": {
+                    "trade_id": trade_id,
+                    "source": "paper_auto",
                     "regime": ctx["regime"],
                     "pattern": ctx["pattern"],
                     "tools_used": ctx["tools_used"],
                     "tools": ctx["tools"],
+                    "decision_trace": decision_trace,
+                    "decision_reason": decision_reason,
+                    "probabilities": {
+                        "p_up_1m": decision.get("p_up_1m"),
+                        "p_up_5m": decision.get("p_up_5m"),
+                        "p_up_15m": decision.get("p_up_15m"),
+                        "p_up_30m": decision.get("p_up_30m"),
+                    },
                     "n": len(candles),
-                    "close": float(trade["entry_close"]),
+                    "close_at_decision": float(entry_close),
                 },
-                "entry_close": float(trade["entry_close"]),
-                "exit_close": float(exit_close),
+                "entry_close": float(entry_close),
+                "exit_close": None if exit_close is None else float(exit_close),
             }
             if self.store.add_learning_sample(sample):
-                seen.add(key)
+                seen_keys.add(key)
+                seen_trade_ids.add(trade_id)
+                seen_fingerprints.add(fingerprint(sample))
+                known.append(sample)
                 added += 1
         if added:
             self.invalidate_holds()
