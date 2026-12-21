@@ -556,7 +556,7 @@ def test_decisions_resolve_without_paper_trade_using_exact_horizon_candle(tmp_pa
     start = 1_700_000_000_000
     start -= start % 300_000
     decision_id = store.add_decision({
-        "decided_at_ms": start,
+        "decided_at_ms": start + 800,
         "symbol": "BTCUSDT.OTC",
         "interval": "5m",
         "horizon": 2,
@@ -662,13 +662,18 @@ def test_paper_settlement_uses_exact_m1_horizon_close_not_later_candle():
     due = start + 600_000
     trade = {
         "id": 1, "decision_id": None, "symbol": "BTCUSDT.OTC",
-        "opened_at_ms": start + 300_000, "horizon": 1,
+        "opened_at_ms": start + 300_800, "horizon": 1,
         "entry_close": 100.0, "direction": "COMPRA", "stake": 1.0,
     }
 
     class FakeStore:
         def open_trades(self):
             return [trade]
+
+        def candle_close_at(self, symbol, close_at_ms):
+            if close_at_ms == start + 300_000:
+                return {"close": 100.0}
+            return None
 
     class FakePaper:
         def __init__(self):
