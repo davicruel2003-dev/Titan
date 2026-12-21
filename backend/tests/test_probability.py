@@ -173,3 +173,31 @@ def test_time_gaps_reset_features_and_invalidate_horizon_labels():
     assert np.isfinite(labels[28])
     assert np.isnan(labels[29])
     assert np.isfinite(labels[30])
+
+
+def test_research_data_audit_rejects_bad_ohlcv_and_counts_missing_bars(tmp_path, monkeypatch):
+    from app.safety import ASSETS
+    from research import run_probabilities
+
+    monkeypatch.setattr(run_probabilities, "MIN_CANDLES_PER_ASSET", 2)
+    monkeypatch.setattr(run_probabilities, "MAX_MISSING_1M_BARS", 2)
+    payload = {}
+    for symbol in ASSETS:
+        payload[f"{symbol}_t"] = np.array([0, 60_000, 180_000], dtype=np.int64)
+        payload[f"{symbol}_o"] = np.array([100.0, 101.0, 102.0])
+        payload[f"{symbol}_h"] = np.array([101.0, 102.0, 103.0])
+        payload[f"{symbol}_l"] = np.array([99.0, 100.0, 101.0])
+        payload[f"{symbol}_c"] = np.array([100.5, 101.5, 102.5])
+        payload[f"{symbol}_v"] = np.array([1.0, 1.0, 1.0])
+    # Uma lacuna simples é contabilizada, não preenchida artificialmente.
+    payload[f"{ASSETS[0]}_t"] = np.array([0, 60_000, 600_000], dtype=np.int64)
+    # Candle inválido deve bloquear o treino.
+    payload[f"{ASSETS[1]}_h"][1] = 90.0
+    path = tmp_path / "m1.npz"
+    np.savez_compressed(path, **payload)
+    audit = run_probabilities.audit_npz(path)
+    assert audit["symbols"][ASSETS[0]]["missing_1m_bars"] == 8
+    assert audit["symbols"][ASSETS[1]]["invalid_ohlc"] == 1
+    errors = run_probabilities.data_quality_errors(audit)
+    assert any(ASSETS[0] in error and "lacunas" in error for error in errors)
+    assert any(ASSETS[1] in error and "OHLCV" in error for error in errors)
