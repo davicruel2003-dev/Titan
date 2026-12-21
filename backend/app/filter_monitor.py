@@ -66,23 +66,50 @@ def settle_due_filter_observations(
     store,
     *,
     symbol: str,
-    exit_close: float | None,
     now_ms: int,
     timeframe: str | None = None,
     payout_rate: float = ASSUMED_PAYOUT_RATE,
 ) -> int:
-    """Liquida observações vencidas usando preço real da XGlobal. Impacto ZERO na banca."""
-    if exit_close is None:
-        return 0
+    """Liquida cada sombra no primeiro candle completo do seu próprio timeframe após o vencimento.
+
+    Não reutiliza o preço atual de 1m para observações de 5m/15m. Se não houver
+    candle completo dentro da tolerância de uma barra após o vencimento, mantém
+    a observação pendente em vez de fabricar um resultado com preço atrasado.
+    """
+    from .safety import CANDLE_SOURCES
+
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
+    candle_cache: dict[str, list[dict]] = {}
     for obs in pending:
-        if timeframe and obs.get("timeframe") != timeframe:
+        interval = str(obs.get("timeframe") or "1m")
+        if timeframe and interval != timeframe:
             continue
-        if int(now_ms) < int(obs["due_at_ms"]):
+        bar_ms = INTERVAL_MS.get(interval)
+        if bar_ms is None:
+            continue
+        if interval not in candle_cache:
+            candle_cache[interval] = [
+                row for row in store.candles(symbol, interval)
+                if row.get("source") in CANDLE_SOURCES
+                and bool(row.get("complete"))
+                and bool(row.get("integrity_ok"))
+            ]
+        due_at = int(obs["due_at_ms"])
+        decision_at = int(obs["decided_at_ms"])
+        candidate = next(
+            (
+                row for row in candle_cache[interval]
+                if int(row["open_time_ms"]) >= decision_at - bar_ms
+                and due_at <= int(row["open_time_ms"]) + bar_ms <= due_at + bar_ms
+                and int(row["open_time_ms"]) + bar_ms <= int(now_ms)
+            ),
+            None,
+        )
+        if candidate is None:
             continue
         entry = float(obs["entry_close"])
-        exit_val = float(exit_close)
+        exit_val = float(candidate["close"])
         if exit_val == entry:
             result = "EMPATE"
             pnl = 0.0
