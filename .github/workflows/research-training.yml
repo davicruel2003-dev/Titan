@@ -33,11 +33,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Instalar dependências
+      - name: Instalar dependências mínimas de pesquisa
         working-directory: backend
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-research.txt
 
       - name: Baixar candles históricos M1
         working-directory: backend
