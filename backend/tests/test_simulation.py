@@ -52,17 +52,18 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
         complete=True,
         has_live_probability=True,
     )
-    auto.on_candle(
-        symbol="BTCUSDT.OTC",
-        certified_signal="AGUARDAR",
-        certified=False,
-        suggestion="AGUARDAR",
-        fresh=True,
-        source="LIVE_WS",
-        entry_close=110.0,
-        now_ms=1_700_000_060_000,
-        has_live_probability=True,
-    )
+    from app.candles import Candle, check_integrity
+
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    store.insert_candle(check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000, 100.0, 101.0, 99.0, 100.0, 1.0, "LIVE_WS", start
+    )))
+    exit_candle = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start, 100.0, 111.0, 99.0, 110.0, 1.0, "LIVE_WS", start + 60_000
+    ))
+    store.insert_candle(exit_candle)
+    auto._settle_due("BTCUSDT.OTC", exit_candle, "1m")
     report = build_simulation(store, 0.80, {"assets": {}})
     book = report["auto"]
     assert book["n"] == 1

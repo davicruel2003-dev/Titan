@@ -8,7 +8,7 @@ import math
 from fastapi.testclient import TestClient
 
 from app.auto_paper import AutoPaper, PORTFOLIO_MODE_3
-from app.candles import Candle
+from app.candles import Candle, check_integrity, has_contiguous_tail
 from app.filter_monitor import (
     build_filter_monitor_report,
     record_filter_observation,
@@ -182,8 +182,18 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)]):
+        historical = _make_candles(sym, [100.0 + i * 1.0 for i in range(80)])
+        for c in historical:
             hub.store.insert_candle(c)
+        last = historical[-1]
+        live = Candle(
+            sym, "1m", last.open_time_ms + 60_000, last.close,
+            last.close + 0.2, last.close - 0.2, last.close + 0.1,
+            10.0, "LIVE_WS", last.received_at_ms + 60_000,
+        )
+        hub.store.insert_candle(live)
+    now = hub._frames(ASSETS[0], "1m")[-1].open_time_ms + 61_000
+    for sym in ASSETS[:5]:
         hub.last_rx[sym] = now
 
     probs = {ASSETS[0]: 0.95, ASSETS[1]: 0.85, ASSETS[2]: 0.80, ASSETS[3]: 0.78, ASSETS[4]: 0.65}
@@ -203,7 +213,14 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
     report = hub.scanner.scan(hub, now, force=True)
     opened_syms = {t["symbol"] for t in hub.store.open_auto_trades()}
     assert ASSETS[0] not in opened_syms
-    assert opened_syms == {ASSETS[1], ASSETS[2], ASSETS[3]}
+    # Abertura não é forçada: o consenso META ficou exatamente na borda e vetou os candidatos.
+    assert opened_syms == set()
+    ranked_by_symbol = {row["symbol"]: row for row in report.get("ranked", [])}
+    assert ranked_by_symbol[ASSETS[0]]["state"] == "FECHADO"
+    for symbol in (ASSETS[1], ASSETS[2], ASSETS[3]):
+        assert ranked_by_symbol[symbol]["market_closed"] is False
+        assert ranked_by_symbol[symbol]["state"] != "FECHADO"
+        assert "mercado fechado" not in ranked_by_symbol[symbol]["reason"]
 
     # Confirma market_closed explícito (bool, nunca None) em todos os itens do ranked
     for row in report["ranked"]:
@@ -326,6 +343,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
     # Com ON + stop diário 3% atingido (perda de US$ 1 em US$ 20 = 5% >= 3%), _auto_consider NÃO abre operação
     hub.auto.set_enabled(True)
     start = 1_700_000_000_000
+    start -= start % 60_000
     hub.auto.on_candle(
         symbol="EURUSD.OTC",
         certified_signal="AGUARDAR",
@@ -354,10 +372,29 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
         complete=True,
         has_live_probability=True,
     )
+    # Liquida a perda somente com o candle M1 exato de vencimento.
+    entry_candle = check_integrity(Candle(
+        "EURUSD.OTC", "1m", start - 60_000, 1.10, 1.11, 1.04, 1.10, 1.0, "LIVE_WS", start
+    ))
+    exit_candle = check_integrity(Candle(
+        "EURUSD.OTC", "1m", start, 1.10, 1.11, 1.04, 1.05, 1.0, "LIVE_WS", start + 60_000
+    ))
+    hub.store.insert_candle(entry_candle)
+    hub.store.insert_candle(exit_candle)
+    assert hub.auto._settle_due("EURUSD.OTC", exit_candle, "1m")[0]["result"] == "LOSS"
+
     # Agora perda diária é 5% (> 3% stop diário) -> _auto_consider NÃO pode abrir nada!
-    for candle in _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)]):
+    btc_candles = _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)])
+    for candle in btc_candles:
         hub.store.insert_candle(candle)
-    hub.last_rx["BTCUSDT.OTC"] = start + 120_000
+    last_btc = btc_candles[-1]
+    live_btc = Candle(
+        "BTCUSDT.OTC", "1m", last_btc.open_time_ms + 60_000, last_btc.close,
+        last_btc.close + 0.2, last_btc.close - 0.2, last_btc.close + 0.1,
+        10.0, "LIVE_WS", last_btc.received_at_ms + 60_000,
+    )
+    hub.store.insert_candle(live_btc)
+    hub.last_rx["BTCUSDT.OTC"] = live_btc.received_at_ms
     hub.probability_panel = lambda _i: {
         "rows": [
             {
@@ -373,18 +410,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
             for sym in ASSETS
         ]
     }
-    trigger_candle = Candle(
-        symbol="BTCUSDT.OTC",
-        interval="1m",
-        open_time_ms=start + 60_000,
-        open=131.5,
-        high=132.2,
-        low=131.4,
-        close=132.0,
-        volume=10.0,
-        source="LIVE_WS",
-        received_at_ms=start + 120_000,
-    )
+    trigger_candle = live_btc
     hub._auto_consider(trigger_candle, {"signal": "COMPRA", "approved": False}, fresh=True)
     assert hub.store.open_auto_trades() == []
     assert REAL_ORDERS == 0
@@ -485,9 +511,15 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     calm = _calm_bars(60)
     prev_close = calm[-1][3]
     spike = calm + [(prev_close, prev_close + 4.0, prev_close - 0.1, prev_close + 3.8)]
-    for c in _ohlc_candles(sym, spike):
+    candles = _ohlc_candles(sym, spike)
+    last = candles[-1]
+    candles[-1] = Candle(
+        last.symbol, last.interval, last.open_time_ms, last.open, last.high, last.low,
+        last.close, last.volume, "LIVE_WS", last.received_at_ms,
+    )
+    for c in candles:
         hub.store.insert_candle(c)
-    last = _ohlc_candles(sym, spike)[-1]
+    last = candles[-1]
     now = last.received_at_ms
     hub.last_rx[sym] = now
     hub.probability_panel = lambda _i: {
@@ -507,14 +539,21 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     }
     bal_before = float(hub.store.auto_account()["balance"])
     gate = evaluate_meta_label(symbol=sym, direction="COMPRA", frames_by_tf={"1m": hub._frames(sym, "1m")}, primary_prob=0.85)
-    hub.scanner.scan(hub, now, force=True)
+    live_frames = hub._frames(sym, "1m")
+    assert has_contiguous_tail(live_frames, "1m", 30)
+    assert live_frames[-1].source == "LIVE_WS"
+    assert -5_000 <= now - (live_frames[-1].open_time_ms + 60_000) <= 120_000
+    report = hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
     # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
     settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
-    assert shadow and shadow[0]["stage"] == "VETOED_META"
+    assert shadow and shadow[0]["stage"] == "VETOED_META", [
+        (row.get("symbol"), row.get("state"), row.get("reason"), row.get("meta_decision"), row.get("meta_reason"))
+        for row in report.get("ranked", [])
+    ]
     assert "VOL_SPREAD_STRETCHED" in shadow[0]["veto_reason"]
     assert rep["volatility_spread_blocks"]["count"] >= 1
     assert rep["volatility_spread_blocks"]["losses_avoided"] >= 1

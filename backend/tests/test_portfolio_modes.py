@@ -45,7 +45,7 @@ def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35) -> N
                 low=close - abs(step) * 0.6,
                 close=close,
                 volume=1.0,
-                source="REST_HISTORICAL",
+                source="LIVE_WS" if i == n - 1 else "REST_HISTORICAL",
                 received_at_ms=start + (i + 1) * 60_000,
             )
         )
@@ -183,9 +183,10 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
     hub = Hub(Store(tmp_path / "rank.db"))
     hub.auto.set_enabled(True)
     hub.auto.set_portfolio_mode(PORTFOLIO_MODE_3)
-    now = 1_700_100_000_000
     for sym in ASSETS[:6]:
         _seed_trend(hub.store, sym, n=80, step=0.4)
+    now = hub._frames(ASSETS[0], "1m")[-1].open_time_ms + 61_000
+    for sym in ASSETS[:6]:
         hub.last_rx[sym] = now
 
     probs_map = {
@@ -269,13 +270,8 @@ def test_api_auto_portfolio_modes_and_live_decisions(tmp_path, monkeypatch):
         dec = client.get("/api/decisions", headers=headers)
         assert dec.status_code == 200
         rows = dec.json()["decisions"]
-        assert len(rows) >= 1
-        btc = next(item for item in rows if item["symbol"] == "BTCUSDT.OTC")
-        assert 0.0 <= btc["p_up"] <= 1.0
-        assert 0.0 <= btc["p_down"] <= 1.0
-        assert btc["confidence"] >= 0.0
-        assert btc["consensus"] >= 0.0
-        assert "Modo Operação Liberada" in btc["justification"]
+        # Candles históricos sem feed ao vivo contínuo não podem gerar decisão atual.
+        assert rows == []
 
         # Frontend contém os botões 3 ativos e 10 ativos
         script = client.get("/static/app.js", headers=headers).text

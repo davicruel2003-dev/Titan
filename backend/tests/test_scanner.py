@@ -5,7 +5,7 @@ import base64
 from fastapi.testclient import TestClient
 
 from app.auto_paper import UNCERTIFIED_LABEL
-from app.candles import Candle
+from app.candles import Candle, check_integrity
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
 from app.scanner import PAUSE_MS, pause_until, trend_alignment
 from app.service import Hub
@@ -33,7 +33,7 @@ def _rising(store, symbol, n=120):
                 low=close - 0.3,
                 close=close,
                 volume=1,
-                source="REST_HISTORICAL",
+                source="LIVE_WS" if i == n - 1 else "REST_HISTORICAL",
                 received_at_ms=start + (i + 1) * 60_000,
             )
         )
@@ -87,7 +87,7 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     hub = _hub(tmp_path)
     _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    now = 1_700_100_000_000
+    now = hub._frames("BTCUSDT.OTC", "1m")[-1].open_time_ms + 61_000
     hub.last_rx["BTCUSDT.OTC"] = now
     report = hub.scanner.scan(hub, now, force=True)
     opened = hub.store.open_auto_trades()
@@ -124,7 +124,7 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     report = hub.scanner.scan(hub, now, force=True)
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "ESPERANDO"
-    assert btc["reason"] in ("probabilidade abaixo do limite", "E<=0", "rede e consenso discordam", "sem consenso")
+    assert btc["reason"] in ("probabilidade abaixo do limite", "E<=0", "rede e consenso discordam", "sem consenso", "feed atrasado")
     assert hub.store.open_auto_trades() == []
     assert report["global_state"] == "ESPERANDO"
     ada = next(row for row in report["ranked"] if row["symbol"] == "ADAUSDT.OTC")
@@ -141,7 +141,24 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     hub = _hub(tmp_path)
     _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    start = 1_700_000_000_000
+    start = 1_700_100_000_000
+    close_at_values = {
+        start: 100.0,
+        start + 60_000: 90.0,
+        start + 120_000: 100.0,
+        start + 180_000: 90.0,
+        start + 240_000: 100.0,
+        start + 300_000: 90.0,
+    }
+    for i in range(35):
+        open_time = start - 30 * 60_000 + i * 60_000
+        close_at = open_time + 60_000
+        close = close_at_values.get(close_at, 100.0 + i * 0.01)
+        candle = check_integrity(Candle(
+            "BTCUSDT.OTC", "1m", open_time, close, close + 0.2, close - 0.2,
+            close, 1.0, "LIVE_WS", close_at,
+        ))
+        hub.store.insert_candle(candle)
     for i in range(3):
         opened = hub.auto.on_candle(
             symbol="BTCUSDT.OTC",
@@ -159,18 +176,12 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
         )
         assert opened["opened"]["opened"] is True
         assert opened["opened"]["stake"] == 1.0
-        settled = hub.auto.on_candle(
-            symbol="BTCUSDT.OTC",
-            certified_signal="AGUARDAR",
-            certified=False,
-            suggestion="AGUARDAR",
-            fresh=True,
-            source="LIVE_WS",
-            entry_close=90.0,
-            now_ms=start + i * 120_000 + 60_000,
-            has_live_probability=True,
-        )
-        assert settled["settled"][0]["result"] == "LOSS"
+        exit_candle = check_integrity(Candle(
+            "BTCUSDT.OTC", "1m", start + i * 120_000,
+            100.0, 101.0, 89.0, 90.0, 1.0, "LIVE_WS", start + i * 120_000 + 60_000,
+        ))
+        settled = hub.auto._settle_due("BTCUSDT.OTC", exit_candle, "1m")
+        assert settled[0]["result"] == "LOSS"
     assert hub.auto.store.auto_account()["stake"] == 1.0
     last_loss = start + 2 * 120_000 + 60_000
     hub.last_rx["BTCUSDT.OTC"] = last_loss + 1000
@@ -179,9 +190,17 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     assert btc["state"] == "PAUSADO"
     assert btc["reason"] == "pausa após 3 perdas seguidas"
     assert hub.store.open_auto_trades() == []
-    hub.last_rx["BTCUSDT.OTC"] = last_loss + PAUSE_MS + 1000
+    resumed_now = last_loss + 31 * 60_000
+    for i in range(30):
+        open_time = last_loss + i * 60_000
+        close = 90.0 + i * 0.01
+        hub.store.insert_candle(check_integrity(Candle(
+            "BTCUSDT.OTC", "1m", open_time, close, close + 0.2, close - 0.2,
+            close, 1.0, "LIVE_WS", open_time + 60_000,
+        )))
+    hub.last_rx["BTCUSDT.OTC"] = resumed_now
     hub.scanner._signature.clear()
-    resumed = hub.scanner.scan(hub, last_loss + PAUSE_MS + 1000, force=True)
+    resumed = hub.scanner.scan(hub, resumed_now, force=True)
     resumed_row = next(row for row in resumed["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert resumed_row["state"] == "ESPERANDO"
     assert resumed_row["reason"] == "stop diário 3%"

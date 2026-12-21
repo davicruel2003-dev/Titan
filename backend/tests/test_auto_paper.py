@@ -5,6 +5,8 @@ import os
 
 from fastapi.testclient import TestClient
 
+from app.candles import Candle, check_integrity
+
 from app.auto_paper import UNCERTIFIED_LABEL, AutoPaper, choose_direction
 from app.main import build_app
 from app.safety import (
@@ -47,6 +49,27 @@ def _open(auto, **overrides):
     )
     payload.update(overrides)
     return auto.on_candle(**payload)
+
+
+def _settle_exact(auto, store, symbol, opened_at_ms, entry_close, exit_close, interval="1m", horizon=1):
+    from app.protocol import INTERVAL_MS
+
+    bar = INTERVAL_MS[interval]
+    entry_close_at_ms = (opened_at_ms // 60_000) * 60_000
+    due_at_ms = entry_close_at_ms + horizon * bar
+    entry = check_integrity(Candle(
+        symbol, "1m", entry_close_at_ms - 60_000,
+        entry_close, max(entry_close, exit_close) + 1, min(entry_close, exit_close) - 1,
+        entry_close, 1, "LIVE_WS", entry_close_at_ms,
+    ))
+    exit_candle = check_integrity(Candle(
+        symbol, "1m", due_at_ms - 60_000,
+        exit_close, max(entry_close, exit_close) + 1, min(entry_close, exit_close) - 1,
+        exit_close, 1, "LIVE_WS", due_at_ms,
+    ))
+    store.insert_candle(entry)
+    store.insert_candle(exit_candle)
+    return auto._settle_due(symbol, exit_candle, interval)
 
 
 def test_direction_never_invents_a_side():
@@ -108,17 +131,9 @@ def test_stake_stays_fixed_after_loss(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
     _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
-    settled = auto.on_candle(
-        symbol="BTCUSDT.OTC",
-        certified_signal="AGUARDAR",
-        certified=False,
-        suggestion="AGUARDAR",
-        fresh=True,
-        source="LIVE_WS",
-        entry_close=90.0,
-        now_ms=1_700_000_060_000,
-        has_live_probability=True,
-    )
+    settled = {"settled": _settle_exact(
+        auto, store, "BTCUSDT.OTC", 1_700_000_000_000, 100.0, 90.0
+    )}
     assert settled["settled"][0]["result"] == "LOSS"
     assert settled["settled"][0]["pnl"] == -1.0
     assert settled["settled"][0]["payout_label"].endswith("NÃO AUTENTICADO")
@@ -129,17 +144,9 @@ def test_stake_stays_fixed_after_loss(tmp_path):
     second = store.open_auto_trades()[0]
     assert second["stake"] == 1.0
     assert second["label"] == UNCERTIFIED_LABEL
-    won = auto.on_candle(
-        symbol="BTCUSDT.OTC",
-        certified_signal="AGUARDAR",
-        certified=False,
-        suggestion="AGUARDAR",
-        fresh=True,
-        source="LIVE_WS",
-        entry_close=80.0,
-        now_ms=1_700_000_180_000,
-        has_live_probability=True,
-    )
+    won = {"settled": _settle_exact(
+        auto, store, "BTCUSDT.OTC", 1_700_000_120_000, 90.0, 80.0
+    )}
     assert won["settled"][0]["result"] == "WIN"
     assert won["settled"][0]["pnl"] == 0.8
     assert store.auto_account()["stake"] == 1.0
@@ -199,17 +206,9 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
     # Open and settle one WIN while ON -> balance 20.80
     first = _open(auto, symbol="BTCUSDT.OTC", suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
     assert first["opened"]["opened"] is True
-    win = auto.on_candle(
-        symbol="BTCUSDT.OTC",
-        certified_signal="AGUARDAR",
-        certified=False,
-        suggestion="AGUARDAR",
-        fresh=True,
-        source="LIVE_WS",
-        entry_close=110.0,
-        now_ms=1_700_000_060_000,
-        has_live_probability=True,
-    )
+    win = {"settled": _settle_exact(
+        auto, store, "BTCUSDT.OTC", 1_700_000_000_000, 100.0, 110.0
+    )}
     assert len(win["settled"]) == 1
     assert win["settled"][0]["result"] == "WIN"
     # Open two new trades that are still open when the user toggles OFF
@@ -272,7 +271,11 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
             "signal_source": "suggestion",
         }
     )
-    assert auto._settle_due("BTCUSDT.OTC", 50.0, 1_700_000_900_000, "1m") == []
+    disabled_candle = Candle(
+        "BTCUSDT.OTC", "1m", 1_700_000_880_000,
+        50.0, 51.0, 49.0, 50.0, 1.0, "LIVE_WS", 1_700_000_940_000,
+    )
+    assert auto._settle_due("BTCUSDT.OTC", disabled_candle, "1m") == []
     res_still_off = _open(auto, symbol="BTCUSDT.OTC", entry_close=150.0, now_ms=1_700_000_960_000)
     assert res_still_off["settled"] == []
     assert res_still_off["opened"]["opened"] is False
