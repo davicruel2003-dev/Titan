@@ -214,10 +214,11 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
     opened_syms = {t["symbol"] for t in hub.store.open_auto_trades()}
     assert ASSETS[0] not in opened_syms
     assert opened_syms == {ASSETS[1], ASSETS[2], ASSETS[3]}, [
-        (row.get("symbol"), row.get("state"), row.get("reason"), row.get("meta_decision"), row.get("meta_reason"))
-        for row in report.get("ranked", [])
-    ], [
-        (row.get("symbol"), row.get("state"), row.get("reason"), row.get("fresh"))
+        (
+            row.get("symbol"), row.get("state"), row.get("reason"),
+            row.get("meta_decision"), row.get("meta_reason"),
+            row.get("fresh"),
+        )
         for row in report.get("ranked", [])
     ]
 
