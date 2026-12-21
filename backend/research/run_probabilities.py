@@ -18,6 +18,8 @@ NPZ = ROOT / "backend" / "data" / "m1.npz"
 OUT = ROOT / "backend" / "artifacts" / "probabilidades-v1.json"
 AUDIT = ROOT / "backend" / "artifacts" / "auditoria-dados-v1.json"
 PRIOR = ROOT / "backend" / "artifacts" / "estudo.json"
+MIN_CANDLES_PER_ASSET = 10_000
+MAX_MISSING_1M_BARS = 50
 
 
 def resample(t, o, h, l, c, v, interval: str):
@@ -63,33 +65,72 @@ def file_sha256(path: Path) -> str:
 
 
 def audit_npz(path: Path) -> dict:
-    payload = np.load(path)
     symbols = {}
-    for symbol in ASSETS:
-        key = f"{symbol}_t"
-        if key not in payload.files:
-            symbols[symbol] = {"present": False}
-            continue
-        times = payload[key]
-        unique, counts = np.unique(times, return_counts=True)
-        duplicates = int(np.sum(counts > 1))
-        gaps = int(np.sum(np.diff(unique) != 60_000)) if len(unique) > 1 else 0
-        symbols[symbol] = {
-            "present": True,
-            "count": int(len(times)),
-            "unique": int(len(unique)),
-            "duplicate_timestamps": duplicates,
-            "gaps_not_60s": gaps,
-            "first_ms": int(unique[0]) if len(unique) else None,
-            "last_ms": int(unique[-1]) if len(unique) else None,
-        }
+    with np.load(path, allow_pickle=False) as payload:
+        for symbol in ASSETS:
+            key = f"{symbol}_t"
+            required = [f"{symbol}_{part}" for part in "ohlcv"]
+            if key not in payload.files or any(name not in payload.files for name in required):
+                symbols[symbol] = {"present": False, "missing_fields": [name for name in [key, *required] if name not in payload.files]}
+                continue
+            times = np.asarray(payload[key], dtype=np.int64)
+            unique, counts = np.unique(times, return_counts=True)
+            deltas = np.diff(unique)
+            duplicates = int(len(times) - len(unique))
+            gaps = int(np.sum(deltas != 60_000)) if len(deltas) else 0
+            missing_bars = int(sum(max(0, int(delta // 60_000) - 1) for delta in deltas if delta > 60_000 and delta % 60_000 == 0))
+            irregular = int(np.sum(deltas % 60_000 != 0)) if len(deltas) else 0
+            o, h, l, c, v = (np.asarray(payload[f"{symbol}_{part}"], dtype=float) for part in "ohlcv")
+            finite = np.isfinite(np.column_stack((o, h, l, c, v))).all(axis=1)
+            invalid = (
+                ~finite
+                | (o <= 0)
+                | (c <= 0)
+                | (h < np.maximum(o, c))
+                | (l > np.minimum(o, c))
+                | (h < l)
+                | (v < 0)
+            )
+            symbols[symbol] = {
+                "present": True,
+                "count": int(len(times)),
+                "unique": int(len(unique)),
+                "duplicate_timestamps": duplicates,
+                "gaps_not_60s": gaps,
+                "missing_1m_bars": missing_bars,
+                "irregular_time_steps": irregular,
+                "invalid_ohlc": int(np.sum(invalid)),
+                "first_ms": int(unique[0]) if len(unique) else None,
+                "last_ms": int(unique[-1]) if len(unique) else None,
+            }
     return {
         "file": str(path.name),
         "sha256": file_sha256(path),
         "bytes": path.stat().st_size,
         "symbols": symbols,
-        "note": "Contagem do arquivo M1 já baixado. Este relatório não regrava o npz nem o estudo.json.",
+        "note": "Auditoria de continuidade temporal e integridade OHLCV. Não altera m1.npz nem estudo.json.",
     }
+
+
+def data_quality_errors(audit: dict) -> list[str]:
+    """Bloqueia treino com ativo ausente, amostra curta, timestamp duplicado ou OHLCV inválido."""
+    errors = []
+    for symbol in ASSETS:
+        row = audit.get("symbols", {}).get(symbol) or {"present": False}
+        if not row.get("present"):
+            errors.append(f"{symbol}: dados ou campos ausentes")
+            continue
+        if int(row.get("count") or 0) < MIN_CANDLES_PER_ASSET:
+            errors.append(f"{symbol}: amostra curta ({row.get('count', 0)} candles)")
+        if int(row.get("duplicate_timestamps") or 0) > 0:
+            errors.append(f"{symbol}: timestamps duplicados")
+        if int(row.get("missing_1m_bars") or 0) > MAX_MISSING_1M_BARS:
+            errors.append(f"{symbol}: lacunas de {row.get('missing_1m_bars')} candles excedem o limite")
+        if int(row.get("irregular_time_steps") or 0) > 0:
+            errors.append(f"{symbol}: timestamps fora da grade de 1 minuto")
+        if int(row.get("invalid_ohlc") or 0) > 0:
+            errors.append(f"{symbol}: {row.get('invalid_ohlc')} candles com OHLCV inválido")
+    return errors
 
 
 def main() -> None:
@@ -97,6 +138,11 @@ def main() -> None:
         raise SystemExit(f"sem {NPZ}")
     prior_hash = file_sha256(PRIOR) if PRIOR.exists() else None
     audit = audit_npz(NPZ)
+    AUDIT.parent.mkdir(parents=True, exist_ok=True)
+    AUDIT.write_text(json.dumps(audit, ensure_ascii=False, indent=2))
+    quality_errors = data_quality_errors(audit)
+    if quality_errors:
+        raise SystemExit("treinamento bloqueado por qualidade dos dados:\n- " + "\n- ".join(quality_errors))
     assets = {}
     for symbol in ASSETS:
         key = f"{symbol}_t"
