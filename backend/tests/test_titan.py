@@ -31,7 +31,7 @@ from app.safety import (
 )
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
-from app.service import resolve_due_decisions
+from app.service import Hub, resolve_due_decisions
 from app.walkforward import purged_mask
 from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
@@ -191,6 +191,36 @@ def test_pending_decision_stays_unresolved_when_exact_horizon_candle_is_missing(
     assert store.insert_candle(late)
     assert resolve_due_decisions(store, late) == 0
     assert store.recent_decisions(1)[0]["outcome"] == "pending"
+
+
+def test_hub_does_not_emit_decision_from_stale_aggregate_frames():
+    start = 1_700_000_000_000
+    start -= start % 300_000
+
+    class FakeStore:
+        def pending_decisions(self, symbol):
+            return []
+
+        def add_decision(self, payload):
+            raise AssertionError("não deve gerar decisão com agregado antigo")
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._touch_experimental = lambda candle: None
+    hub._quality = lambda symbol: (1.0, True)
+    hub.artifact = {"assets": {"BTCUSDT.OTC": {"timeframe": "5m"}}}
+    old_frame = Candle(
+        "BTCUSDT.OTC", "5m", start - 220 * 60_000,
+        100, 101, 99, 100, 5, "REST_HISTORICAL", start,
+    )
+    hub._frames = lambda symbol, interval: [old_frame] * 30
+    hub._auto_consider = lambda candle, decision, fresh: None
+    current_m1 = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start + 4 * 60_000,
+        100, 101, 99, 100, 1, "LIVE_WS", start + 5 * 60_000,
+    ))
+
+    hub._on_closed_m1(current_m1)
 
 
 def test_causality_purge_and_hmm():
