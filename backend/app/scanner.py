@@ -16,7 +16,7 @@ from .chart_tools import usefulness
 from .candles import has_contiguous_tail
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
-from .filter_monitor import record_filter_observation, settle_due_filter_observations
+from .filter_monitor import record_filter_observation
 from .meta_labeling import (
     STATISTICAL_SEAL,
     evaluate_certification_lock,
