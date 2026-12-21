@@ -31,6 +31,7 @@ from app.safety import (
 )
 from app.stats import deflated_sharpe, probabilistic_sharpe, wilson_interval
 from app.store import Store
+from app.service import resolve_due_decisions
 from app.walkforward import purged_mask
 from app.xglobal import guard_rest, parse_ws_message, rest_candle, subscribe_payload
 
@@ -91,6 +92,33 @@ def test_store_rejects_synthetic_and_keeps_decision_features(tmp_path):
     row = store.recent_decisions(1)[0]
     assert json.loads(row["features_json"])["a"] == 1
     assert SYNTHETIC_DATA == "PROHIBITED"
+
+
+def test_pending_decisions_resolve_at_horizon_without_paper_trade(tmp_path):
+    store = Store(tmp_path / "decisions.db")
+    start = 1_700_000_000_000
+    decision_id = store.add_decision({
+        "decided_at_ms": start,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 2,
+        "signal": "COMPRA",
+        "features": {"kept": True},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    early = Candle("BTCUSDT.OTC", "1m", start + 9 * 60_000, 100, 101, 99, 101, 1, "LIVE_WS", start + 9 * 60_000)
+    assert resolve_due_decisions(store, early) == 0
+    due = Candle("BTCUSDT.OTC", "1m", start + 10 * 60_000, 100, 102, 99, 102, 1, "LIVE_WS", start + 10 * 60_000)
+    assert resolve_due_decisions(store, due) == 1
+    row = store.recent_decisions(1)[0]
+    assert row["id"] == decision_id
+    assert row["outcome"] == "alta"
+    assert row["close_at_horizon"] == 102.0
+    assert row["resolved_at_ms"] == start + 10 * 60_000
+    assert json.loads(row["features_json"])["kept"] is True
+    assert resolve_due_decisions(store, due) == 0
+    assert store.open_trades() == []
 
 
 def test_causality_purge_and_hmm():
