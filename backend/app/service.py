@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .auto_paper import AutoPaper
-from .candles import Candle, MinuteBuilder, aggregate, check_integrity, session_day
+from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
 from .engine import decide
 from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
@@ -250,6 +250,7 @@ class Hub:
 
     def _on_closed_m1(self, candle: Candle) -> None:
         resolve_due_decisions(self.store, candle)
+        self._settle_due(candle)
         self._touch_experimental(candle)
         decision = {"signal": "AGUARDAR", "approved": False}
         _quality_now, fresh = self._quality(candle.symbol)
@@ -263,7 +264,8 @@ class Hub:
             received_lag_ms = candle.received_at_ms - expected_close_at_ms
             feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
             frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
-            if len(frames) >= 30 and frames_are_current and feed_event_is_fresh:
+            frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
+            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
@@ -300,7 +302,6 @@ class Hub:
                     }
                 )
                 self.decisions[candle.symbol] = decision
-                self._settle_due(candle)
                 if decision["signal"] in ("COMPRA", "VENDA"):
                     approved = [s for s, row in (self.artifact.get("assets") or {}).items() if row.get("approved")]
                     open_symbols = [t["symbol"] for t in self.store.open_trades()]
@@ -316,7 +317,7 @@ class Hub:
                         symbol=candle.symbol,
                         direction=decision["signal"],
                         approved=bool(decision["approved"]),
-                        now_ms=candle.received_at_ms,
+                        now_ms=decision_close_at_ms,
                         horizon=int(decision["horizon"]),
                         entry_close=frames[-1].close,
                         open_symbols=open_symbols,
@@ -419,22 +420,25 @@ class Hub:
         )
 
     def _settle_due(self, candle: Candle) -> None:
-        horizon_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+        """Liquida PAPER somente no candle M1 cujo fechamento é o vencimento exato."""
+        interval = (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m")
+        interval_ms = INTERVAL_MS.get(interval)
+        if interval_ms is None:
+            return
+        candle_close_at_ms = candle.open_time_ms + INTERVAL_MS["1m"]
         for trade in self.store.open_trades():
             if trade["symbol"] != candle.symbol:
                 continue
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * horizon_ms.get(
-                (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m"), 300_000
-            )
-            if candle.received_at_ms < due:
+            due_at_ms = int(trade["opened_at_ms"]) + int(trade["horizon"]) * interval_ms
+            if candle_close_at_ms != due_at_ms:
                 continue
-            self.paper.settle(trade, candle.close, candle.received_at_ms, session_day(candle.open_time_ms))
+            self.paper.settle(trade, candle.close, due_at_ms, session_day(candle.open_time_ms))
             if trade.get("decision_id"):
                 outcome = "empate" if candle.close == float(trade["entry_close"]) else (
                     "alta" if candle.close > float(trade["entry_close"]) else "baixa"
                 )
                 try:
-                    self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, candle.received_at_ms)
+                    self.store.resolve_decision(int(trade["decision_id"]), outcome, candle.close, due_at_ms)
                 except Exception:
                     pass
 
