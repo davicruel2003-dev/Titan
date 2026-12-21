@@ -275,7 +275,10 @@ def test_websocket_uses_same_site_session_cookie_from_http_login(tmp_path, monke
         assert "HttpOnly" in cookie
         assert "SameSite=Strict" in cookie
         assert "Secure" in cookie
-        with client.websocket_connect("/ws") as socket:
+        # TestClient mantém o escopo WS como ws mesmo quando a página usa HTTPS;
+        # enviar o cookie explicitamente simula o navegador em wss://.
+        cookie_pair = cookie.split(";", 1)[0]
+        with client.websocket_connect("/ws", headers={"cookie": cookie_pair}) as socket:
             payload = socket.receive_json()
             assert payload["selected"] == "BTCUSDT.OTC"
 
