@@ -80,40 +80,55 @@ def settle_due_filter_observations(
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
     for obs in pending:
-        obs_timeframe = str(obs.get("timeframe") or "")
-        interval_ms = INTERVAL_MS.get(obs_timeframe)
-        if interval_ms is None or (timeframe and obs_timeframe != timeframe):
-            continue
-        due_at_ms = int(obs["due_at_ms"])
-        if int(now_ms) < due_at_ms:
-            continue
-        entry_candle = store.candle_close_at(symbol, int(obs["decided_at_ms"]))
-        if entry_candle is None:
-            continue
-        entry = float(obs["entry_close"])
-        if abs(float(entry_candle["close"]) - entry) > max(1e-12, abs(entry) * 1e-10):
-            continue
-        exit_candle = store.candle_close_at(symbol, due_at_ms)
-        if exit_candle is None:
-            continue
-        exit_val = float(exit_candle["close"])
-        if exit_val == entry:
-            result = "EMPATE"
-            pnl = 0.0
-        else:
-            won = (obs["direction"] == "COMPRA" and exit_val > entry) or (
-                obs["direction"] == "VENDA" and exit_val < entry
+        try:
+            obs_timeframe = str(obs.get("timeframe") or "")
+            interval_ms = INTERVAL_MS.get(obs_timeframe)
+            if interval_ms is None or (timeframe and obs_timeframe != timeframe):
+                continue
+            due_at_ms = int(obs["due_at_ms"])
+            if int(now_ms) < due_at_ms:
+                continue
+            entry_candle = store.candle_close_at(symbol, int(obs["decided_at_ms"]))
+            if entry_candle is None:
+                continue
+            entry = float(obs["entry_close"])
+            if abs(float(entry_candle["close"]) - entry) > max(1e-12, abs(entry) * 1e-10):
+                continue
+            exit_candle = store.candle_close_at(symbol, due_at_ms)
+            if exit_candle is None:
+                continue
+            exit_val = float(exit_candle["close"])
+            if exit_val == entry:
+                result = "EMPATE"
+                pnl = 0.0
+            else:
+                won = (obs["direction"] == "COMPRA" and exit_val > entry) or (
+                    obs["direction"] == "VENDA" and exit_val < entry
+                )
+                result = "WIN" if won else "LOSS"
+                pnl = FIXED_STAKE * float(payout_rate) if won else -FIXED_STAKE
+            store.settle_filter_observation(
+                int(obs["id"]),
+                result=result,
+                hypothetical_pnl=pnl,
+                settled_at_ms=due_at_ms,
+                exit_close=exit_val,
             )
-            result = "WIN" if won else "LOSS"
-            pnl = FIXED_STAKE * float(payout_rate) if won else -FIXED_STAKE
-        store.settle_filter_observation(
-            int(obs["id"]),
-            result=result,
-            hypothetical_pnl=pnl,
-            settled_at_ms=due_at_ms,
-            exit_close=exit_val,
-        )
-        settled_count += 1
+            settled_count += 1
+        except Exception as exc:
+            try:
+                store.audit(
+                    "filter_observation_settlement_error",
+                    {
+                        "symbol": symbol,
+                        "observation_id": obs.get("id"),
+                        "error": type(exc).__name__,
+                        "at_ms": int(now_ms),
+                    },
+                )
+            except Exception:
+                # A falha da auditoria não pode interromper as observações restantes.
+                pass
     return settled_count
 
 
