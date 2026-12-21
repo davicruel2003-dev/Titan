@@ -753,3 +753,56 @@ def test_ensure_recent_candles_skips_backfill_for_contiguous_recent_history():
 
     assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
     assert requested == []
+
+
+def test_ensure_recent_candles_requests_backfill_when_first_candle_is_incomplete():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000,
+            "complete": 0 if i == 0 else 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+
+    class FakeStore:
+        def candles(self, symbol, interval):
+            return rows
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == ["BTCUSDT.OTC"]
+
+
+def test_ensure_recent_candles_requests_backfill_when_timestamp_is_invalid():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000,
+            "complete": 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+    rows[-1]["open_time_ms"] = None
+
+    class FakeStore:
+        def candles(self, symbol, interval):
+            return rows
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == ["BTCUSDT.OTC"]
