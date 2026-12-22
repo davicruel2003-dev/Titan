@@ -309,7 +309,7 @@ def test_auto_paper_keeps_trade_open_when_entry_price_does_not_match_exact_candl
         ("COMPRA", "WIN", 100.0, float("nan")),
         ("COMPRA", "WIN", 100.0, float("inf")),
         ("COMPRA", "WIN", 0.0, 101.0),
-        ("VENDA", "LOSS", 100.0, 101.0),
+        ("VENDA", "WIN", 100.0, 101.0),
         ("COMPRA", "LOSS", 100.0, 101.0),
         ("UNKNOWN", "WIN", 100.0, 99.0),
         ("COMPRA", "MAYBE", 100.0, 101.0),
