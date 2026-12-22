@@ -261,3 +261,32 @@ def test_restore_still_blocks_nonempty_incompatible_database_without_neon(monkey
         sqlite_backup.restore_sqlite(target)
     with sqlite3.connect(target) as conn:
         assert conn.execute("SELECT value FROM legacy_data").fetchone()[0] == "must-not-be-discarded"
+
+
+def test_restore_preserves_integral_local_database_with_incompatible_schema(monkeypatch, tmp_path):
+    import pytest
+
+    neon = _NeonMemory()
+    neon.rows.append(_valid_store_snapshot(tmp_path, "older-neon-snapshot"))
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+
+    target = tmp_path / "valid-but-incompatible.sqlite3"
+    store = Store(target)
+    store.audit("local-unique-data", {"must_survive": True})
+    with store._lock:
+        store._conn.execute("DROP TABLE learning_samples")
+        store._conn.commit()
+    store.close()
+
+    original_bytes = target.read_bytes()
+    with pytest.raises(RuntimeError, match="esquema incompatível"):
+        sqlite_backup.restore_sqlite(target)
+
+    assert target.read_bytes() == original_bytes
+    with sqlite3.connect(target) as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM audit WHERE kind='local-unique-data'"
+        ).fetchone()
+        assert row is not None
+        assert "must_survive" in row[0]
