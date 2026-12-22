@@ -1139,3 +1139,33 @@ def test_fetch_candles_windowed_aligns_start_and_rejects_unknown_interval(monkey
         asyncio.run(
             service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "unsupported", start, end)
         )
+
+
+def test_hub_checks_real_candle_gaps_after_reconnect_but_not_first_connect(monkeypatch):
+    from app import service as service_module
+
+    symbol = "BTCUSDT.OTC"
+    monkeypatch.setattr(service_module, "ASSETS", (symbol,))
+
+    class FakeStore:
+        def __init__(self):
+            self.events = []
+
+        def audit(self, kind, payload):
+            self.events.append((kind, payload))
+
+    hub = object.__new__(service_module.Hub)
+    hub.store = FakeStore()
+    hub.builders = {}
+    hub._feed_connected_once = False
+    requested = []
+    hub.ensure_recent_candles = lambda asset, minimum: requested.append((asset, minimum)) or 120
+
+    hub.on_status("CONECTADO")
+    assert requested == []
+
+    hub.on_status("RECONECTANDO")
+    hub.on_status("CONECTADO")
+
+    assert requested == [(symbol, 120)]
+    assert any(kind == "reconnect_backfill_check_completed" for kind, _ in hub.store.events)
