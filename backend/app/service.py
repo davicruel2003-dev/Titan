@@ -42,8 +42,11 @@ async def fetch_candles_windowed(client, symbol: str, interval: str, start_ms: i
     e deduplicação por open_time_ms tornam a operação determinística mesmo quando
     o provedor inclui a última vela de uma janela na resposta anterior.
     """
-    start = int(start_ms)
     end = int(end_ms)
+    bar_ms = INTERVAL_MS.get(interval)
+    if bar_ms is None:
+        raise ValueError("intervalo inválido para paginação de candles")
+    start = ((int(start_ms) + bar_ms - 1) // bar_ms) * bar_ms
     if end <= start:
         return []
     collected: dict[int, Candle] = {}
