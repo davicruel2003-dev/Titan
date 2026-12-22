@@ -159,7 +159,7 @@ def test_auto_paper_keeps_trade_open_when_entry_price_does_not_match_exact_candl
     due_at = entry_at + 60_000
     store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
     store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 102.0))
-    _open_auto_trade(store, entry_at, entry_close=100.0)
+    _open_auto_trade(store, entry_at, entry_close=99.0)
     auto = AutoPaper(store)
 
     assert auto._settle_due("BTCUSDT.OTC", due_at, "1m") == []
