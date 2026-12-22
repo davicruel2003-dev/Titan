@@ -1022,7 +1022,7 @@ def test_fetch_candles_windowed_splits_12h_history_and_deduplicates_boundaries(m
     async def fake_fetch(client, symbol, interval, start_ms, end_ms):
         calls.append((start_ms, end_ms))
         # Simula o provedor incluindo a vela de fronteira nas duas respostas.
-        points = [start_ms, end_ms - 60_000]
+        points = [start_ms, ((end_ms - 1) // 60_000) * 60_000]
         if len(calls) > 1:
             points.append(start_ms - 60_000)
         return [SimpleNamespace(open_time_ms=point) for point in points if start <= point < end]
