@@ -71,7 +71,7 @@ def test_hub_runs_decision_and_opens_unlocked_paper_entry_end_to_end(monkeypatch
         )
         hub = service_module.Hub(store)
         hub.status = "CONECTADO"
-        hub.last_rx[symbol] = now
+        hub.last_rx[symbol] = int(time.time() * 1000)
         hub._settle_due = lambda candle: None
         hub._touch_experimental = lambda candle: None
         hub._auto_consider = lambda candle, decision, fresh: None
@@ -154,7 +154,7 @@ def test_hub_does_not_open_unlocked_paper_when_engine_withholds_unlock(monkeypat
         )
         hub = service_module.Hub(store)
         hub.status = "CONECTADO"
-        hub.last_rx[symbol] = now
+        hub.last_rx[symbol] = int(time.time() * 1000)
         hub._settle_due = lambda candle: None
         hub._touch_experimental = lambda candle: None
         hub._auto_consider = lambda candle, decision, fresh: None
