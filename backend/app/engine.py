@@ -8,7 +8,7 @@ from app.committee import classical_votes, rationale_for, stack_votes
 from app.safety import INSUFFICIENT
 
 UNLOCKED_PROB_THRESHOLD = 0.56
-UNLOCKED_CONSENSUS_THRESHOLD = 0.50
+UNLOCKED_CONSENSUS_THRESHOLD = 0.67
 
 
 def _last_vote(direction: float, prob: float, name: str, weight: float) -> dict:
@@ -57,7 +57,7 @@ def decide(
             probs[:, -1:],
             eff_weights,
             tau=UNLOCKED_PROB_THRESHOLD - 0.5,
-            quorum=0.67,
+            quorum=UNLOCKED_CONSENSUS_THRESHOLD,
             min_voters=3,
         )
         signal = str(chair["signal"][0])
