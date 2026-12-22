@@ -84,15 +84,15 @@ def test_requested_history_days_rejects_unsupported_windows(monkeypatch, days):
 
 @pytest.mark.parametrize("ratio", [0.10, 0.50, 0.90])
 def test_history_coverage_rejects_truncated_source(ratio):
-    start = 1_000_000
+    start = (1_000_000 // 60_000) * 60_000
     end = start + 60 * 86_400_000
-    last = start + int((end - start) * ratio)
+    last = start + (int((end - start) * ratio) // 60_000) * 60_000
     with pytest.raises(ValueError, match="histórico truncado|cobertura histórica insuficiente"):
         download.validate_history_coverage([start, last], start, end)
 
 
 def test_history_coverage_accepts_requested_window():
-    start = 1_000_000
+    start = (1_000_000 // 60_000) * 60_000
     end = start + 60 * 86_400_000
     first = start + 60_000
     last = end - 8 * 60_000
