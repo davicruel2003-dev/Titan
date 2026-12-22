@@ -115,6 +115,9 @@ def decide(
     if data_quality < 0.70:
         signal = "AGUARDAR"
         reason = "dados atrasados ou incompletos — sinal bloqueado"
+    elif high_volatility:
+        signal = "AGUARDAR"
+        reason = "volatilidade acima do limite do regime — sinal bloqueado"
     elif unlocked_mode:
         reason = (
             f"Modo Operação Liberada (Paper — sem trava de certificação) · "
