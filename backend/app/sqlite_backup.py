@@ -10,7 +10,6 @@ import gzip
 import hashlib
 import logging
 import os
-import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -118,6 +117,7 @@ async def snapshot_loop(store) -> None:
     """Grava snapshots a cada 15 minutos; no shutdown, o lifespan tenta um último."""
     if not DATABASE_URL:
         return
+    await asyncio.to_thread(save_snapshot, store)
     while True:
         await asyncio.sleep(SNAPSHOT_INTERVAL_S)
         await asyncio.to_thread(save_snapshot, store)
