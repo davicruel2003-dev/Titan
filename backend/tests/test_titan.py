@@ -1231,3 +1231,76 @@ def test_candle_window_coverage_detects_provider_limit_and_internal_gaps():
     assert internal_coverage["interior_missing_count"] == 1
     assert internal_coverage["max_missing_run"] == 1
     assert internal_coverage["tail_contiguous"] is True
+
+
+def test_startup_backfill_audits_incomplete_provider_coverage(monkeypatch):
+    import httpx
+    from app import service as service_module
+
+    symbol = "BTCUSDT.OTC"
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    monkeypatch.setattr(service_module, "ASSETS", (symbol,))
+    monkeypatch.setattr(service_module.time, "time", lambda: end / 1000)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    limited = [
+        Candle(
+            symbol=symbol,
+            interval="1m",
+            open_time_ms=opened,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=opened + 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for opened in range(start, start + 500 * 60_000, 60_000)
+    ]
+
+    async def fake_fetch(client, asset, interval, start_ms, end_ms):
+        assert asset == symbol
+        assert interval == "1m"
+        assert start_ms == start
+        assert end_ms == end
+        return limited
+
+    monkeypatch.setattr(service_module, "fetch_candles_windowed", fake_fetch)
+
+    class FakeStore:
+        def __init__(self):
+            self.events = []
+
+        def audit(self, kind, payload):
+            self.events.append((kind, payload))
+
+    hub = object.__new__(service_module.Hub)
+    hub.store = FakeStore()
+    hub._store_candles = lambda candles: len(candles)
+
+    asyncio.run(hub.backfill())
+
+    symbol_event = next(payload for kind, payload in hub.store.events if kind == "startup_backfill_symbol_completed")
+    summary_event = next(payload for kind, payload in hub.store.events if kind == "startup_backfill_completed")
+    assert symbol_event["missing_count"] == 220
+    assert symbol_event["coverage_percent"] == pytest.approx(69.44)
+    assert symbol_event["tail_contiguous"] is False
+    assert summary_event["expected_count"] == 720
+    assert summary_event["missing_count"] == 220
+    assert summary_event["incomplete_symbols_count"] == 1
+    assert summary_event["error_count"] == 0
