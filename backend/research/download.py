@@ -68,29 +68,47 @@ async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: 
     return rows
 
 
-def validate_history_coverage(timestamps, start_ms: int, end_ms: int, minimum_ratio: float = 0.95) -> float:
-    """Falha fechado quando a fonte não entrega a janela histórica solicitada."""
+def validate_history_coverage(
+    timestamps,
+    start_ms: int,
+    end_ms: int,
+    minimum_ratio: float = 0.95,
+    maximum_gap_minutes: int = 60,
+) -> float:
+    """Valida cobertura por candle, não apenas a distância entre primeiro e último."""
+    bar = 60_000
+    if end_ms <= start_ms:
+        raise ValueError("janela histórica inválida")
     values = sorted({int(value) for value in timestamps})
     if len(values) < 2:
         raise ValueError("cobertura histórica insuficiente: menos de dois candles únicos")
-    requested_span = end_ms - start_ms
-    if requested_span <= 0:
-        raise ValueError("janela histórica inválida")
-    actual_span = values[-1] - values[0]
-    ratio = actual_span / requested_span
-    if values[0] > start_ms + requested_span * (1 - minimum_ratio):
+    first_expected = ((start_ms + bar - 1) // bar) * bar
+    expected_count = max(0, (end_ms - 1 - first_expected) // bar + 1)
+    in_window = [value for value in values if first_expected <= value < end_ms]
+    if not in_window or expected_count <= 0:
+        raise ValueError("nenhum candle dentro da janela histórica solicitada")
+    if any(value % bar for value in in_window):
+        raise ValueError("timestamps M1 desalinhados com o minuto")
+    ratio = len(in_window) / expected_count
+    if in_window[0] - first_expected > bar:
         raise ValueError(
-            f"histórico truncado na origem: primeiro candle {values[0]}; "
-            f"início solicitado {start_ms}"
+            f"histórico truncado na origem: primeiro candle {in_window[0]}; "
+            f"primeiro esperado {first_expected}"
         )
-    if values[-1] < end_ms - requested_span * (1 - minimum_ratio):
+    last_expected = first_expected + (expected_count - 1) * bar
+    if last_expected - in_window[-1] > bar:
         raise ValueError(
-            f"histórico truncado no fim: último candle {values[-1]}; fim solicitado {end_ms}"
+            f"histórico truncado no fim: último candle {in_window[-1]}; "
+            f"último esperado {last_expected}"
         )
+    gaps = [right - left for left, right in zip(in_window, in_window[1:])]
+    max_gap = max(gaps, default=bar)
+    if max_gap > maximum_gap_minutes * bar:
+        raise ValueError(f"lacuna interna excessiva: {max_gap // bar} minutos")
     if ratio < minimum_ratio:
         raise ValueError(
-            f"cobertura histórica insuficiente: {ratio:.1%} da janela solicitada; "
-            f"mínimo {minimum_ratio:.0%}"
+            f"cobertura por candles insuficiente: {ratio:.3%}; "
+            f"{len(in_window)}/{expected_count}, mínimo {minimum_ratio:.0%}"
         )
     return ratio
 
