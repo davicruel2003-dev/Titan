@@ -337,7 +337,7 @@ class Hub:
                         decision_id=decision_id,
                         symbol=candle.symbol,
                         direction=decision["signal"],
-                        approved=bool(decision["approved"]),
+                        approved=bool(decision.get("approved") or decision.get("unlocked_paper_mode")),
                         now_ms=decision_close_at_ms,
                         horizon=int(decision["horizon"]),
                         entry_close=frames[-1].close,
