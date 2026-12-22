@@ -2,7 +2,7 @@ import pytest
 
 from app.auto_paper import AutoPaper
 from app.candles import Candle, check_integrity
-from app.service import classify_directional_result, resolve_due_decisions
+from app.service import backfill_directional_results, classify_directional_result, resolve_due_decisions
 from app.store import Store
 
 
@@ -58,6 +58,38 @@ def test_decision_resolution_separates_price_movement_from_directional_result(
     assert samples[0]["result"] == sample_result
     assert samples[0]["features"] == {"marker": "preserved"}
     assert resolve_due_decisions(store, expiry) == 0
+    assert len(store.learning_samples()) == 1
+    store.close()
+
+
+def test_historical_directional_backfill_is_idempotent_and_preserves_market_outcome(tmp_path):
+    store = Store(tmp_path / "historical-backfill.db")
+    decision_id = store.add_decision({
+        "decided_at_ms": 1_700_000_000_000,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "features": {"momentum": 0.7},
+        "votes": [{"member": "trend", "direction": "COMPRA"}],
+        "justification": "historical fixture",
+        "close_at_decision": 100.0,
+    })
+    store.resolve_decision(
+        decision_id, "alta", 101.0, 1_700_000_060_000,
+        directional_result=None,
+    )
+
+    first = backfill_directional_results(store)
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert first == {"scanned": 1, "classified": 1, "learning_samples": 1}
+    assert row["outcome"] == "alta"
+    assert row["directional_result"] == "ACERTO"
+    assert len(store.learning_samples()) == 1
+    assert store.learning_samples()[0]["result"] == "WIN"
+
+    second = backfill_directional_results(store)
+    assert second == {"scanned": 0, "classified": 0, "learning_samples": 0}
     assert len(store.learning_samples()) == 1
     store.close()
 
