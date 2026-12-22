@@ -382,16 +382,27 @@ def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
             "issues": [],
             "sha256": f"fixture-{index}",
         })
-    spec = {"weights": {}}
+    spec = {
+        "weights": {
+            "tendencia": 0.20,
+            "candle": 0.15,
+            "momentum": 0.20,
+            "suporte_resistencia": 0.15,
+            "pullback": 0.15,
+        },
+        "tau": 0.04,
+        "horizon": 3,
+        "timeframe": "5m",
+    }
 
-    def run(rows):
+    def run(rows, asset_spec=None):
         return decide(
             "BTCUSDT.OTC",
             np.asarray([row["open"] for row in rows], dtype=float),
             np.asarray([row["high"] for row in rows], dtype=float),
             np.asarray([row["low"] for row in rows], dtype=float),
             np.asarray([row["close"] for row in rows], dtype=float),
-            spec,
+            asset_spec or spec,
             1.0,
             allow_unlocked_paper=True,
         )
@@ -430,7 +441,7 @@ def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
     })
     row = next(item for item in store.all_decisions() if item["id"] == decision_id)
     recovered = json.loads(row["features_json"])
-    replayed = run(recovered["candles"])
+    replayed = run(recovered["candles"], recovered["asset_spec_snapshot"])
 
     assert recovered["schema"] == "decision_snapshot_v1"
     assert recovered["asset_spec_snapshot"] == spec
