@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -13,8 +14,6 @@ def create_sqlite_export(store) -> Path:
     O chamador é responsável por remover o arquivo temporário após a resposta HTTP.
     """
     fd, name = tempfile.mkstemp(prefix="titan-export-", suffix=".sqlite3")
-    Path(name).unlink(missing_ok=True)
-    import os
     os.close(fd)
     export_path = Path(name)
     try:
