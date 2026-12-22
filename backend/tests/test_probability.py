@@ -198,3 +198,73 @@ def test_suggestion_record_accepts_fold_specific_thresholds():
     assert result["hit_rate"] == 1.0
     assert result["threshold"] is None
     assert result["threshold_mode"] == "fold_specific"
+
+
+def test_neural_member_purges_labels_that_cross_training_boundary(monkeypatch):
+    from research import run_study
+
+    n = 200
+    times = np.arange(n, dtype=np.int64) * 60_000
+    monkeypatch.setattr(
+        run_study,
+        "split_bounds",
+        lambda _times: (0, 160 * 60_000, 180 * 60_000, int(times[-1])),
+    )
+    captured = {}
+
+    def fake_train(_spec, _channels, _labels, train_idx):
+        captured["train_idx"] = train_idx.copy()
+        return {"ok": False, "reason": "captured by regression test"}
+
+    monkeypatch.setattr(run_study, "train_neural", fake_train)
+    run_study._neural_member(
+        {"seq_len": 32},
+        np.zeros((n, 6), dtype=float),
+        np.resize(np.array([0.0, 1.0]), n),
+        times,
+        "1m",
+        3,
+    )
+    train_end = 40 * 60_000
+    train_idx = captured["train_idx"]
+    assert len(train_idx) > 0
+    assert np.all(times[train_idx] + 3 * 60_000 < train_end)
+
+
+def test_neural_architecture_search_purges_labels_before_validation(monkeypatch):
+    from research import run_study
+
+    n = 4000
+    bar_ms = 5 * 60_000
+    times = np.arange(n, dtype=np.int64) * bar_ms
+    monkeypatch.setattr(
+        run_study,
+        "split_bounds",
+        lambda _times: (0, 3000 * bar_ms, 3500 * bar_ms, int(times[-1])),
+    )
+    captured = []
+
+    def fake_train(_spec, _channels, _labels, train_idx):
+        captured.append(train_idx.copy())
+        return {"ok": True}
+
+    monkeypatch.setattr(run_study, "train_neural", fake_train)
+    monkeypatch.setattr(
+        run_study,
+        "predict_neural",
+        lambda _bundle, _channels, indices: np.full(len(indices), 0.5),
+    )
+    channels = np.zeros((n, 6), dtype=float)
+    labels = np.resize(np.array([0.0, 1.0]), n)
+    result = run_study.search_architectures(channels, labels, times)
+    assert result["rows"]
+    assert len(captured) == len(run_study.NEURAL_GRID)
+    search_end = int(0.35 * (3000 * bar_ms))
+    idx = np.where(times < search_end)[0]
+    idx = idx[idx >= 48]
+    validation_start = int(times[idx[int(len(idx) * 0.7)]])
+    horizon_ms = 3 * bar_ms
+    assert captured
+    for train_idx in captured:
+        assert len(train_idx) > 0
+        assert np.all(times[train_idx] + horizon_ms < validation_start)
