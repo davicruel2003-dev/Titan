@@ -184,3 +184,52 @@ def test_committee_rejects_inconsistent_array_shapes():
 
     with pytest.raises(ValueError, match="inconsistent shapes"):
         chair_arrays(np.ones((2, 3)), np.ones((1, 3)), np.ones(2), tau=0.05)
+
+
+
+def test_committee_calibration_ignores_non_binary_outcome_labels():
+    import numpy as np
+    from app.committee import score_signals, weights_from_hits
+
+    dirs = np.array([
+        [1.0, 1.0, 1.0, 1.0],
+        [-1.0, -1.0, -1.0, -1.0],
+    ])
+    y = np.array([1.0, 0.0, 2.0, np.nan])
+    mask = np.array([True, True, True, True])
+
+    weights = weights_from_hits(dirs, y, mask, min_n=2)
+    assert weights[0] == 0.0
+    assert weights[1] == 0.0
+
+    scored = score_signals(
+        np.array(["COMPRA", "VENDA", "COMPRA", "VENDA"], dtype=object),
+        y,
+        mask,
+    )
+    assert scored["n"] == 2
+    assert scored["opportunities"] == 2
+    assert scored["hits"] == 2
+    assert scored["losses"] == 0
+    assert scored["coverage"] == 1.0
+
+
+def test_committee_calibration_keeps_valid_binary_labels():
+    import numpy as np
+    from app.committee import score_signals, weights_from_hits
+
+    dirs = np.array([[1.0, -1.0, 1.0, -1.0]])
+    y = np.array([1.0, 0.0, 1.0, 0.0])
+    mask = np.ones(4, dtype=bool)
+
+    weights = weights_from_hits(dirs, y, mask, min_n=4)
+    assert weights.tolist() == [0.5]
+
+    scored = score_signals(
+        np.array(["COMPRA", "VENDA", "COMPRA", "VENDA"], dtype=object),
+        y,
+        mask,
+    )
+    assert scored["n"] == 4
+    assert scored["hits"] == 4
+    assert scored["losses"] == 0
