@@ -131,3 +131,35 @@ def test_invalid_data_quality_always_blocks_signal(monkeypatch):
         assert result["signal"] == "AGUARDAR"
         assert result["data_quality"] == 0.0
         assert "qualidade dos dados inválida" in result["justification"]
+
+
+
+def test_malformed_ohlc_always_blocks_before_voting(monkeypatch):
+    def unexpected_vote(*_):
+        raise AssertionError("voting must not run for invalid OHLC")
+
+    monkeypatch.setattr("app.engine.classical_votes", unexpected_vote)
+    base = np.linspace(100.0, 101.0, 40)
+    cases = [
+        (base, base, base, base[:-1]),
+        (base, np.full(40, np.nan), base, base),
+        (base, base, base, np.full(40, np.inf)),
+        (base, base, base, np.full(40, -1.0)),
+        (base, base - 1.0, base, base),
+        (base, base, base + 1.0, base),
+    ]
+    for open_, high, low, close in cases:
+        result = decide("BTCUSDT.OTC", open_, high, low, close, {"approved": True}, 1.0)
+        assert result["signal"] == "AGUARDAR"
+        assert result["confidence"] == 0.0
+
+
+def test_valid_flat_ohlc_is_not_rejected(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([0, 0, 0, 0, 0, 0], [0.5] * 6),
+    )
+    flat = np.full(40, 100.0)
+    result = decide("BTCUSDT.OTC", flat, flat, flat, flat, {"approved": False}, 1.0)
+    assert result["signal"] == "AGUARDAR"
+    assert "OHLC" not in result["justification"]
