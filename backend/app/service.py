@@ -139,6 +139,7 @@ class Hub:
             for builder in self.builders.values():
                 builder.discard_forming_after_disconnect()
         self.store.audit("ws_status", {"status": status})
+        logging.getLogger("titan.feed").info("titan_event=ws_status status=%s", status)
 
     def add_tick_listener(self, fn) -> None:
         self._tick_listeners.append(fn)
@@ -503,22 +504,48 @@ class Hub:
 
         now = int(time.time() * 1000)
         start = now - 12 * 3_600_000
+        fetched_total = 0
+        inserted_total = 0
+        errors = 0
+        self._audit_safely(
+            "startup_backfill_started",
+            {"symbols_count": len(ASSETS), "interval": "1m", "start_ms": start, "end_ms": now},
+        )
         async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
             for symbol in ASSETS:
                 try:
                     candles = await fetch_candles(client, symbol, "1m", start, now)
+                    inserted = await asyncio.to_thread(self._store_candles, candles)
                 except Exception as exc:
-                    self._audit_safely("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+                    errors += 1
+                    self._audit_safely("startup_backfill_error", {"symbol": symbol, "error": type(exc).__name__})
                     continue
-                await asyncio.to_thread(self._store_candles, candles)
+                fetched_total += len(candles)
+                inserted_total += inserted
+                self._audit_safely(
+                    "startup_backfill_symbol_completed",
+                    {"symbol": symbol, "fetched_count": len(candles), "inserted_count": inserted},
+                )
+        self._audit_safely(
+            "startup_backfill_completed",
+            {
+                "symbols_count": len(ASSETS),
+                "fetched_count": fetched_total,
+                "inserted_count": inserted_total,
+                "error_count": errors,
+            },
+        )
 
     def _audit_safely(self, kind: str, payload: dict) -> bool:
+        logger = logging.getLogger("titan.feed")
+        safe_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         try:
             self.store.audit(kind, payload)
-            return True
         except Exception:
-            # Observabilidade nunca pode interromper o feed nem o backfill.
+            logger.warning("titan_event=%s audit_store=failed payload=%s", kind, safe_payload)
             return False
+        logger.info("titan_event=%s payload=%s", kind, safe_payload)
+        return True
 
     def _store_candles(self, candles) -> int:
         inserted = 0
