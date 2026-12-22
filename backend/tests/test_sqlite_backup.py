@@ -182,3 +182,24 @@ def test_restore_blocks_empty_integrity_ok_database_without_snapshot(monkeypatch
     import pytest
     with pytest.raises(RuntimeError, match="nenhum snapshot"):
         sqlite_backup.restore_sqlite(target)
+
+
+def test_restore_skips_hash_valid_empty_snapshot_and_uses_previous(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    neon.rows.append(_valid_store_snapshot(tmp_path, "previous-operational-snapshot"))
+
+    empty_path = tmp_path / "empty-snapshot.sqlite3"
+    with sqlite3.connect(empty_path):
+        pass
+    raw = empty_path.read_bytes()
+    neon.rows.insert(0, (gzip.compress(raw), hashlib.sha256(raw).hexdigest(), len(raw), "commit"))
+
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+    target = tmp_path / "restored.sqlite3"
+
+    assert sqlite_backup.restore_sqlite(target) is True
+    with sqlite3.connect(target) as conn:
+        assert conn.execute(
+            "SELECT kind FROM audit WHERE kind='previous-operational-snapshot'"
+        ).fetchone()[0] == "previous-operational-snapshot"
