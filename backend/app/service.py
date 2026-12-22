@@ -62,6 +62,53 @@ async def fetch_candles_windowed(client, symbol: str, interval: str, start_ms: i
     return [collected[key] for key in sorted(collected)]
 
 
+def candle_window_coverage(candles, interval: str, start_ms: int, end_ms: int) -> dict:
+    """Quantifica a cobertura real do backfill sem preencher lacunas artificialmente."""
+    bar_ms = INTERVAL_MS.get(interval)
+    if bar_ms is None:
+        raise ValueError("intervalo inválido para cobertura de candles")
+    start = int(start_ms)
+    end = int(end_ms)
+    first_expected = ((start + bar_ms - 1) // bar_ms) * bar_ms
+    last_expected = (end // bar_ms) * bar_ms - bar_ms
+    expected_count = max(0, (last_expected - first_expected) // bar_ms + 1)
+    timestamps = sorted({
+        int(candle.open_time_ms)
+        for candle in candles
+        if first_expected <= int(candle.open_time_ms) <= last_expected
+        and (int(candle.open_time_ms) - first_expected) % bar_ms == 0
+    })
+    covered_count = len(timestamps)
+    missing_count = max(0, expected_count - covered_count)
+    leading_missing = (
+        (timestamps[0] - first_expected) // bar_ms if timestamps else expected_count
+    )
+    trailing_missing = (
+        (last_expected - timestamps[-1]) // bar_ms if timestamps else 0
+    )
+    interior_missing = max(0, missing_count - leading_missing - trailing_missing)
+    missing_runs = [value for value in (leading_missing, trailing_missing) if value > 0]
+    missing_runs.extend(
+        max(0, (current - previous) // bar_ms - 1)
+        for previous, current in zip(timestamps, timestamps[1:])
+    )
+    return {
+        "expected_count": expected_count,
+        "covered_count": covered_count,
+        "missing_count": missing_count,
+        "coverage_percent": round(100.0 * covered_count / expected_count, 2) if expected_count else 100.0,
+        "leading_missing_count": leading_missing,
+        "interior_missing_count": interior_missing,
+        "trailing_missing_count": trailing_missing,
+        "max_missing_run": max(missing_runs, default=0),
+        "tail_contiguous": bool(timestamps and timestamps[-1] == last_expected),
+        "first_expected_open_ms": first_expected if expected_count else None,
+        "last_expected_open_ms": last_expected if expected_count else None,
+        "first_fetched_open_ms": timestamps[0] if timestamps else None,
+        "last_fetched_open_ms": timestamps[-1] if timestamps else None,
+    }
+
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -560,6 +607,9 @@ class Hub:
         start = now - 12 * 3_600_000
         fetched_total = 0
         inserted_total = 0
+        expected_total = 0
+        missing_total = 0
+        incomplete_symbols = 0
         errors = 0
         self._audit_safely(
             "startup_backfill_started",
@@ -569,6 +619,7 @@ class Hub:
             for symbol in ASSETS:
                 try:
                     candles = await fetch_candles_windowed(client, symbol, "1m", start, now)
+                    coverage = candle_window_coverage(candles, "1m", start, now)
                     inserted = await asyncio.to_thread(self._store_candles, candles)
                 except Exception as exc:
                     errors += 1
@@ -576,9 +627,17 @@ class Hub:
                     continue
                 fetched_total += len(candles)
                 inserted_total += inserted
+                expected_total += coverage["expected_count"]
+                missing_total += coverage["missing_count"]
+                incomplete_symbols += int(coverage["missing_count"] > 0)
                 self._audit_safely(
                     "startup_backfill_symbol_completed",
-                    {"symbol": symbol, "fetched_count": len(candles), "inserted_count": inserted},
+                    {
+                        "symbol": symbol,
+                        "fetched_count": len(candles),
+                        "inserted_count": inserted,
+                        **coverage,
+                    },
                 )
         self._audit_safely(
             "startup_backfill_completed",
@@ -586,6 +645,10 @@ class Hub:
                 "symbols_count": len(ASSETS),
                 "fetched_count": fetched_total,
                 "inserted_count": inserted_total,
+                "expected_count": expected_total,
+                "missing_count": missing_total,
+                "coverage_percent": round(100.0 * (expected_total - missing_total) / expected_total, 2) if expected_total else 100.0,
+                "incomplete_symbols_count": incomplete_symbols,
                 "error_count": errors,
             },
         )
