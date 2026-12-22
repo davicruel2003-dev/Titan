@@ -27,39 +27,50 @@ def restore_sqlite(path: str | Path) -> bool:
     if not DATABASE_URL:
         return False
     target = Path(path)
-    if target.exists() and target.stat().st_size > 0:
-        return False
-
     try:
+        if target.exists() and target.stat().st_size > 0:
+            with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as local:
+                check = local.execute("PRAGMA integrity_check").fetchone()
+            if check and check[0] == "ok":
+                return False
+            LOG.error("titan_event=persistence_local_integrity_failed")
+
         with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
-            row = conn.execute(
-                "SELECT payload, sha256, uncompressed_bytes FROM titan_sqlite_snapshots ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-        if row is None:
+            rows = conn.execute(
+                "SELECT payload, sha256, uncompressed_bytes FROM titan_sqlite_snapshots ORDER BY id DESC LIMIT 3"
+            ).fetchall()
+        if not rows:
             LOG.info("titan_event=persistence_restore_empty")
             return False
 
-        compressed = bytes(row[0])
-        raw = gzip.decompress(compressed)
-        if len(raw) != int(row[2]) or hashlib.sha256(raw).hexdigest() != row[1]:
-            raise ValueError("snapshot hash/size mismatch")
-
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd, temp_name = tempfile.mkstemp(prefix="titan-restore-", suffix=".sqlite3", dir=str(target.parent))
-        os.close(fd)
-        temp_path = Path(temp_name)
-        try:
-            temp_path.write_bytes(raw)
-            with sqlite3.connect(f"file:{temp_path}?mode=ro", uri=True) as check:
-                result = check.execute("PRAGMA integrity_check").fetchone()
-                if not result or result[0] != "ok":
-                    raise ValueError("SQLite integrity_check failed")
-            os.replace(temp_path, target)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        for index, row in enumerate(rows):
+            temp_path = None
+            try:
+                compressed = bytes(row[0])
+                raw = gzip.decompress(compressed)
+                if len(raw) != int(row[2]) or hashlib.sha256(raw).hexdigest() != row[1]:
+                    raise ValueError("snapshot hash/size mismatch")
 
-        LOG.info("titan_event=persistence_restored bytes=%s", len(raw))
-        return True
+                fd, temp_name = tempfile.mkstemp(prefix="titan-restore-", suffix=".sqlite3", dir=str(target.parent))
+                os.close(fd)
+                temp_path = Path(temp_name)
+                temp_path.write_bytes(raw)
+                with sqlite3.connect(f"file:{temp_path}?mode=ro", uri=True) as check:
+                    result = check.execute("PRAGMA integrity_check").fetchone()
+                    if not result or result[0] != "ok":
+                        raise ValueError("SQLite integrity_check failed")
+                os.replace(temp_path, target)
+                LOG.info("titan_event=persistence_restored bytes=%s snapshot_age_rank=%s", len(raw), index + 1)
+                return True
+            except Exception as exc:
+                LOG.warning("titan_event=persistence_snapshot_rejected rank=%s error_type=%s", index + 1, type(exc).__name__)
+            finally:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
+
+        LOG.error("titan_event=persistence_restore_exhausted snapshots=%s", len(rows))
+        return False
     except Exception as exc:
         LOG.exception("titan_event=persistence_restore_error error_type=%s", type(exc).__name__)
         return False
