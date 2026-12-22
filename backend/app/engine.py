@@ -38,8 +38,27 @@ def decide(
         return _aguardar(symbol, "qualidade dos dados inválida — sinal bloqueado", 0.0, [])
     if market_closed:
         return _aguardar(symbol, "mercado fechado — ativo ignorado", data_quality, [])
+    try:
+        open_, high, low, close = (
+            np.asarray(values, dtype=float) for values in (open_, high, low, close)
+        )
+    except (TypeError, ValueError):
+        return _aguardar(symbol, "OHLC inválido — sinal bloqueado", data_quality, [])
+    arrays = (open_, high, low, close)
+    if any(values.ndim != 1 for values in arrays) or len({len(values) for values in arrays}) != 1:
+        return _aguardar(symbol, "estrutura OHLC inconsistente — sinal bloqueado", data_quality, [])
     if len(close) < 30:
         return _aguardar(symbol, "candles insuficientes para uma decisão causal", data_quality, [])
+    if any(not np.isfinite(values).all() for values in arrays):
+        return _aguardar(symbol, "OHLC contém valor não finito — sinal bloqueado", data_quality, [])
+    if any(np.any(values <= 0.0) for values in arrays):
+        return _aguardar(symbol, "OHLC contém preço não positivo — sinal bloqueado", data_quality, [])
+    if (
+        np.any(high < np.maximum(open_, close))
+        or np.any(low > np.minimum(open_, close))
+        or np.any(high < low)
+    ):
+        return _aguardar(symbol, "relações OHLC impossíveis — sinal bloqueado", data_quality, [])
     votes = classical_votes(open_, high, low, close)
     # Volatilidade é filtro de regime derivado do momentum, não um voto direcional independente.
     names = [name for name in votes if name != "volatilidade"]
