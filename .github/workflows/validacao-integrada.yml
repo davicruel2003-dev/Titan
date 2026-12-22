@@ -11,6 +11,7 @@ on:
       - audit/accuracy-calibration-mainline-2026-12-22
       - audit/directional-settlement-traceability-2026-12-22
       - audit/learning-sample-integrity-2026-12-22
+      - audit/no-lookahead-evolution-features-2026-12-22
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
