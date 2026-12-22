@@ -95,6 +95,47 @@ def test_historical_directional_backfill_is_idempotent_and_preserves_market_outc
     store.close()
 
 
+
+def test_failed_learning_sample_is_recovered_after_directional_result_was_saved(tmp_path, monkeypatch):
+    store = Store(tmp_path / "sample-retry.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
+    expiry = _candle("BTCUSDT.OTC", entry_at, 101.0)
+    store.insert_candle(expiry)
+    decision_id = store.add_decision({
+        "decided_at_ms": entry_at,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "features": {"momentum": 0.7},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+    original_add_sample = store.add_learning_sample
+
+    def transient_failure(_row):
+        raise OSError("temporary SQLite write failure")
+
+    monkeypatch.setattr(store, "add_learning_sample", transient_failure)
+    assert resolve_due_decisions(store, expiry) == 1
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["directional_result"] == "ACERTO"
+    assert store.learning_samples() == []
+
+    monkeypatch.setattr(store, "add_learning_sample", original_add_sample)
+    recovered = backfill_directional_results(store)
+    assert recovered == {"scanned": 1, "classified": 0, "learning_samples": 1}
+    assert len(store.learning_samples()) == 1
+    assert store.learning_samples()[0]["result"] == "WIN"
+    assert backfill_directional_results(store) == {
+        "scanned": 0, "classified": 0, "learning_samples": 0
+    }
+    store.close()
+
+
 def test_await_signal_is_marked_without_directional_learning_sample(tmp_path):
     store = Store(tmp_path / "no-signal.db")
     start = 1_700_000_000_000
