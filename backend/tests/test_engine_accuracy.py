@@ -111,3 +111,23 @@ def test_gbm_holdout_training_purges_labels_crossing_dev_boundary(monkeypatch):
     mask = captured["prefix_mask"]
     assert mask.any()
     assert np.all(times[mask] + horizon * bar_ms < dev_end)
+
+
+def test_invalid_data_quality_always_blocks_signal(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+    )
+    for quality in (float("nan"), float("inf"), -0.01, 1.01):
+        result = decide(
+            "BTCUSDT.OTC",
+            np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+            {"approved": True, "weights": {
+                "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+                "suporte_resistencia": 1.0, "pullback": 1.0,
+            }, "tau": 0.05},
+            quality,
+        )
+        assert result["signal"] == "AGUARDAR"
+        assert result["data_quality"] == 0.0
+        assert "qualidade dos dados inválida" in result["justification"]
