@@ -152,17 +152,17 @@ def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
 def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
     from app import probability as model
 
-    n = 60
+    n = 260
     times = np.arange(n, dtype=np.int64) * 60_000
     close = np.arange(n, dtype=float) + 100.0
     monkeypatch.setattr(model, "causal_matrix", lambda *args: np.zeros((n, len(model.NAMES))))
     monkeypatch.setattr(model, "vertical_labels", lambda values, horizon: np.resize(np.array([0.0, 1.0]), n))
-    monkeypatch.setattr(model, "split_bounds", lambda values: (0, 50 * 60_000, 55 * 60_000, int(values[-1])))
+    monkeypatch.setattr(model, "split_bounds", lambda values: (0, 230 * 60_000, 240 * 60_000, int(values[-1])))
     folds = [
-        {"train": (0, 10 * 60_000), "val_cal": (10 * 60_000, 15 * 60_000),
-         "val_tau": (15 * 60_000, 20 * 60_000), "test": (20 * 60_000, 32 * 60_000)},
-        {"train": (0, 30 * 60_000), "val_cal": (30 * 60_000, 35 * 60_000),
-         "val_tau": (35 * 60_000, 40 * 60_000), "test": (40 * 60_000, 52 * 60_000)},
+        {"train": (0, 80 * 60_000), "val_cal": (80 * 60_000, 100 * 60_000),
+         "val_tau": (100 * 60_000, 120 * 60_000), "test": (120 * 60_000, 132 * 60_000)},
+        {"train": (0, 140 * 60_000), "val_cal": (140 * 60_000, 160 * 60_000),
+         "val_tau": (160 * 60_000, 180 * 60_000), "test": (180 * 60_000, 192 * 60_000)},
     ]
     monkeypatch.setattr(model, "make_folds", lambda *args: (folds, 0))
     monkeypatch.setattr(
@@ -181,7 +181,7 @@ def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
     trades = model.oos_trades(times, close, close + 1, close - 1, close, np.ones(n), "1m")
     trade_times = [row["time_ms"] for row in trades]
     assert len(trades) == 12
-    assert trade_times == list(times[20:32])
+    assert trade_times == list(times[120:132])
     assert all(row["direction"] == "COMPRA" for row in trades)
 
 
