@@ -173,7 +173,10 @@ def resolve_due_decisions(store, candle: Candle) -> int:
             int(row["id"]), market_outcome, exit_close, due_at_ms,
             directional_result=directional_result,
         )
-        _record_directional_learning_sample(store, row, directional_result)
+        learning_row = dict(row)
+        learning_row["close_at_horizon"] = exit_close
+        learning_row["resolved_at_ms"] = due_at_ms
+        _record_directional_learning_sample(store, learning_row, directional_result)
         try:
             store.audit("decision_directional_result", {
                 "decision_id": int(row["id"]),
