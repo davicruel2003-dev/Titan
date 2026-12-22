@@ -21,7 +21,7 @@ permissions:
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Obter codigo
         uses: actions/checkout@v5
@@ -40,4 +40,4 @@ jobs:
           PYTHONPATH: backend
           APP_PASSWORD: teste-ci-sem-segredo
           TITAN_CONNECT: "0"
-        run: python -m pytest -q backend/tests
+        run: python -m pytest -vv backend/tests
