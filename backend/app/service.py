@@ -75,15 +75,32 @@ def _record_directional_learning_sample(store, row: dict, directional_result: st
         return False
     entry = row.get("close_at_decision")
     exit_close = row.get("close_at_horizon")
-    if entry is None or exit_close is None:
-        return False
     try:
+        entry = float(entry)
+        exit_close = float(exit_close)
+        recorded_at_ms = int(row.get("resolved_at_ms") or row.get("decided_at_ms") or 0)
+        if (
+            not row.get("symbol") or recorded_at_ms <= 0
+            or not np.isfinite(entry) or not np.isfinite(exit_close)
+            or entry <= 0.0 or exit_close <= 0.0
+        ):
+            return False
+        expected = (
+            "EMPATE" if exit_close == entry
+            else "ACERTO" if (
+                (signal == "COMPRA" and exit_close > entry)
+                or (signal == "VENDA" and exit_close < entry)
+            )
+            else "ERRO"
+        )
+        if expected != directional_result:
+            return False
         features = json.loads(row.get("features_json") or "{}")
         if not isinstance(features, dict):
             features = {}
         return bool(store.add_learning_sample({
             "trade_key": f"decision:{int(row['id'])}",
-            "recorded_at_ms": int(row.get("resolved_at_ms") or row.get("decided_at_ms") or 0),
+            "recorded_at_ms": recorded_at_ms,
             "symbol": row["symbol"],
             "expiry": str(row.get("interval") or "1m"),
             "method": "decision_label_v1",
@@ -92,8 +109,8 @@ def _record_directional_learning_sample(store, row: dict, directional_result: st
             "regime": row.get("regime"),
             "reason": row.get("justification"),
             "features": features,
-            "entry_close": float(entry),
-            "exit_close": float(exit_close),
+            "entry_close": entry,
+            "exit_close": exit_close,
         }))
     except Exception as exc:
         try:
