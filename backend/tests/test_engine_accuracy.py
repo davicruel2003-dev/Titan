@@ -266,3 +266,23 @@ def test_committee_rejects_malformed_calibration_shapes_and_minimum():
         weights_from_hits(np.ones((1, 2)), np.ones(2), np.ones(2, dtype=bool), min_n=0)
     with pytest.raises(ValueError, match="inconsistent shapes"):
         score_signals(np.array(["COMPRA"]), np.ones(2), np.ones(2, dtype=bool))
+
+
+
+def test_engine_fails_closed_on_invalid_champion_tau(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+    )
+    for tau in (float("nan"), float("inf"), -0.01, 0.5001, "invalid"):
+        result = decide(
+            "BTCUSDT.OTC",
+            np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+            {"approved": True, "weights": {
+                "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+                "suporte_resistencia": 1.0, "pullback": 1.0,
+            }, "tau": tau},
+            1.0,
+        )
+        assert result["signal"] == "AGUARDAR"
+        assert "limiar de confiança" in result["justification"]
