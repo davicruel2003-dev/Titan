@@ -69,7 +69,8 @@ def test_volatility_is_a_filter_not_a_duplicate_directional_vote(monkeypatch):
         {"approved": False}, 1.0, allow_unlocked_paper=True,
     )
     volatility = next(v for v in result["votes"] if v["member"] == "volatilidade")
-    assert result["signal"] == "COMPRA"
+    assert result["signal"] == "AGUARDAR"
+    assert "volatilidade acima do limite" in result["justification"]
     assert volatility["direction"] == "ABSTÉM"
     assert volatility["weight"] == 0.0
     assert "não conta como voto independente" in volatility["rationale"]
