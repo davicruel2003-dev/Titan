@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from pathlib import Path
@@ -141,16 +142,58 @@ async def download(days: int | None = None) -> Path:
     # Preserva o dataset bruto como evidência mesmo quando a origem truncou a janela.
     np.savez_compressed(OUT, **arrays)
     coverage_errors = []
+    coverage_report = {
+        "requested_days": days,
+        "start_ms": start,
+        "end_ms": now,
+        "bar_ms": 60_000,
+        "minimum_coverage": 0.95,
+        "maximum_internal_gap_minutes": 60,
+        "assets": {},
+    }
     for symbol in ASSETS:
         key = f"{symbol}_t"
         if key not in arrays:
             coverage_errors.append(f"{symbol}: sem candles")
+            coverage_report["assets"][symbol] = {"valid": False, "count": 0, "error": "sem candles"}
             continue
+        timestamps = arrays[key]
+        unique = sorted({int(value) for value in timestamps})
+        first = unique[0] if unique else None
+        last = unique[-1] if unique else None
+        first_expected = ((start + 59_999) // 60_000) * 60_000
+        expected_count = max(0, (now - 1 - first_expected) // 60_000 + 1)
+        in_window = [value for value in unique if first_expected <= value < now]
+        raw_ratio = len(in_window) / expected_count if expected_count else 0.0
+        item = {
+            "count_downloaded": len(timestamps),
+            "count_unique": len(unique),
+            "count_in_window": len(in_window),
+            "expected_count": expected_count,
+            "raw_coverage": round(raw_ratio, 6),
+            "first_candle_ms": first,
+            "last_candle_ms": last,
+            "observed_span_days": round((last - first) / 86_400_000, 3) if first is not None and last is not None else 0.0,
+            "valid": False,
+        }
         try:
-            ratio = validate_history_coverage(arrays[key], start, now)
+            ratio = validate_history_coverage(timestamps, start, now)
+            item["valid"] = True
+            item["validated_coverage"] = round(ratio, 6)
             print(f"cobertura {symbol}={ratio:.1%}", flush=True)
         except ValueError as exc:
+            item["error"] = str(exc)
             coverage_errors.append(f"{symbol}: {exc}")
+            print(
+                f"cobertura_rejeitada {symbol} candles={len(unique)} "
+                f"span_dias={item['observed_span_days']} cobertura_bruta={raw_ratio:.2%}: {exc}",
+                flush=True,
+            )
+        coverage_report["assets"][symbol] = item
+    report_path = ROOT / "backend" / "artifacts" / "history-coverage.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(json.dumps(coverage_report, ensure_ascii=False, indent=2))
+    print(f"diagnostico de cobertura salvo {report_path}", flush=True)
     print(f"salvo {OUT}", flush=True)
     if coverage_errors:
         raise RuntimeError("pesquisa bloqueada por cobertura histórica insuficiente: " + " | ".join(coverage_errors))
