@@ -194,10 +194,13 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         else:
             market_outcome = "nao_avaliavel"
         directional_result = classify_directional_result(signal, market_outcome)
-        store.resolve_decision(
+        # Só registrar rótulo/amostra se esta chamada venceu a liquidação atômica.
+        # Isso impede duplicidade caso dois processadores observem a mesma decisão pendente.
+        if not store.resolve_decision(
             int(row["id"]), market_outcome, exit_close, due_at_ms,
             directional_result=directional_result,
-        )
+        ):
+            continue
         learning_row = dict(row)
         learning_row["close_at_horizon"] = exit_close
         learning_row["resolved_at_ms"] = due_at_ms
