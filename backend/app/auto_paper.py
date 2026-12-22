@@ -371,6 +371,22 @@ class AutoPaper:
         if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
+        entry_close_at_ms = int(now_ms)
+        entry_candle = (
+            self.store.candle_close_at(symbol, entry_close_at_ms)
+            if entry_close_at_ms > 0 and entry_close_at_ms % 60_000 == 0
+            else None
+        )
+        if entry_candle is None or not math.isclose(
+            float(entry_candle["close"]), float(entry_close), rel_tol=1e-10, abs_tol=1e-12
+        ):
+            self.store.audit("auto_skip", {
+                "symbol": symbol,
+                "reason": "candle M1 fechado de entrada ausente ou preço divergente",
+                "entry_close_at_ms": entry_close_at_ms,
+                "paper_only": True,
+            })
+            return {"opened": False, "reason": "candle M1 fechado de entrada ausente ou preço divergente"}
         if not certified and not has_live_probability:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "sem probabilidade ao vivo"})
             return {"opened": False, "reason": "sem probabilidade ao vivo"}
