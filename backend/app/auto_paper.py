@@ -389,7 +389,7 @@ class AutoPaper:
                     "paper_only": True,
                 })
                 return {"opened": False, "reason": "candle M1 fechado de entrada ausente ou preço divergente"}
-            if not certified and not has_live_probability:
+        if not certified and not has_live_probability:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "sem probabilidade ao vivo"})
             return {"opened": False, "reason": "sem probabilidade ao vivo"}
         direction, label, is_certified, origin = choose_direction(certified_signal, certified, suggestion)
