@@ -54,6 +54,13 @@ def _sqlite_is_usable(path: str | Path) -> bool:
         return _schema_signature(conn) == _expected_schema_signature()
 
 
+def _sqlite_integrity_ok(path: str | Path) -> bool:
+    """Distingue um SQLite íntegro com esquema incompatível de um arquivo corrompido."""
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        return bool(integrity and integrity[0] == "ok")
+
+
 def _sqlite_is_empty(path: str | Path) -> bool:
     """Reconhece somente um arquivo SQLite íntegro sem tabelas de aplicação."""
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
@@ -72,9 +79,19 @@ def restore_sqlite(path: str | Path) -> bool:
     target = Path(path)
     if target.exists() and target.stat().st_size > 0:
         try:
-            if _sqlite_is_usable(target):
-                return False
-            LOG.error("titan_event=persistence_local_integrity_or_schema_failed")
+            if _sqlite_integrity_ok(target):
+                if _sqlite_is_empty(target):
+                    LOG.warning("titan_event=persistence_local_empty")
+                elif _sqlite_is_usable(target):
+                    return False
+                else:
+                    # Um banco íntegro com esquema diferente pode conter dados únicos.
+                    # Não o substituir automaticamente por um snapshot potencialmente antigo.
+                    LOG.error("titan_event=persistence_local_schema_incompatible")
+                    raise RuntimeError(
+                        "SQLite local íntegro, mas com esquema incompatível; arquivo preservado e inicialização bloqueada"
+                    )
+            LOG.error("titan_event=persistence_local_integrity_failed")
         except sqlite3.DatabaseError as exc:
             LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
 
