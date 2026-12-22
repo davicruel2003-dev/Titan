@@ -13,6 +13,7 @@ import os
 import sqlite3
 import tempfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 
@@ -20,22 +21,37 @@ LOG = logging.getLogger("titan.persistence")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 SNAPSHOT_INTERVAL_S = 900
 SNAPSHOT_KEEP = 3
-_REQUIRED_TABLES = frozenset({"candles", "decisions", "paper_account", "paper_trades", "audit"})
+def _schema_signature(conn: sqlite3.Connection) -> tuple[tuple[str, str, str, str | None], ...]:
+    """Captura o DDL completo de tabelas e índices definidos pela aplicação."""
+    rows = conn.execute(
+        """SELECT type, name, tbl_name, sql
+           FROM sqlite_master
+           WHERE type IN ('table', 'index')
+             AND name NOT LIKE 'sqlite_%'
+           ORDER BY type, name"""
+    ).fetchall()
+    return tuple((str(row[0]), str(row[1]), str(row[2]), row[3]) for row in rows)
+
+
+def _expected_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
+    """Obtém o esquema canônico executando as migrações atuais do Store em DB temporário."""
+    from .store import Store
+
+    with TemporaryDirectory(prefix="titan-schema-") as directory:
+        store = Store(Path(directory) / "expected.sqlite3")
+        try:
+            return _schema_signature(store._conn)
+        finally:
+            store.close()
 
 
 def _sqlite_is_usable(path: str | Path) -> bool:
-    """Verifica integridade física e presença das tabelas operacionais essenciais."""
+    """Valida integridade física e igualdade do esquema com o Store desta versão."""
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or integrity[0] != "ok":
             return False
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
-    return _REQUIRED_TABLES.issubset(tables)
+        return _schema_signature(conn) == _expected_schema_signature()
 
 
 def restore_sqlite(path: str | Path) -> bool:
