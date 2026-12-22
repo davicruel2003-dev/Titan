@@ -158,6 +158,47 @@ def test_await_signal_is_marked_without_directional_learning_sample(tmp_path):
     store.close()
 
 
+def test_five_minute_decision_settles_on_exact_m1_expiry_boundary(tmp_path):
+    store = Store(tmp_path / "five-minute-exact-expiry.db")
+    five_minute = 300_000
+    start = 1_700_000_000_000
+    start -= start % five_minute
+    entry_at = start + five_minute
+    due_at = entry_at + five_minute
+
+    # O candle M1 que fecha exatamente na entrada deve confirmar o preço do frame 5m.
+    entry_m1 = _candle("BTCUSDT.OTC", entry_at - 60_000, 100.0)
+    expiry_m1 = _candle("BTCUSDT.OTC", due_at - 60_000, 101.0)
+    later_m1 = _candle("BTCUSDT.OTC", due_at, 105.0)
+    for candle in (entry_m1, expiry_m1, later_m1):
+        assert store.insert_candle(candle)
+
+    decision_id = store.add_decision({
+        "decided_at_ms": entry_at,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "features": {"snapshot": "5m"},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+
+    # Um evento M1 anterior ao vencimento não pode liquidar a previsão.
+    assert resolve_due_decisions(store, _candle("BTCUSDT.OTC", due_at - 120_000, 100.5)) == 0
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == "pending"
+
+    # O fechamento exato de M1 no limite de 5m determina o resultado, não a cotação posterior.
+    assert resolve_due_decisions(store, expiry_m1) == 1
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == "alta"
+    assert row["close_at_horizon"] == 101.0
+    assert row["resolved_at_ms"] == due_at
+    assert row["directional_result"] == "ACERTO"
+    store.close()
+
+
 def test_decision_is_not_resolved_before_its_horizon_even_if_future_candle_is_present(tmp_path):
     store = Store(tmp_path / "premature.db")
     start = 1_700_000_000_000
