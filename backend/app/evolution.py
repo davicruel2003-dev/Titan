@@ -15,6 +15,7 @@ from .quarantine import blocked_contexts, quarantine_rows
 from .safety import CANDLE_SOURCES
 from .scanner import trend_sign
 from .stats import wilson_interval
+from .protocol import INTERVAL_MS
 
 BASE_VERSION = "overlay-scanner-v1"
 BASE_SUMMARY = (
@@ -229,6 +230,35 @@ def _pnl(result: str) -> float:
     return 0.0
 
 
+def _feature_candles_at(candles: list[dict], opened_at_ms: int, interval: str) -> list[dict]:
+    """Retorna somente candles íntegros cujo fechamento já era conhecido na entrada."""
+    interval_ms = INTERVAL_MS.get(str(interval or ""))
+    if interval_ms is None:
+        return []
+    selected = []
+    for candle in candles:
+        if (
+            candle.get("source") not in CANDLE_SOURCES
+            or not candle.get("complete")
+            or not candle.get("integrity_ok")
+        ):
+            continue
+        try:
+            open_time_ms = int(candle["open_time_ms"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if open_time_ms + interval_ms > int(opened_at_ms):
+            continue
+        selected.append({
+            "open": float(candle["open"]),
+            "high": float(candle["high"]),
+            "low": float(candle["low"]),
+            "close": float(candle["close"]),
+            "volume": float(candle.get("volume") or 0),
+        })
+    return selected
+
+
 class Evolution:
     def __init__(self, store) -> None:
         self.store = store
@@ -328,20 +358,9 @@ class Evolution:
                 continue
             symbol = trade["symbol"]
             interval = trade.get("interval") or "1m"
-            candles = []
-            for candle in hub.store.candles(symbol, interval):
-                if candle.get("source") not in CANDLE_SOURCES or not candle.get("complete") or not candle.get("integrity_ok"):
-                    continue
-                if int(candle["open_time_ms"]) <= opened:
-                    candles.append(
-                        {
-                            "open": float(candle["open"]),
-                            "high": float(candle["high"]),
-                            "low": float(candle["low"]),
-                            "close": float(candle["close"]),
-                            "volume": float(candle.get("volume") or 0),
-                        }
-                    )
+            candles = _feature_candles_at(
+                hub.store.candles(symbol, interval), opened, interval
+            )
             expiry = f"{interval}:{int(trade.get('horizon') or 1)}"
             direction = trade.get("direction") or "COMPRA"
             ctx = describe(candles, symbol=symbol, expiry=expiry, method="auto", direction=direction, stats=stats)
