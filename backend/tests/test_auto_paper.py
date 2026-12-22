@@ -38,7 +38,11 @@ def _seed_close(auto, symbol, close_at_ms, price):
         open=price, high=price + 0.1, low=price - 0.1, close=price,
         volume=1.0, source="LIVE_WS", received_at_ms=int(close_at_ms),
     ))
-    assert auto.store.insert_candle(candle)
+    existing = auto.store.candle_close_at(symbol, int(close_at_ms))
+    if existing is None:
+        assert auto.store.insert_candle(candle)
+    else:
+        assert abs(float(existing["close"]) - float(price)) < 1e-9
 
 
 def _open(auto, **overrides):
