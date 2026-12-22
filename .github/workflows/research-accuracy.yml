@@ -49,15 +49,24 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m research.run_probabilities
-      - name: Publicar evidências da pesquisa
+      # Dataset bruto pode ser preservado mesmo quando o gate de cobertura bloqueia a pesquisa.
+      - name: Preservar dataset bruto e diagnóstico de cobertura
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: titan-accuracy-research-${{ github.run_id }}
+          name: titan-raw-history-${{ github.run_id }}
+          path: backend/data/m1.npz
+          if-no-files-found: warn
+          retention-days: 7
+      # Resultados só são publicados quando download, cobertura, walk-forward e auditoria passam.
+      - name: Publicar resultados validados da pesquisa
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: titan-validated-accuracy-research-${{ github.run_id }}
           path: |
-            backend/data/m1.npz
             backend/artifacts/estudo.json
             backend/artifacts/probabilidades-v1.json
             backend/artifacts/auditoria-dados-v1.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
