@@ -536,3 +536,27 @@ def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
     assert replayed["consensus"] == pytest.approx(original["consensus"])
     assert replayed["votes"] == original["votes"]
     store.close()
+
+
+
+def test_directional_learning_sample_preserves_interval_and_horizon(tmp_path):
+    from app.service import _record_directional_learning_sample
+
+    store = Store(tmp_path / "directional-expiry.db")
+    row = {
+        "id": 901,
+        "signal": "COMPRA",
+        "symbol": "EURUSD.OTC",
+        "interval": "5m",
+        "horizon": 3,
+        "close_at_decision": 1.1000,
+        "close_at_horizon": 1.1010,
+        "resolved_at_ms": 1_700_000_900_000,
+        "features_json": "{}",
+    }
+
+    assert _record_directional_learning_sample(store, row, "ACERTO") is True
+    samples = store.learning_samples()
+    assert len(samples) == 1
+    assert samples[0]["expiry"] == "5m:3"
+    store.close()
