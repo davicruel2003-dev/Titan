@@ -55,8 +55,13 @@ def test_candles_never_blocks_on_slow_rest_backfill(tmp_path, monkeypatch):
         async def run(self):
             await asyncio.sleep(3600)
 
-    # Isola o teste do WebSocket externo; a reconexão tem cobertura própria.
+    # Isola o teste do WebSocket e do backfill inicial; a reconexão tem cobertura própria.
     monkeypatch.setattr("app.service.XGlobalSocket", IdleSocket)
+
+    async def no_startup_backfill(self):
+        return None
+
+    monkeypatch.setattr("app.service.Hub.backfill", no_startup_backfill)
     store = Store(tmp_path / "slow.db")
     app = build_app(store)
     with TestClient(app) as client:
