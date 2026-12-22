@@ -329,7 +329,17 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
 
     # Com ON + stop diário 3% atingido (perda de US$ 1 em US$ 20 = 5% >= 3%), _auto_consider NÃO abre operação
     hub.auto.set_enabled(True)
-    start = 1_700_000_000_000
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    hub.store.insert_candle(Candle(
+        symbol="EURUSD.OTC", interval="1m", open_time_ms=start - 60_000,
+        open=1.10, high=1.101, low=1.099, close=1.10, volume=1.0,
+        source="LIVE_WS", received_at_ms=start,
+    ))
+    hub.store.insert_candle(Candle(
+        symbol="EURUSD.OTC", interval="1m", open_time_ms=start,
+        open=1.05, high=1.051, low=1.049, close=1.05, volume=1.0,
+        source="LIVE_WS", received_at_ms=start + 60_000,
+    ))
     hub.auto.on_candle(
         symbol="EURUSD.OTC",
         certified_signal="AGUARDAR",
