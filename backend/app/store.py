@@ -497,7 +497,7 @@ class Store:
         close_at_horizon: float,
         resolved_at_ms: int,
         directional_result: str | None = None,
-    ) -> None:
+    ) -> bool:
         with self._lock:
             row = self._conn.execute("SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)).fetchone()
             if row is None:
