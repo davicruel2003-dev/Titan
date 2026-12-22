@@ -66,8 +66,8 @@ def decide(
         return _aguardar(symbol, "configuração do ativo inválida — sinal bloqueado", data_quality, [])
     spec = asset_spec or {}
     weights_map = spec.get("weights", {})
-    if weights_map is None:
-        weights_map = {}
+    if "weights" in spec and weights_map is None:
+        return _aguardar(symbol, "mapa de pesos inválido — sinal bloqueado", data_quality, [])
     if not isinstance(weights_map, dict):
         return _aguardar(symbol, "mapa de pesos inválido — sinal bloqueado", data_quality, [])
     weights_list = []
