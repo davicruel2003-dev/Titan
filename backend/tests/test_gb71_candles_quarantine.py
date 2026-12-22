@@ -44,6 +44,19 @@ def test_candles_serves_full_history_fast(tmp_path, monkeypatch):
 
 def test_candles_never_blocks_on_slow_rest_backfill(tmp_path, monkeypatch):
     monkeypatch.setenv("TITAN_CONNECT", "1")
+
+    class IdleSocket:
+        def __init__(self, on_price, on_status):
+            self.on_status = on_status
+
+        def stop(self):
+            pass
+
+        async def run(self):
+            await asyncio.sleep(3600)
+
+    # Isola o teste do WebSocket externo; a reconexão tem cobertura própria.
+    monkeypatch.setattr("app.service.XGlobalSocket", IdleSocket)
     store = Store(tmp_path / "slow.db")
     app = build_app(store)
     with TestClient(app) as client:
