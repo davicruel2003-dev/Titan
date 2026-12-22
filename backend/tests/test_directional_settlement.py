@@ -2,7 +2,7 @@ import pytest
 
 from app.auto_paper import AutoPaper
 from app.candles import Candle, check_integrity
-from app.service import backfill_directional_results, classify_directional_result, resolve_due_decisions
+from app.service import Hub, backfill_directional_results, classify_directional_result, resolve_due_decisions
 from app.store import Store
 
 
@@ -80,7 +80,8 @@ def test_historical_directional_backfill_is_idempotent_and_preserves_market_outc
         directional_result=None,
     )
 
-    first = backfill_directional_results(store)
+    hub = Hub(store)
+    first = hub.directional_backfill
     row = next(item for item in store.all_decisions() if item["id"] == decision_id)
     assert first == {"scanned": 1, "classified": 1, "learning_samples": 1}
     assert row["outcome"] == "alta"
