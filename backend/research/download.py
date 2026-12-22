@@ -68,6 +68,33 @@ async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: 
     return rows
 
 
+def validate_history_coverage(timestamps, start_ms: int, end_ms: int, minimum_ratio: float = 0.95) -> float:
+    """Falha fechado quando a fonte não entrega a janela histórica solicitada."""
+    values = sorted({int(value) for value in timestamps})
+    if len(values) < 2:
+        raise ValueError("cobertura histórica insuficiente: menos de dois candles únicos")
+    requested_span = end_ms - start_ms
+    if requested_span <= 0:
+        raise ValueError("janela histórica inválida")
+    actual_span = values[-1] - values[0]
+    ratio = actual_span / requested_span
+    if values[0] > start_ms + requested_span * (1 - minimum_ratio):
+        raise ValueError(
+            f"histórico truncado na origem: primeiro candle {values[0]}; "
+            f"início solicitado {start_ms}"
+        )
+    if values[-1] < end_ms - requested_span * (1 - minimum_ratio):
+        raise ValueError(
+            f"histórico truncado no fim: último candle {values[-1]}; fim solicitado {end_ms}"
+        )
+    if ratio < minimum_ratio:
+        raise ValueError(
+            f"cobertura histórica insuficiente: {ratio:.1%} da janela solicitada; "
+            f"mínimo {minimum_ratio:.0%}"
+        )
+    return ratio
+
+
 async def download(days: int | None = None) -> Path:
     days = requested_history_days() if days is None else int(days)
     if days not in ALLOWED_HISTORY_DAYS:
@@ -93,8 +120,22 @@ async def download(days: int | None = None) -> Path:
             arrays[f"{symbol}_c"] = np.array([c.close for c in ordered], dtype=np.float64)
             arrays[f"{symbol}_v"] = np.array([c.volume for c in ordered], dtype=np.float64)
             print(f"{symbol} n={len(ordered)}", flush=True)
+    # Preserva o dataset bruto como evidência mesmo quando a origem truncou a janela.
     np.savez_compressed(OUT, **arrays)
+    coverage_errors = []
+    for symbol in ASSETS:
+        key = f"{symbol}_t"
+        if key not in arrays:
+            coverage_errors.append(f"{symbol}: sem candles")
+            continue
+        try:
+            ratio = validate_history_coverage(arrays[key], start, now)
+            print(f"cobertura {symbol}={ratio:.1%}", flush=True)
+        except ValueError as exc:
+            coverage_errors.append(f"{symbol}: {exc}")
     print(f"salvo {OUT}", flush=True)
+    if coverage_errors:
+        raise RuntimeError("pesquisa bloqueada por cobertura histórica insuficiente: " + " | ".join(coverage_errors))
     return OUT
 
 
