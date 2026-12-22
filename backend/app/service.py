@@ -652,7 +652,7 @@ class Hub:
                 timeout=CANDLE_BACKFILL_TIMEOUT_S,
             ) as client:
                 candles = await asyncio.wait_for(
-                    fetch_candles(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
+                    fetch_candles_windowed(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
                 )
             fetched = len(candles)
             inserted = await asyncio.to_thread(self._store_candles, candles)
