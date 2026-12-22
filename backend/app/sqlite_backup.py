@@ -23,60 +23,67 @@ SNAPSHOT_KEEP = 3
 
 
 def restore_sqlite(path: str | Path) -> bool:
-    """Restaura o último snapshot válido quando o SQLite local falta ou está corrompido."""
-    if not DATABASE_URL:
-        return False
+    """Restaura um snapshot válido; nunca permite iniciar com banco vazio após perda local."""
     target = Path(path)
-    try:
-        if target.exists() and target.stat().st_size > 0:
-            try:
-                with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as local:
-                    check = local.execute("PRAGMA integrity_check").fetchone()
-                if check and check[0] == "ok":
-                    return False
-                LOG.error("titan_event=persistence_local_integrity_failed")
-            except sqlite3.DatabaseError as exc:
-                LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
+    recovery_required = True
 
+    if target.exists() and target.stat().st_size > 0:
+        try:
+            with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as local:
+                check = local.execute("PRAGMA integrity_check").fetchone()
+            if check and check[0] == "ok":
+                return False
+            LOG.error("titan_event=persistence_local_integrity_failed")
+        except sqlite3.DatabaseError as exc:
+            LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
+
+    if not DATABASE_URL:
+        if target.exists():
+            raise RuntimeError("SQLite local inválido e DATABASE_URL não configurada; inicialização bloqueada")
+        # Primeiro boot local sem persistência remota: permite criar um banco novo.
+        return False
+
+    try:
         with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
             rows = conn.execute(
                 "SELECT payload, sha256, uncompressed_bytes FROM titan_sqlite_snapshots ORDER BY id DESC LIMIT 3"
             ).fetchall()
-        if not rows:
-            LOG.info("titan_event=persistence_restore_empty")
-            return False
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-        for index, row in enumerate(rows):
-            temp_path = None
-            try:
-                compressed = bytes(row[0])
-                raw = gzip.decompress(compressed)
-                if len(raw) != int(row[2]) or hashlib.sha256(raw).hexdigest() != row[1]:
-                    raise ValueError("snapshot hash/size mismatch")
-
-                fd, temp_name = tempfile.mkstemp(prefix="titan-restore-", suffix=".sqlite3", dir=str(target.parent))
-                os.close(fd)
-                temp_path = Path(temp_name)
-                temp_path.write_bytes(raw)
-                with sqlite3.connect(f"file:{temp_path}?mode=ro", uri=True) as check:
-                    result = check.execute("PRAGMA integrity_check").fetchone()
-                    if not result or result[0] != "ok":
-                        raise ValueError("SQLite integrity_check failed")
-                os.replace(temp_path, target)
-                LOG.info("titan_event=persistence_restored bytes=%s snapshot_age_rank=%s", len(raw), index + 1)
-                return True
-            except Exception as exc:
-                LOG.warning("titan_event=persistence_snapshot_rejected rank=%s error_type=%s", index + 1, type(exc).__name__)
-            finally:
-                if temp_path is not None:
-                    temp_path.unlink(missing_ok=True)
-
-        LOG.error("titan_event=persistence_restore_exhausted snapshots=%s", len(rows))
-        return False
     except Exception as exc:
         LOG.exception("titan_event=persistence_restore_error error_type=%s", type(exc).__name__)
-        return False
+        raise RuntimeError("Não foi possível consultar o Neon; inicialização bloqueada para proteger os dados") from exc
+
+    if not rows:
+        LOG.error("titan_event=persistence_restore_empty")
+        raise RuntimeError("SQLite local ausente/inválido e nenhum snapshot no Neon; inicialização bloqueada")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for index, row in enumerate(rows):
+        temp_path = None
+        try:
+            compressed = bytes(row[0])
+            raw = gzip.decompress(compressed)
+            if len(raw) != int(row[2]) or hashlib.sha256(raw).hexdigest() != row[1]:
+                raise ValueError("snapshot hash/size mismatch")
+
+            fd, temp_name = tempfile.mkstemp(prefix="titan-restore-", suffix=".sqlite3", dir=str(target.parent))
+            os.close(fd)
+            temp_path = Path(temp_name)
+            temp_path.write_bytes(raw)
+            with sqlite3.connect(f"file:{temp_path}?mode=ro", uri=True) as check:
+                result = check.execute("PRAGMA integrity_check").fetchone()
+                if not result or result[0] != "ok":
+                    raise ValueError("SQLite integrity_check failed")
+            os.replace(temp_path, target)
+            LOG.info("titan_event=persistence_restored bytes=%s snapshot_age_rank=%s", len(raw), index + 1)
+            return True
+        except Exception as exc:
+            LOG.warning("titan_event=persistence_snapshot_rejected rank=%s error_type=%s", index + 1, type(exc).__name__)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    LOG.error("titan_event=persistence_restore_exhausted snapshots=%s", len(rows))
+    raise RuntimeError("Todos os snapshots do Neon falharam na validação; inicialização bloqueada")
 
 
 def save_snapshot(store) -> bool:
