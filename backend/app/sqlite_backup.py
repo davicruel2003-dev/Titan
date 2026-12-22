@@ -54,6 +54,19 @@ def _sqlite_is_usable(path: str | Path) -> bool:
         return _schema_signature(conn) == _expected_schema_signature()
 
 
+def _sqlite_is_empty(path: str | Path) -> bool:
+    """Reconhece somente um arquivo SQLite íntegro sem tabelas de aplicação."""
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            return False
+        tables = conn.execute(
+            """SELECT COUNT(*) FROM sqlite_master
+               WHERE type='table' AND name NOT LIKE 'sqlite_%'"""
+        ).fetchone()
+        return bool(tables and int(tables[0]) == 0)
+
+
 def restore_sqlite(path: str | Path) -> bool:
     """Restaura um snapshot válido; nunca permite iniciar com banco vazio após perda local."""
     target = Path(path)
@@ -66,9 +79,15 @@ def restore_sqlite(path: str | Path) -> bool:
             LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
 
     if not DATABASE_URL:
-        if target.exists():
+        if target.exists() and target.stat().st_size > 0:
+            try:
+                if _sqlite_is_empty(target):
+                    # Arquivo SQLite vazio, sem tabelas nem dados: bootstrap seguro.
+                    return False
+            except sqlite3.DatabaseError:
+                pass
             raise RuntimeError("SQLite local inválido e DATABASE_URL não configurada; inicialização bloqueada")
-        # Primeiro boot local sem persistência remota: permite criar um banco novo.
+        # Primeiro boot sem arquivo ou com arquivo vazio: permite criar um banco novo.
         return False
 
     try:
