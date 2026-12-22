@@ -97,17 +97,44 @@ def test_restore_does_not_replace_healthy_local_database(monkeypatch, tmp_path):
 
 
 
-def test_restore_replaces_corrupt_local_database(monkeypatch, tmp_path):
+def test_restore_preserves_corrupt_local_database_before_replacing_it(monkeypatch, tmp_path):
     neon = _NeonMemory()
     neon.rows.append(_valid_store_snapshot(tmp_path, "restored-from-neon"))
     monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
 
     target = tmp_path / "corrupt.sqlite3"
-    target.write_bytes(b"not a valid sqlite database")
+    original = b"not a valid sqlite database"
+    target.write_bytes(original)
     assert sqlite_backup.restore_sqlite(target) is True
+
+    preserved = list(tmp_path.glob("corrupt.sqlite3.corrupt-*.sqlite3"))
+    assert len(preserved) == 1
+    assert preserved[0].read_bytes() == original
     with sqlite3.connect(target) as conn:
         assert conn.execute("SELECT kind FROM audit WHERE kind='restored-from-neon'").fetchone()[0] == "restored-from-neon"
+
+
+def test_restore_does_not_replace_corrupt_local_database_if_preservation_fails(monkeypatch, tmp_path):
+    import pytest
+
+    neon = _NeonMemory()
+    neon.rows.append(_valid_store_snapshot(tmp_path, "valid-neon-copy"))
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+    monkeypatch.setattr(
+        sqlite_backup,
+        "_preserve_local_file",
+        lambda path: (_ for _ in ()).throw(OSError("disk full")),
+    )
+
+    target = tmp_path / "corrupt.sqlite3"
+    original = b"corrupt-but-preserve-me"
+    target.write_bytes(original)
+
+    with pytest.raises(RuntimeError, match="Todos os snapshots"):
+        sqlite_backup.restore_sqlite(target)
+    assert target.read_bytes() == original
 
 
 
