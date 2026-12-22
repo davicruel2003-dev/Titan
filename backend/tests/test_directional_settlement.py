@@ -137,6 +137,40 @@ def _open_auto_trade(store, opened_at_ms, entry_close=100.0):
     })
 
 
+def test_scanner_entry_requires_exact_closed_m1_candle_and_matching_price(tmp_path):
+    store = Store(tmp_path / "auto-entry-exact.db")
+    store.ensure_auto()
+    store.set_auto_enabled(True)
+    auto = AutoPaper(store)
+    entry_at = 1_700_000_000_000
+    args = {
+        "symbol": "BTCUSDT.OTC",
+        "certified_signal": "AGUARDAR",
+        "certified": False,
+        "suggestion": "COMPRA",
+        "fresh": True,
+        "source": "LIVE_WS",
+        "entry_close": 100.0,
+        "now_ms": entry_at,
+        "interval": "1m",
+        "horizon": 1,
+        "complete": True,
+        "has_live_probability": True,
+        "require_exact_entry": True,
+    }
+    missing = auto._maybe_open(**args)
+    assert missing["opened"] is False
+    assert "candle M1 fechado" in missing["reason"]
+
+    store.insert_candle(_candle("BTCUSDT.OTC", entry_at - 60_000, 100.0))
+    opened = auto._maybe_open(**args)
+    assert opened["opened"] is True
+    trade = store.open_auto_trades()[0]
+    assert trade["opened_at_ms"] == entry_at
+    assert trade["entry_close"] == 100.0
+    store.close()
+
+
 def test_auto_paper_settles_using_exact_expiry_candle_not_later_price(tmp_path):
     store = Store(tmp_path / "auto-exact.db")
     start = 1_700_000_000_000
