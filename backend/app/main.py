@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from .candles import session_day
@@ -25,6 +26,8 @@ from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
 from .store import Store
+from .sqlite_backup import restore_sqlite, save_snapshot, snapshot_loop
+from .sqlite_export import create_sqlite_export
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -64,6 +67,8 @@ class AutoBody(BaseModel):
 
 def build_app(store: Store | None = None) -> FastAPI:
     owns_store = store is None
+    if store is None:
+        restore_sqlite(DATA)
     db = store or Store(DATA)
 
     @asynccontextmanager
@@ -71,15 +76,24 @@ def build_app(store: Store | None = None) -> FastAPI:
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
         background = asyncio.create_task(app.state.hub.boot())
+        # Somente o Store criado pela aplicação pertence ao ciclo de persistência
+        # do processo. Stores injetados (testes/ferramentas) nunca devem gravar no Neon.
+        persistence_task = asyncio.create_task(snapshot_loop(db)) if owns_store else None
         app.state.background = background
+        app.state.persistence_task = persistence_task
         try:
             yield
         finally:
             app.state.hub._stop_scan = True
             background.cancel()
+            if persistence_task is not None:
+                persistence_task.cancel()
+                await asyncio.gather(persistence_task, return_exceptions=True)
             await asyncio.gather(background, return_exceptions=True)
             try:
                 await app.state.hub.stop()
+                if owns_store:
+                    await asyncio.to_thread(save_snapshot, db)
             finally:
                 if owns_store:
                     db.close()
@@ -352,6 +366,22 @@ def build_app(store: Store | None = None) -> FastAPI:
             lines.append(",".join(cell(row.get(column)) for column in columns))
         return Response("\n".join(lines) + "\n", media_type="text/csv")
 
+
+    @app.get("/api/diagnostics/sqlite-export")
+    def sqlite_binary_export():
+        """Cópia binária consistente do SQLite; protegida pelo PasswordGate global."""
+        export_path = create_sqlite_export(db)
+        return FileResponse(
+            path=export_path,
+            media_type="application/vnd.sqlite3",
+            filename="titan-operational.sqlite3",
+            headers={
+                "Cache-Control": "no-store, private",
+                "Pragma": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+            },
+            background=BackgroundTask(export_path.unlink, missing_ok=True),
+        )
 
     @app.get("/api/diagnostics/export")
     def diagnostics_export():
