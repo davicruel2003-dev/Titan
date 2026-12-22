@@ -110,3 +110,44 @@ def test_restore_replaces_corrupt_local_database(monkeypatch, tmp_path):
     assert sqlite_backup.restore_sqlite(target) is True
     with sqlite3.connect(target) as conn:
         assert conn.execute("SELECT value FROM proof").fetchone()[0] == "restored-from-neon"
+
+
+
+def test_restore_blocks_startup_when_no_snapshot_exists(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+    target = tmp_path / "missing.sqlite3"
+
+    import pytest
+    with pytest.raises(RuntimeError, match="nenhum snapshot"):
+        sqlite_backup.restore_sqlite(target)
+    assert not target.exists()
+
+
+def test_restore_blocks_startup_when_neon_is_unavailable(monkeypatch, tmp_path):
+    def unavailable(*args, **kwargs):
+        raise OSError("Neon unavailable")
+
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", unavailable)
+    target = tmp_path / "missing.sqlite3"
+
+    import pytest
+    with pytest.raises(RuntimeError, match="inicialização bloqueada"):
+        sqlite_backup.restore_sqlite(target)
+    assert not target.exists()
+
+
+def test_restore_blocks_startup_when_all_snapshots_are_invalid(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    neon.rows.append((b"invalid-gzip", "bad-hash", 10, "commit"))
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+    target = tmp_path / "corrupt.sqlite3"
+    target.write_bytes(b"corrupt-local-db")
+
+    import pytest
+    with pytest.raises(RuntimeError, match="Todos os snapshots"):
+        sqlite_backup.restore_sqlite(target)
+    assert target.read_bytes() == b"corrupt-local-db"
