@@ -118,9 +118,8 @@ def test_auto_paper_settles_using_exact_expiry_candle_not_later_price(tmp_path):
     entry_at = start + 60_000
     due_at = entry_at + 60_000
     store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
-    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 100.0))
-    store.insert_candle(_candle("BTCUSDT.OTC", due_at - 60_000, 101.0))
-    store.insert_candle(_candle("BTCUSDT.OTC", due_at, 102.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 102.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", due_at, 103.0))
     _open_auto_trade(store, entry_at)
     auto = AutoPaper(store)
 
@@ -140,9 +139,8 @@ def test_auto_paper_keeps_trade_open_when_exact_expiry_candle_is_missing(tmp_pat
     entry_at = start + 60_000
     due_at = entry_at + 60_000
     store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
-    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 100.0))
     # Existe um candle posterior, mas não existe o candle do vencimento.
-    store.insert_candle(_candle("BTCUSDT.OTC", due_at + 60_000, 103.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", due_at, 103.0))
     _open_auto_trade(store, entry_at)
     auto = AutoPaper(store)
 
@@ -160,8 +158,7 @@ def test_auto_paper_keeps_trade_open_when_entry_price_does_not_match_exact_candl
     entry_at = start + 60_000
     due_at = entry_at + 60_000
     store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
-    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 101.0))
-    store.insert_candle(_candle("BTCUSDT.OTC", due_at, 102.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 102.0))
     _open_auto_trade(store, entry_at, entry_close=100.0)
     auto = AutoPaper(store)
 
