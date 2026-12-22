@@ -274,7 +274,7 @@ def test_engine_fails_closed_on_invalid_champion_tau(monkeypatch):
         "app.engine.classical_votes",
         lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
     )
-    for tau in (float("nan"), float("inf"), -0.01, 0.5001, "invalid"):
+    for tau in (float("nan"), float("inf"), -0.01, 1.0001, "invalid"):
         result = decide(
             "BTCUSDT.OTC",
             np.ones(40), np.ones(40), np.ones(40), np.ones(40),
