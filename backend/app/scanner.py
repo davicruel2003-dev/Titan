@@ -536,6 +536,16 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
+        m1_frames = (item.get("frames_by_tf") or {}).get("1m") or []
+        entry_candle = m1_frames[-1] if m1_frames else None
+        entry_close_at_ms = (
+            int(entry_candle.open_time_ms) + 60_000 if entry_candle is not None else None
+        )
+        entry_price = float(entry_candle.close) if entry_candle is not None else None
+        entry_is_fresh = (
+            entry_close_at_ms is not None
+            and 0 <= int(now_ms) - entry_close_at_ms <= STALE_MS
+        )
         if enabled and market_closed and price is not None:
             record_filter_observation(
                 hub.store,
@@ -557,24 +567,27 @@ class Scanner:
         if enabled and direction and state not in ("OPERANDO", "PAUSADO", "FECHADO") and price is not None and fresh:
             cand_dir = direction
             open_interval = (sniper_selected_expiry or "5m") if is_sniper else (expiry or "1m")
-            opened = hub.auto._maybe_open(
-                symbol=symbol,
-                certified_signal="AGUARDAR",
-                certified=False,
-                suggestion=cand_dir,
-                fresh=True,
-                source="LIVE_WS",
-                entry_close=price,
-                now_ms=int(now_ms),
+            if not entry_is_fresh or entry_price is None:
+                opened = {"opened": False, "reason": "candle M1 fechado de entrada ausente ou atrasado"}
+            else:
+                opened = hub.auto._maybe_open(
+                    symbol=symbol,
+                    certified_signal="AGUARDAR",
+                    certified=False,
+                    suggestion=cand_dir,
+                    fresh=True,
+                    source="LIVE_WS",
+                    entry_close=entry_price,
+                    now_ms=entry_close_at_ms,
                 interval=open_interval,
                 horizon=1,
                 complete=True,
                 has_live_probability=True,
-                market_closed=market_closed,
-                meta_gate=meta_gate,
-                cert_lock=cert_lock,
-                sniper_gate=sniper_gate,
-            )
+                    market_closed=market_closed,
+                    meta_gate=meta_gate,
+                    cert_lock=cert_lock,
+                    sniper_gate=sniper_gate,
+                )
             if opened.get("opened"):
                 state = "OPERANDO"
                 action = "ENTER"
@@ -593,7 +606,7 @@ class Scanner:
                     regime_state=meta_gate.get("regime_state"),
                     cert_positive=cert_lock.get("certified_positive"),
                     cert_expectancy=cert_lock.get("backtest_expectancy"),
-                    entry_close=price,
+                    entry_close=entry_price,
                     horizon=1,
                     trade_id=trade_id,
                 )
@@ -630,7 +643,7 @@ class Scanner:
             action,
             direction if action == "ENTER" else None,
             reason,
-            price if action == "ENTER" else None,
+            entry_price if action == "ENTER" else None,
             trade_id,
             trace,
         )
