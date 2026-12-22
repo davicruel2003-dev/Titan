@@ -131,6 +131,14 @@ def backfill_directional_results(store, limit: int = 10_000) -> dict:
             })
         except Exception:
             logging.getLogger("titan.feed").exception("failed to audit directional backfill")
+    # Uma falha transitória ao gravar o sample não pode torná-lo irrecuperável:
+    # o rótulo direcional já persistido é consultado separadamente na próxima inicialização.
+    for row in store.unrecorded_directional_learning_decisions(limit=limit):
+        stats["scanned"] += 1
+        if _record_directional_learning_sample(
+            store, row, str(row.get("directional_result") or "")
+        ):
+            stats["learning_samples"] += 1
     return stats
 
 
