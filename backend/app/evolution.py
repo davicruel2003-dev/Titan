@@ -449,7 +449,7 @@ class Evolution:
                 # Freshness is not persisted in the historical auto ledger. None means
                 # unknown; never label a historical loss as stale without entry evidence.
                 recorded_fresh = trade.get("feed_fresh")
-                freshness = recorded_fresh if isinstance(recorded_fresh, bool) else None
+                freshness = None if recorded_fresh is None else bool(recorded_fresh)
                 loss_diagnosis = diagnose_loss(
                     direction=direction,
                     fresh=freshness,
@@ -493,8 +493,8 @@ class Evolution:
                     "loss_diagnosis": loss_diagnosis,
                     "directional_validation": directional_validation,
                     "feed_freshness": (
-                        "REGISTRADA" if isinstance(trade.get("feed_fresh"), bool)
-                        else "NAO_REGISTRADA"
+                        "NAO_REGISTRADA" if trade.get("feed_fresh") is None
+                        else "FRESCO" if bool(trade.get("feed_fresh")) else "ATRASADO"
                     ) if result == "LOSS" else None,
                 },
                 "entry_close": float(trade["entry_close"]),
