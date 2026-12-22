@@ -34,6 +34,8 @@ def decide(
     allow_unlocked_paper: bool = False,
     market_closed: bool = False,
 ) -> dict:
+    if not np.isfinite(data_quality) or not 0.0 <= data_quality <= 1.0:
+        return _aguardar(symbol, "qualidade dos dados inválida — sinal bloqueado", 0.0, [])
     if market_closed:
         return _aguardar(symbol, "mercado fechado — ativo ignorado", data_quality, [])
     if len(close) < 30:
