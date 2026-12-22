@@ -39,7 +39,8 @@ def decide(
     if len(close) < 30:
         return _aguardar(symbol, "candles insuficientes para uma decisão causal", data_quality, [])
     votes = classical_votes(open_, high, low, close)
-    names = list(votes)
+    # Volatilidade é filtro de regime derivado do momentum, não um voto direcional independente.
+    names = [name for name in votes if name != "volatilidade"]
     spec = asset_spec or {}
     weights_map = spec.get("weights") or {}
     weights = np.array([float(weights_map.get(name, 0.0)) for name in names])
@@ -74,6 +75,23 @@ def decide(
         _last_vote(float(dirs[i, -1]), float(probs[i, -1]), names[i], float(shown_weights[i]))
         for i in range(len(names))
     ]
+    high_volatility = bool(
+        votes["volatilidade"][0][-1] == 0 and votes["momentum"][0][-1] != 0
+    )
+    listed.append(
+        {
+            "member": "volatilidade",
+            "direction": "ABSTÉM",
+            "p_up": 0.5,
+            "weight": 0.0,
+            "filter_state": "ALTA" if high_volatility else "NORMAL",
+            "rationale": (
+                "filtro de regime de alta volatilidade; não conta como voto independente"
+                if high_volatility
+                else "filtro de volatilidade normal; não conta como voto independente"
+            ),
+        }
+    )
     listed.append(
         {
             "member": "ollama",
