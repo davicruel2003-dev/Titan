@@ -55,3 +55,21 @@ def test_meta_label_model_uses_supported_sklearn_regularization(monkeypatch):
     assert probabilities.shape == (12,)
     assert np.isfinite(probabilities).all()
     assert ((probabilities >= 0.0) & (probabilities <= 1.0)).all()
+
+
+
+def test_volatility_is_a_filter_not_a_duplicate_directional_vote(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 1, 0, 0], [0.70, 0.70, 0.70, 0.70, 0.5, 0.5]),
+    )
+    result = decide(
+        "BTCUSDT.OTC",
+        np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+        {"approved": False}, 1.0, allow_unlocked_paper=True,
+    )
+    volatility = next(v for v in result["votes"] if v["member"] == "volatilidade")
+    assert result["signal"] == "COMPRA"
+    assert volatility["direction"] == "ABSTÉM"
+    assert volatility["weight"] == 0.0
+    assert "não conta como voto independente" in volatility["rationale"]
