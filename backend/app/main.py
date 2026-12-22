@@ -76,7 +76,9 @@ def build_app(store: Store | None = None) -> FastAPI:
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
         background = asyncio.create_task(app.state.hub.boot())
-        persistence_task = asyncio.create_task(snapshot_loop(db))
+        # Somente o Store criado pela aplicação pertence ao ciclo de persistência
+        # do processo. Stores injetados (testes/ferramentas) nunca devem gravar no Neon.
+        persistence_task = asyncio.create_task(snapshot_loop(db)) if owns_store else None
         app.state.background = background
         app.state.persistence_task = persistence_task
         try:
@@ -84,8 +86,10 @@ def build_app(store: Store | None = None) -> FastAPI:
         finally:
             app.state.hub._stop_scan = True
             background.cancel()
-            persistence_task.cancel()
-            await asyncio.gather(background, persistence_task, return_exceptions=True)
+            if persistence_task is not None:
+                persistence_task.cancel()
+                await asyncio.gather(persistence_task, return_exceptions=True)
+            await asyncio.gather(background, return_exceptions=True)
             try:
                 await app.state.hub.stop()
                 if owns_store:
