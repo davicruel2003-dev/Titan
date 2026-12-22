@@ -145,6 +145,7 @@ class Hub:
         self._score_i = 0
         self._last_live_score = 0.0
         self.last_heartbeat_ms = 0
+        self._feed_connected_once = False
         self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
         self.volume_diagnostics = {symbol: VolumeDiagnostics() for symbol in ASSETS}
         self.status = "PARADO"
@@ -169,6 +170,26 @@ class Hub:
         if status == "RECONECTANDO":
             for builder in self.builders.values():
                 builder.discard_forming_after_disconnect()
+        elif status == "CONECTADO":
+            # O backfill inicial cobre a primeira conexão. Em reconexões, conferir
+            # a cauda persistida de cada ativo e preencher somente lacunas reais.
+            if self._feed_connected_once:
+                scheduled = 0
+                for symbol in ASSETS:
+                    try:
+                        if self.ensure_recent_candles(symbol, 120) >= 0:
+                            scheduled += 1
+                    except Exception as exc:
+                        self._audit_safely(
+                            "reconnect_backfill_check_error",
+                            {"symbol": symbol, "error": type(exc).__name__},
+                        )
+                self._audit_safely(
+                    "reconnect_backfill_check_completed",
+                    {"symbols_count": len(ASSETS), "checks_completed": scheduled},
+                )
+            else:
+                self._feed_connected_once = True
         self.store.audit("ws_status", {"status": status})
         logging.getLogger("titan.feed").info("titan_event=ws_status status=%s", status)
 
