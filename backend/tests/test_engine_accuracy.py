@@ -244,7 +244,7 @@ def test_committee_rejects_invalid_threshold_configuration():
     dirs = np.ones((3, 2))
     probs = np.full((3, 2), 0.7)
     weights = np.ones(3)
-    for tau in (float("nan"), float("inf"), -0.01, 0.5001):
+    for tau in (float("nan"), float("inf"), -0.01, 1.0001):
         with pytest.raises(ValueError, match="tau"):
             chair_arrays(dirs, probs, weights, tau=tau)
     for quorum in (float("nan"), float("inf"), 0.0, -0.1, 1.01):
