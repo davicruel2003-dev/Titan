@@ -1,0 +1,123 @@
+"""Snapshots compactados do SQLite para recuperação no Neon PostgreSQL.
+
+O SQLite continua sendo o armazenamento operacional local. O Neon mantém cópias
+íntegras e verificadas para restaurar o arquivo após perda do filesystem efêmero.
+"""
+from __future__ import annotations
+
+import asyncio
+import gzip
+import hashlib
+import logging
+import os
+import shutil
+import sqlite3
+import tempfile
+from pathlib import Path
+
+import psycopg
+
+LOG = logging.getLogger("titan.persistence")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+SNAPSHOT_INTERVAL_S = 900
+SNAPSHOT_KEEP = 3
+
+
+def restore_sqlite(path: str | Path) -> bool:
+    """Restaura o último snapshot válido apenas quando o arquivo local não existe."""
+    if not DATABASE_URL:
+        return False
+    target = Path(path)
+    if target.exists() and target.stat().st_size > 0:
+        return False
+
+    try:
+        with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+            row = conn.execute(
+                "SELECT payload, sha256, uncompressed_bytes FROM titan_sqlite_snapshots ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            LOG.info("titan_event=persistence_restore_empty")
+            return False
+
+        compressed = bytes(row[0])
+        raw = gzip.decompress(compressed)
+        if len(raw) != int(row[2]) or hashlib.sha256(raw).hexdigest() != row[1]:
+            raise ValueError("snapshot hash/size mismatch")
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(prefix="titan-restore-", suffix=".sqlite3", dir=str(target.parent))
+        os.close(fd)
+        temp_path = Path(temp_name)
+        try:
+            temp_path.write_bytes(raw)
+            with sqlite3.connect(f"file:{temp_path}?mode=ro", uri=True) as check:
+                result = check.execute("PRAGMA integrity_check").fetchone()
+                if not result or result[0] != "ok":
+                    raise ValueError("SQLite integrity_check failed")
+            os.replace(temp_path, target)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+        LOG.info("titan_event=persistence_restored bytes=%s", len(raw))
+        return True
+    except Exception as exc:
+        LOG.exception("titan_event=persistence_restore_error error_type=%s", type(exc).__name__)
+        return False
+
+
+def save_snapshot(store) -> bool:
+    """Faz backup SQLite consistente e publica um snapshot comprimido no Neon."""
+    if not DATABASE_URL:
+        return False
+
+    fd, sqlite_name = tempfile.mkstemp(prefix="titan-snapshot-", suffix=".sqlite3")
+    os.close(fd)
+    sqlite_path = Path(sqlite_name)
+    gzip_path = sqlite_path.with_suffix(".sqlite3.gz")
+    try:
+        # Usa o lock do Store para serializar o backup com as gravações locais.
+        with store._lock:
+            with sqlite3.connect(sqlite_path) as destination:
+                store._conn.backup(destination)
+
+        digest = hashlib.sha256()
+        raw_size = 0
+        with sqlite_path.open("rb") as source, gzip_path.open("wb") as output:
+            with gzip.GzipFile(fileobj=output, mode="wb", compresslevel=6, mtime=0) as compressor:
+                while chunk := source.read(1024 * 1024):
+                    digest.update(chunk)
+                    raw_size += len(chunk)
+                    compressor.write(chunk)
+
+        payload = gzip_path.read_bytes()
+        with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+            conn.execute(
+                "INSERT INTO titan_sqlite_snapshots (payload, sha256, uncompressed_bytes, app_commit) VALUES (%s, %s, %s, %s)",
+                (payload, digest.hexdigest(), raw_size, os.environ.get("RENDER_GIT_COMMIT", "dev")),
+            )
+            conn.execute(
+                "DELETE FROM titan_sqlite_snapshots WHERE id NOT IN "
+                "(SELECT id FROM titan_sqlite_snapshots ORDER BY id DESC LIMIT %s)",
+                (SNAPSHOT_KEEP,),
+            )
+        LOG.info(
+            "titan_event=persistence_snapshot_saved compressed_bytes=%s uncompressed_bytes=%s",
+            len(payload), raw_size,
+        )
+        return True
+    except Exception as exc:
+        LOG.exception("titan_event=persistence_snapshot_error error_type=%s", type(exc).__name__)
+        return False
+    finally:
+        sqlite_path.unlink(missing_ok=True)
+        gzip_path.unlink(missing_ok=True)
+
+
+async def snapshot_loop(store) -> None:
+    """Grava snapshots a cada 15 minutos; no shutdown, o lifespan tenta um último."""
+    if not DATABASE_URL:
+        return
+    while True:
+        await asyncio.sleep(SNAPSHOT_INTERVAL_S)
+        await asyncio.to_thread(save_snapshot, store)
