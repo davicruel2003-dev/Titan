@@ -90,3 +90,23 @@ def test_restore_does_not_replace_healthy_local_database(monkeypatch, tmp_path):
     assert sqlite_backup.restore_sqlite(target) is False
     with sqlite3.connect(target) as conn:
         assert conn.execute("SELECT value FROM proof").fetchone()[0] == "local"
+
+
+
+def test_restore_replaces_corrupt_local_database(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    valid = sqlite3.connect(":memory:")
+    valid.execute("CREATE TABLE proof (value TEXT)")
+    valid.execute("INSERT INTO proof VALUES ('restored-from-neon')")
+    backup = sqlite3.connect(":memory:")
+    valid.backup(backup)
+    raw = backup.serialize()
+    neon.rows.append((gzip.compress(raw), hashlib.sha256(raw).hexdigest(), len(raw), "commit"))
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+
+    target = tmp_path / "corrupt.sqlite3"
+    target.write_bytes(b"not a valid sqlite database")
+    assert sqlite_backup.restore_sqlite(target) is True
+    with sqlite3.connect(target) as conn:
+        assert conn.execute("SELECT value FROM proof").fetchone()[0] == "restored-from-neon"
