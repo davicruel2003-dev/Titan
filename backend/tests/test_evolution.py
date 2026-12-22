@@ -137,3 +137,32 @@ def test_evolution_features_require_exact_interval_and_integrity():
     ]
     assert _feature_candles_at(candles, 1_700_000_000_000, "1m") == []
     assert _feature_candles_at(candles, 1_700_000_000_000, "unknown") == []
+
+
+
+def test_rule_blocks_detects_false_breakout_using_entry_time_candles():
+    from app.evolution import rule_blocks
+
+    candles = [
+        {"high": 100.0, "low": 90.0, "close": 95.0}
+        for _ in range(20)
+    ] + [{"high": 101.0, "low": 94.0, "close": 99.0}]
+    assert rule_blocks("falso_rompimento", "COMPRA", [], [], True, 1_700_000_000_000, candles)
+
+
+def test_rule_blocks_detects_volatility_spike_using_entry_time_candles():
+    from app.evolution import rule_blocks
+
+    candles = [
+        {"high": 101.0, "low": 100.0, "close": 100.5}
+        for _ in range(20)
+    ] + [{"high": 104.0, "low": 100.0, "close": 102.0}]
+    assert rule_blocks("vol_spike", "COMPRA", [], [], True, 1_700_000_000_000, candles)
+
+
+def test_rule_blocks_does_not_infer_feed_freshness_from_current_state():
+    from app.evolution import rule_blocks
+
+    # A função pode avaliar o sinal informado, mas a auditoria histórica deve
+    # pular este critério enquanto o ledger não armazenar freshness no instante de entrada.
+    assert rule_blocks("feed_atrasado", "COMPRA", [], [], False, 1_700_000_000_000)
