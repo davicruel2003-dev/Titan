@@ -12,6 +12,7 @@ import logging
 import os
 import sqlite3
 import tempfile
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -74,9 +75,25 @@ def _sqlite_is_empty(path: str | Path) -> bool:
         return bool(tables and int(tables[0]) == 0)
 
 
+def _preserve_local_file(path: Path) -> Path:
+    """Preserva uma cópia bruta do SQLite local antes de substituí-lo por recuperação."""
+    fd, backup_name = tempfile.mkstemp(
+        prefix=f"{path.name}.corrupt-", suffix=".sqlite3", dir=str(path.parent)
+    )
+    os.close(fd)
+    backup = Path(backup_name)
+    try:
+        shutil.copy2(path, backup)
+        return backup
+    except Exception:
+        backup.unlink(missing_ok=True)
+        raise
+
+
 def restore_sqlite(path: str | Path) -> bool:
     """Restaura um snapshot válido; nunca permite iniciar com banco vazio após perda local."""
     target = Path(path)
+    preserve_local_before_restore = False
     if target.exists() and target.stat().st_size > 0:
         try:
             if _sqlite_integrity_ok(target):
@@ -92,8 +109,10 @@ def restore_sqlite(path: str | Path) -> bool:
                         "SQLite local íntegro, mas com esquema incompatível; arquivo preservado e inicialização bloqueada"
                     )
             LOG.error("titan_event=persistence_local_integrity_failed")
+            preserve_local_before_restore = True
         except sqlite3.DatabaseError as exc:
             LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
+            preserve_local_before_restore = True
 
     if not DATABASE_URL:
         if target.exists() and target.stat().st_size > 0:
@@ -135,6 +154,11 @@ def restore_sqlite(path: str | Path) -> bool:
             temp_path.write_bytes(raw)
             if not _sqlite_is_usable(temp_path):
                 raise ValueError("SQLite integrity/schema validation failed")
+            if preserve_local_before_restore:
+                # O snapshot validado não elimina a única cópia local potencialmente
+                # recuperável: preserva os bytes originais para análise/salvamento.
+                preserved = _preserve_local_file(target)
+                LOG.warning("titan_event=persistence_local_corrupt_copy_preserved path=%s", preserved.name)
             os.replace(temp_path, target)
             LOG.info("titan_event=persistence_restored bytes=%s snapshot_age_rank=%s", len(raw), index + 1)
             return True
