@@ -297,6 +297,9 @@ def _feature_candles_at(candles: list[dict], opened_at_ms: int, interval: str) -
         return []
     if not eligible:
         return []
+    # Não usar contexto cuja última barra fechada já esteja atrasada em um intervalo inteiro.
+    if cutoff_ms - (eligible[-1][0] + interval_ms) >= interval_ms:
+        return []
     # Indicadores de janela não podem tratar barras separadas por lacunas como vizinhas.
     suffix = [eligible[-1]]
     for item in reversed(eligible[:-1]):
