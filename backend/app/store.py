@@ -467,6 +467,28 @@ class Store:
             self._conn.commit()
             return int(cur.lastrowid)
 
+    def unlabeled_resolved_decisions(self, limit: int = 10_000) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM decisions
+                   WHERE directional_result IS NULL
+                     AND outcome IS NOT NULL AND outcome <> 'pending'
+                   ORDER BY id LIMIT ?""",
+                (max(1, min(int(limit), 100_000)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_directional_result(self, decision_id: int, directional_result: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                """UPDATE decisions SET directional_result=?
+                   WHERE id=? AND directional_result IS NULL
+                     AND outcome IS NOT NULL AND outcome <> 'pending'""",
+                (directional_result, int(decision_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def resolve_decision(
         self,
         decision_id: int,
