@@ -142,7 +142,7 @@ def test_scanner_entry_requires_exact_closed_m1_candle_and_matching_price(tmp_pa
     store.ensure_auto()
     store.set_auto_enabled(True)
     auto = AutoPaper(store)
-    entry_at = 1_700_000_000_000
+    entry_at = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
     args = {
         "symbol": "BTCUSDT.OTC",
         "certified_signal": "AGUARDAR",
