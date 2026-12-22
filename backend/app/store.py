@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -646,8 +647,42 @@ class Store:
         return [dict(row) for row in rows]
 
     def add_learning_sample(self, row: dict) -> bool:
-        features = row.get("features") if isinstance(row.get("features"), str) else json.dumps(row.get("features") or {}, ensure_ascii=False, default=str)
+        """Persiste somente rótulos direcionais coerentes com preços finitos e positivos."""
         try:
+            direction = str(row.get("direction") or "").strip().upper()
+            result = str(row.get("result") or "").strip().upper()
+            trade_key = str(row.get("trade_key") or "").strip()
+            symbol = str(row.get("symbol") or "").strip()
+            expiry = str(row.get("expiry") or "1m").strip()
+            expiry_parts = expiry.split(":")
+            valid_expiry = (
+                len(expiry_parts) in (1, 2)
+                and expiry_parts[0] in ("1m", "5m", "15m", "30m", "1h")
+                and (len(expiry_parts) == 1 or expiry_parts[1].isdigit() and int(expiry_parts[1]) > 0)
+            )
+            recorded_at_ms = int(row.get("recorded_at_ms") or 0)
+            entry_close = float(row.get("entry_close"))
+            exit_close = float(row.get("exit_close"))
+            if (
+                not trade_key or not symbol or recorded_at_ms <= 0
+                or direction not in ("COMPRA", "VENDA")
+                or result not in ("WIN", "LOSS", "TIE", "EMPATE")
+                or not valid_expiry
+                or not math.isfinite(entry_close) or not math.isfinite(exit_close)
+                or entry_close <= 0.0 or exit_close <= 0.0
+            ):
+                return False
+            expected_result = (
+                ("EMPATE" if result == "EMPATE" else "TIE") if exit_close == entry_close
+                else "WIN" if (
+                    (direction == "COMPRA" and exit_close > entry_close)
+                    or (direction == "VENDA" and exit_close < entry_close)
+                )
+                else "LOSS"
+            )
+            if result != expected_result:
+                return False
+            features = row.get("features") if isinstance(row.get("features"), str) else json.dumps(row.get("features") or {}, ensure_ascii=False, default=str)
             with self._lock:
                 self._conn.execute(
                     """INSERT INTO learning_samples (
@@ -655,15 +690,15 @@ class Store:
                         regime, pattern, context_key, reason, features_json, entry_close, exit_close
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
-                        row["trade_key"], row.get("session_id"), int(row["recorded_at_ms"]), row["symbol"],
-                        row.get("expiry") or "1m", row.get("method") or "", row["direction"], row["result"],
+                        trade_key, row.get("session_id"), recorded_at_ms, symbol,
+                        expiry, row.get("method") or "", direction, result,
                         row.get("regime"), row.get("pattern"), row.get("context_key"), row.get("reason"),
-                        features, float(row["entry_close"]), float(row["exit_close"]),
+                        features, entry_close, exit_close,
                     ),
                 )
                 self._conn.commit()
             return True
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, KeyError, TypeError, ValueError, OverflowError):
             return False
 
     def learning_samples(self) -> list[dict]:
