@@ -1038,3 +1038,104 @@ def test_fetch_candles_windowed_splits_12h_history_and_deduplicates_boundaries(m
     assert timestamps == sorted(set(timestamps))
     assert timestamps[0] == start
     assert timestamps[-1] == end - 60_000
+
+
+def test_fetch_candles_windowed_returns_all_720_m1_candles_in_12h(monkeypatch):
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    calls = []
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((start_ms, end_ms))
+        return [
+            Candle(
+                symbol=symbol,
+                interval=interval,
+                open_time_ms=opened,
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.5,
+                volume=1.0,
+                source="REST_HISTORICAL",
+                received_at_ms=opened + 60_000,
+                complete=True,
+                integrity_ok=True,
+            )
+            for opened in range(start_ms, end_ms, 60_000)
+        ]
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    candles = asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    )
+
+    assert len(calls) == 2
+    assert [right - left for left, right in calls] == [6 * 3_600_000, 6 * 3_600_000]
+    assert len(candles) == 720
+    assert [c.open_time_ms for c in candles] == list(range(start, end, 60_000))
+    assert len({c.open_time_ms for c in candles}) == 720
+
+
+def test_fetch_candles_windowed_preserves_real_gaps_without_fabricating(monkeypatch):
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    missing = start + 120 * 60_000
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        return [
+            Candle(
+                symbol=symbol,
+                interval=interval,
+                open_time_ms=opened,
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.5,
+                volume=1.0,
+                source="REST_HISTORICAL",
+                received_at_ms=opened + 60_000,
+                complete=True,
+                integrity_ok=True,
+            )
+            for opened in range(start_ms, end_ms, 60_000)
+            if opened != missing
+        ]
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    candles = asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    )
+
+    timestamps = [c.open_time_ms for c in candles]
+    assert len(candles) == 719
+    assert missing not in timestamps
+    assert timestamps == sorted(set(timestamps))
+    assert timestamps[121] - timestamps[120] == 120_000
+
+
+def test_fetch_candles_windowed_aligns_start_and_rejects_unknown_interval(monkeypatch):
+    from app import service as service_module
+
+    calls = []
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((start_ms, end_ms))
+        return []
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    start = 1_800_000_000_001
+    end = start + 180_000
+    assert asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    ) == []
+    assert calls[0][0] == 1_800_000_060_000
+
+    with pytest.raises(ValueError, match="intervalo inválido"):
+        asyncio.run(
+            service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "unsupported", start, end)
+        )
