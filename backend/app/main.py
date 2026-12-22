@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from .candles import session_day
@@ -26,6 +27,7 @@ from .goal import build_goal
 from .simulation import build_simulation
 from .store import Store
 from .sqlite_backup import restore_sqlite, save_snapshot, snapshot_loop
+from .sqlite_export import create_sqlite_export
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -360,6 +362,22 @@ def build_app(store: Store | None = None) -> FastAPI:
             lines.append(",".join(cell(row.get(column)) for column in columns))
         return Response("\n".join(lines) + "\n", media_type="text/csv")
 
+
+    @app.get("/api/diagnostics/sqlite-export")
+    def sqlite_binary_export():
+        """Cópia binária consistente do SQLite; protegida pelo PasswordGate global."""
+        export_path = create_sqlite_export(db)
+        return FileResponse(
+            path=export_path,
+            media_type="application/vnd.sqlite3",
+            filename="titan-operational.sqlite3",
+            headers={
+                "Cache-Control": "no-store, private",
+                "Pragma": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+            },
+            background=BackgroundTask(export_path.unlink, missing_ok=True),
+        )
 
     @app.get("/api/diagnostics/export")
     def diagnostics_export():
