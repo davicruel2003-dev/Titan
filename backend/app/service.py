@@ -88,6 +88,8 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         ):
             continue
         due_at_ms = decision_close_at_ms + horizon * interval_ms
+        if int(candle.open_time_ms) + INTERVAL_MS["1m"] < due_at_ms:
+            continue
         exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
         if exit_candle is None:
             continue
