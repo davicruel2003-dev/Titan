@@ -301,3 +301,54 @@ def test_auto_paper_keeps_trade_open_when_entry_price_does_not_match_exact_candl
     trade = store.auto_trades(limit=1)[0]
     assert trade["result"] is None
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("direction", "result", "entry", "exit_close"),
+    [
+        ("COMPRA", "WIN", 100.0, float("nan")),
+        ("COMPRA", "WIN", 100.0, float("inf")),
+        ("COMPRA", "WIN", 0.0, 101.0),
+        ("VENDA", "LOSS", 100.0, 101.0),
+        ("COMPRA", "LOSS", 100.0, 101.0),
+        ("UNKNOWN", "WIN", 100.0, 99.0),
+        ("COMPRA", "MAYBE", 100.0, 101.0),
+    ],
+)
+def test_learning_sample_rejects_invalid_prices_and_inconsistent_labels(
+    tmp_path, direction, result, entry, exit_close
+):
+    store = Store(tmp_path / "invalid-learning-sample.db")
+    accepted = store.add_learning_sample({
+        "trade_key": "decision:invalid",
+        "recorded_at_ms": 1_700_000_000_000,
+        "symbol": "BTCUSDT.OTC",
+        "expiry": "1m",
+        "method": "test",
+        "direction": direction,
+        "result": result,
+        "features": {},
+        "entry_close": entry,
+        "exit_close": exit_close,
+    })
+    assert accepted is False
+    assert store.learning_samples() == []
+    store.close()
+
+
+def test_learning_sample_accepts_directionally_consistent_tie(tmp_path):
+    store = Store(tmp_path / "valid-learning-tie.db")
+    assert store.add_learning_sample({
+        "trade_key": "decision:tie",
+        "recorded_at_ms": 1_700_000_000_000,
+        "symbol": "BTCUSDT.OTC",
+        "expiry": "1m",
+        "method": "test",
+        "direction": "VENDA",
+        "result": "TIE",
+        "features": {},
+        "entry_close": 100.0,
+        "exit_close": 100.0,
+    }) is True
+    assert len(store.learning_samples()) == 1
+    store.close()
