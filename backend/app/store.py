@@ -503,7 +503,7 @@ class Store:
             if row is None:
                 raise SafetyError("decisão inexistente")
             before = (row["features_json"], row["votes_json"])
-            self._conn.execute(
+            cur = self._conn.execute(
                 """UPDATE decisions
                    SET outcome=?, directional_result=?, resolved_at_ms=?, close_at_horizon=?
                    WHERE id=? AND outcome='pending'""",
@@ -515,6 +515,7 @@ class Store:
             if (after["features_json"], after["votes_json"]) != before:
                 raise SafetyError("resolução alterou dados da decisão")
             self._conn.commit()
+            return cur.rowcount == 1
 
     def recent_decisions(self, limit: int = 50) -> list[dict]:
         with self._lock:
