@@ -170,7 +170,7 @@ def diagnose_loss(*, direction: str, fresh: bool, closes_15m: list[float], close
     }
 
 
-def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1m: list[float], fresh: bool, entry_ms: int) -> bool:
+def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1m: list[float], fresh: bool, entry_ms: int, candles_1m: list[dict] | None = None) -> bool:
     if rule_key == "contra_15m":
         return trend_sign(closes_15m) == (-1 if direction == "COMPRA" else 1)
     if rule_key == "feed_atrasado":
@@ -200,6 +200,26 @@ def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1
         left = trend_sign(closes_1m)
         right = trend_sign(closes_15m)
         return bool(left and right and left != right)
+    candles_1m = candles_1m or []
+    if rule_key == "falso_rompimento":
+        if len(candles_1m) < 21:
+            return False
+        prior = candles_1m[-21:-1]
+        last = candles_1m[-1]
+        prior_high = max(float(c.get("high", c.get("close"))) for c in prior)
+        prior_low = min(float(c.get("low", c.get("close"))) for c in prior)
+        last_high = float(last.get("high", last.get("close")))
+        last_low = float(last.get("low", last.get("close")))
+        last_close = float(last.get("close"))
+        return (last_high > prior_high and last_close < prior_high) or (
+            last_low < prior_low and last_close > prior_low
+        )
+    if rule_key == "vol_spike":
+        ranges = _ranges(candles_1m[-21:])
+        if len(ranges) < 21:
+            return False
+        median = sorted(ranges[:-1])[len(ranges[:-1]) // 2]
+        return median > 0 and ranges[-1] > 2.5 * median
     return False
 
 
@@ -417,16 +437,28 @@ class Evolution:
             blocked_wins = 0
             for trade in later:
                 symbol = trade["symbol"]
-                closes_1m = [float(c.close) for c in hub._frames(symbol, "1m")]
-                closes_15m = [float(c.close) for c in hub._frames(symbol, "15m")]
-                fresh = True
+                opened_at_ms = int(trade.get("opened_at_ms") or 0)
+                if opened_at_ms <= 0:
+                    continue
+                # Freshness histórica não é persistida no ledger atual; não inventar esse dado.
+                if rule["rule_key"] == "feed_atrasado":
+                    continue
+                candles_1m = _feature_candles_at(
+                    hub.store.candles(symbol, "1m"), opened_at_ms, "1m"
+                )
+                candles_15m = _feature_candles_at(
+                    hub.store.candles(symbol, "15m"), opened_at_ms, "15m"
+                )
+                closes_1m = [float(c["close"]) for c in candles_1m]
+                closes_15m = [float(c["close"]) for c in candles_15m]
                 blocked = rule_blocks(
                     rule["rule_key"],
                     trade.get("direction") or "",
                     closes_15m,
                     closes_1m,
-                    fresh,
-                    int(trade.get("opened_at_ms") or now_ms),
+                    True,
+                    opened_at_ms,
+                    candles_1m,
                 )
                 if not blocked:
                     deltas.append(0.0)
