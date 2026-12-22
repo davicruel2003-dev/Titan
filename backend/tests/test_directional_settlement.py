@@ -1,0 +1,171 @@
+import pytest
+
+from app.auto_paper import AutoPaper
+from app.candles import Candle, check_integrity
+from app.service import classify_directional_result, resolve_due_decisions
+from app.store import Store
+
+
+def _candle(symbol, open_time_ms, close, received_at_ms=None):
+    return check_integrity(Candle(
+        symbol, "1m", open_time_ms,
+        close, close + 0.2, close - 0.2, close, 1.0,
+        "LIVE_WS", received_at_ms or open_time_ms + 60_000,
+    ))
+
+
+@pytest.mark.parametrize(
+    ("signal", "exit_close", "market_outcome", "directional_result", "sample_result"),
+    [
+        ("COMPRA", 101.0, "alta", "ACERTO", "WIN"),
+        ("COMPRA", 99.0, "baixa", "ERRO", "LOSS"),
+        ("VENDA", 101.0, "alta", "ERRO", "LOSS"),
+        ("VENDA", 99.0, "baixa", "ACERTO", "WIN"),
+        ("COMPRA", 100.0, "empate", "EMPATE", "TIE"),
+    ],
+)
+def test_decision_resolution_separates_price_movement_from_directional_result(
+    tmp_path, signal, exit_close, market_outcome, directional_result, sample_result
+):
+    store = Store(tmp_path / "directional.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    entry = _candle("BTCUSDT.OTC", start, 100.0)
+    expiry = _candle("BTCUSDT.OTC", entry_at, exit_close)
+    assert store.insert_candle(entry)
+    assert store.insert_candle(expiry)
+    decision_id = store.add_decision({
+        "decided_at_ms": entry_at,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": signal,
+        "p_up": 0.7 if signal == "COMPRA" else 0.3,
+        "features": {"marker": "preserved"},
+        "votes": [{"member": "trend", "direction": signal}],
+        "justification": "regression fixture",
+        "close_at_decision": 100.0,
+    })
+
+    assert resolve_due_decisions(store, expiry) == 1
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == market_outcome
+    assert row["directional_result"] == directional_result
+    samples = store.learning_samples()
+    assert len(samples) == 1
+    assert samples[0]["trade_key"] == f"decision:{decision_id}"
+    assert samples[0]["result"] == sample_result
+    assert samples[0]["features"] == {"marker": "preserved"}
+    assert resolve_due_decisions(store, expiry) == 0
+    assert len(store.learning_samples()) == 1
+    store.close()
+
+
+def test_await_signal_is_marked_without_directional_learning_sample(tmp_path):
+    store = Store(tmp_path / "no-signal.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
+    expiry = _candle("BTCUSDT.OTC", entry_at, 101.0)
+    store.insert_candle(expiry)
+    decision_id = store.add_decision({
+        "decided_at_ms": entry_at, "symbol": "BTCUSDT.OTC",
+        "interval": "1m", "horizon": 1, "signal": "AGUARDAR",
+        "features": {}, "votes": [], "close_at_decision": 100.0,
+    })
+
+    assert resolve_due_decisions(store, expiry) == 1
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == "sem_sinal"
+    assert row["directional_result"] == "SEM_SINAL"
+    assert store.learning_samples() == []
+    store.close()
+
+
+def test_directional_classifier_is_explicit_for_invalid_values():
+    assert classify_directional_result("COMPRA", "alta") == "ACERTO"
+    assert classify_directional_result("VENDA", "alta") == "ERRO"
+    assert classify_directional_result("AGUARDAR", "alta") == "SEM_SINAL"
+    assert classify_directional_result("UNKNOWN", "alta") == "NAO_AVALIAVEL"
+
+
+def _open_auto_trade(store, opened_at_ms, entry_close=100.0):
+    store.ensure_auto()
+    store.set_auto_enabled(True)
+    return store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": "fixture",
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.80,
+        "payout_label": "fixture não autenticado",
+        "opened_at_ms": opened_at_ms,
+        "horizon": 1,
+        "entry_close": entry_close,
+        "interval": "1m",
+        "signal_source": "LIVE_WS",
+    })
+
+
+def test_auto_paper_settles_using_exact_expiry_candle_not_later_price(tmp_path):
+    store = Store(tmp_path / "auto-exact.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    due_at = entry_at + 60_000
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 100.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", due_at - 60_000, 101.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", due_at, 102.0))
+    _open_auto_trade(store, entry_at)
+    auto = AutoPaper(store)
+
+    settled = auto._settle_due("BTCUSDT.OTC", due_at + 60_000, "1m")
+    trade = store.auto_trades(limit=1)[0]
+    assert len(settled) == 1
+    assert trade["result"] == "WIN"
+    assert trade["exit_close"] == 102.0
+    assert trade["closed_at_ms"] == due_at
+    store.close()
+
+
+def test_auto_paper_keeps_trade_open_when_exact_expiry_candle_is_missing(tmp_path):
+    store = Store(tmp_path / "auto-missing-expiry.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    due_at = entry_at + 60_000
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 100.0))
+    # Existe um candle posterior, mas não existe o candle do vencimento.
+    store.insert_candle(_candle("BTCUSDT.OTC", due_at + 60_000, 103.0))
+    _open_auto_trade(store, entry_at)
+    auto = AutoPaper(store)
+
+    assert auto._settle_due("BTCUSDT.OTC", due_at + 120_000, "1m") == []
+    trade = store.auto_trades(limit=1)[0]
+    assert trade["result"] is None
+    assert trade["closed_at_ms"] is None
+    store.close()
+
+
+def test_auto_paper_keeps_trade_open_when_entry_price_does_not_match_exact_candle(tmp_path):
+    store = Store(tmp_path / "auto-entry-mismatch.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    due_at = entry_at + 60_000
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", entry_at, 101.0))
+    store.insert_candle(_candle("BTCUSDT.OTC", due_at, 102.0))
+    _open_auto_trade(store, entry_at, entry_close=100.0)
+    auto = AutoPaper(store)
+
+    assert auto._settle_due("BTCUSDT.OTC", due_at, "1m") == []
+    trade = store.auto_trades(limit=1)[0]
+    assert trade["result"] is None
+    store.close()
