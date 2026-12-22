@@ -61,7 +61,7 @@ def test_meta_label_model_uses_supported_sklearn_regularization(monkeypatch):
 def test_volatility_is_a_filter_not_a_duplicate_directional_vote(monkeypatch):
     monkeypatch.setattr(
         "app.engine.classical_votes",
-        lambda *_: _votes([1, 1, 1, 1, 0, 0], [0.70, 0.70, 0.70, 0.70, 0.5, 0.5]),
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
     )
     result = decide(
         "BTCUSDT.OTC",
