@@ -94,9 +94,9 @@ def test_history_coverage_rejects_truncated_source(ratio):
 def test_history_coverage_accepts_requested_window():
     start = (1_000_000 // 60_000) * 60_000
     end = start + 60 * 86_400_000
-    first = start + 60_000
-    last = end - 8 * 60_000
-    ratio = download.validate_history_coverage([first, last], start, end)
+    # Dataset quase completo: omite somente o primeiro e o último minuto.
+    timestamps = list(range(start + 60_000, end - 60_000, 60_000))
+    ratio = download.validate_history_coverage(timestamps, start, end)
     assert ratio >= 0.95
 
 
