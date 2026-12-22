@@ -234,7 +234,6 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
-        require_exact_entry: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
@@ -278,6 +277,7 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
+        require_exact_entry: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
