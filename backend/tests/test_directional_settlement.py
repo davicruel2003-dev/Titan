@@ -137,11 +137,12 @@ def _open_auto_trade(store, opened_at_ms, entry_close=100.0):
     })
 
 
-def test_scanner_entry_requires_exact_closed_m1_candle_and_matching_price(tmp_path):
+def test_scanner_entry_requires_exact_closed_m1_candle_and_matching_price(tmp_path, monkeypatch):
     store = Store(tmp_path / "auto-entry-exact.db")
     store.ensure_auto()
     store.set_auto_enabled(True)
     auto = AutoPaper(store)
+    monkeypatch.setattr("app.bucket_quarantine.bucket_quarantine_gate", lambda *args: {"quarantined": False})
     entry_at = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
     args = {
         "symbol": "BTCUSDT.OTC",
