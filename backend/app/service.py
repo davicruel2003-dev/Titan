@@ -69,6 +69,71 @@ def classify_directional_result(signal: str, market_outcome: str) -> str:
     return "ACERTO" if won else "ERRO"
 
 
+def _record_directional_learning_sample(store, row: dict, directional_result: str) -> bool:
+    signal = str(row.get("signal") or "").upper()
+    if signal not in ("COMPRA", "VENDA") or directional_result not in ("ACERTO", "ERRO", "EMPATE"):
+        return False
+    entry = row.get("close_at_decision")
+    exit_close = row.get("close_at_horizon")
+    if entry is None or exit_close is None:
+        return False
+    try:
+        features = json.loads(row.get("features_json") or "{}")
+        if not isinstance(features, dict):
+            features = {}
+        return bool(store.add_learning_sample({
+            "trade_key": f"decision:{int(row['id'])}",
+            "recorded_at_ms": int(row.get("resolved_at_ms") or row.get("decided_at_ms") or 0),
+            "symbol": row["symbol"],
+            "expiry": str(row.get("interval") or "1m"),
+            "method": "decision_label_v1",
+            "direction": signal,
+            "result": {"ACERTO": "WIN", "ERRO": "LOSS", "EMPATE": "TIE"}[directional_result],
+            "regime": row.get("regime"),
+            "reason": row.get("justification"),
+            "features": features,
+            "entry_close": float(entry),
+            "exit_close": float(exit_close),
+        }))
+    except Exception as exc:
+        try:
+            store.audit("decision_learning_sample_error", {
+                "decision_id": int(row["id"]),
+                "symbol": row.get("symbol"),
+                "error": type(exc).__name__,
+            })
+        except Exception:
+            logging.getLogger("titan.feed").exception("failed to audit learning sample error")
+        return False
+
+
+def backfill_directional_results(store, limit: int = 10_000) -> dict:
+    """Completa rótulos de decisões já liquidadas sem reavaliar nem alterar seus preços."""
+    stats = {"scanned": 0, "classified": 0, "learning_samples": 0}
+    for row in store.unlabeled_resolved_decisions(limit=limit):
+        stats["scanned"] += 1
+        directional_result = classify_directional_result(
+            str(row.get("signal") or ""), str(row.get("outcome") or "")
+        )
+        if not store.set_directional_result(int(row["id"]), directional_result):
+            continue
+        stats["classified"] += 1
+        if _record_directional_learning_sample(store, row, directional_result):
+            stats["learning_samples"] += 1
+        try:
+            store.audit("decision_directional_backfill", {
+                "decision_id": int(row["id"]),
+                "symbol": row.get("symbol"),
+                "signal": row.get("signal"),
+                "market_outcome": row.get("outcome"),
+                "directional_result": directional_result,
+                "backfill": True,
+            })
+        except Exception:
+            logging.getLogger("titan.feed").exception("failed to audit directional backfill")
+    return stats
+
+
 def resolve_due_decisions(store, candle: Candle) -> int:
     """Rotula previsões com candles M1 exatos e registra separadamente o acerto direcional."""
     resolved = 0
@@ -108,32 +173,7 @@ def resolve_due_decisions(store, candle: Candle) -> int:
             int(row["id"]), market_outcome, exit_close, due_at_ms,
             directional_result=directional_result,
         )
-        if signal in ("COMPRA", "VENDA") and directional_result in ("ACERTO", "ERRO", "EMPATE"):
-            try:
-                features = json.loads(row.get("features_json") or "{}")
-                store.add_learning_sample({
-                    "trade_key": f"decision:{int(row['id'])}",
-                    "recorded_at_ms": due_at_ms,
-                    "symbol": candle.symbol,
-                    "expiry": str(row.get("interval") or "1m"),
-                    "method": "decision_label_v1",
-                    "direction": signal,
-                    "result": {"ACERTO": "WIN", "ERRO": "LOSS", "EMPATE": "TIE"}[directional_result],
-                    "regime": row.get("regime"),
-                    "reason": row.get("justification"),
-                    "features": features,
-                    "entry_close": float(entry),
-                    "exit_close": exit_close,
-                })
-            except Exception as exc:
-                try:
-                    store.audit("decision_learning_sample_error", {
-                        "decision_id": int(row["id"]),
-                        "symbol": candle.symbol,
-                        "error": type(exc).__name__,
-                    })
-                except Exception:
-                    logging.getLogger("titan.feed").exception("failed to audit learning sample error")
+        _record_directional_learning_sample(store, row, directional_result)
         try:
             store.audit("decision_directional_result", {
                 "decision_id": int(row["id"]),
@@ -161,6 +201,7 @@ def load_artifact() -> dict:
 class Hub:
     def __init__(self, store):
         self.store = store
+        self.directional_backfill = backfill_directional_results(self.store)
         self.artifact = load_artifact()
         self.probabilities = load_probabilities()
         self.limit = load_limit()
