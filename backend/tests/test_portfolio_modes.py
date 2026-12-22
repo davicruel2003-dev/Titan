@@ -31,8 +31,10 @@ def _auth_headers() -> dict[str, str]:
     return {"Authorization": f"Basic {token}"}
 
 
-def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35) -> None:
-    start = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
+def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35, end_at_ms: int | None = None) -> None:
+    end_at_ms = int(end_at_ms or 1_700_000_000_000)
+    end_at_ms -= end_at_ms % 60_000
+    start = end_at_ms - n * 60_000
     for i in range(n):
         close = 100.0 + i * step
         store.insert_candle(
@@ -183,9 +185,9 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
     hub = Hub(Store(tmp_path / "rank.db"))
     hub.auto.set_enabled(True)
     hub.auto.set_portfolio_mode(PORTFOLIO_MODE_3)
-    now = 1_700_100_000_000
+    now = 1_700_100_000_000 - (1_700_100_000_000 % 60_000)
     for sym in ASSETS[:6]:
-        _seed_trend(hub.store, sym, n=80, step=0.4)
+        _seed_trend(hub.store, sym, n=80, step=0.4, end_at_ms=now)
         hub.last_rx[sym] = now
 
     probs_map = {
