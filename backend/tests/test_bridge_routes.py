@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import bridge_routes
 from app.bridge_routes import DEFAULT_PROFILE, STATE, canonical_json, profile_sha256
 from app.main import build_app
+from app.store import Store
 
 PASSWORD = "titan-test-secret"  # mesma senha ficticia do conftest
 
@@ -24,10 +25,14 @@ def _basic(password: str = PASSWORD) -> dict[str, str]:
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", PASSWORD)
     STATE.reset()
-    app = build_app()
-    with TestClient(app) as c:
-        yield c
-    STATE.reset()
+    store = Store(tmp_path / "bridge-routes.sqlite3")
+    app = build_app(store)
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        store.close()
+        STATE.reset()
 
 
 ROUTES = [
