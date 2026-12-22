@@ -294,7 +294,7 @@ def test_engine_fails_closed_on_malformed_weight_configuration(monkeypatch):
 
     monkeypatch.setattr(
         "app.engine.classical_votes",
-        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+        lambda *_: _votes([1, 1, 1, 1, 0, 0], [0.70, 0.70, 0.70, 0.70, 0.5, 0.5]),
     )
     base = {
         "approved": True,
