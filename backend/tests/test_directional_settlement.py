@@ -352,3 +352,92 @@ def test_learning_sample_accepts_directionally_consistent_tie(tmp_path):
     }) is True
     assert len(store.learning_samples()) == 1
     store.close()
+
+
+def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
+    import json
+    import numpy as np
+
+    from app.engine import decide
+
+    store = Store(tmp_path / "decision-snapshot.db")
+    start = 1_700_000_000_000
+    candles = []
+    for index in range(60):
+        close = 100.0 + index * 0.03 + (0.2 if index % 3 == 0 else -0.05)
+        open_price = close - (0.08 if index % 2 else -0.04)
+        candles.append({
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "open_time_ms": start + index * 60_000,
+            "open": open_price,
+            "high": max(open_price, close) + 0.1,
+            "low": min(open_price, close) - 0.1,
+            "close": close,
+            "volume": float(index + 1),
+            "source": "LIVE_WS",
+            "received_at_ms": start + (index + 1) * 60_000,
+            "complete": True,
+            "integrity_ok": True,
+            "issues": [],
+            "sha256": f"fixture-{index}",
+        })
+    spec = {"weights": {}}
+
+    def run(rows):
+        return decide(
+            "BTCUSDT.OTC",
+            np.asarray([row["open"] for row in rows], dtype=float),
+            np.asarray([row["high"] for row in rows], dtype=float),
+            np.asarray([row["low"] for row in rows], dtype=float),
+            np.asarray([row["close"] for row in rows], dtype=float),
+            spec,
+            1.0,
+            allow_unlocked_paper=True,
+        )
+
+    original = run(candles)
+    snapshot = {
+        "schema": "decision_snapshot_v1",
+        "close": candles[-1]["close"],
+        "n": len(candles),
+        "candles": candles,
+        "quality_snapshot": {
+            "score": 1.0,
+            "feed_connected": True,
+            "feed_event_fresh": True,
+            "frames_current": True,
+            "frames_contiguous": True,
+        },
+    }
+    decision_id = store.add_decision({
+        "decided_at_ms": start + 60_000 * len(candles),
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": original["signal"],
+        "p_up": original["p_up"],
+        "p_down": original["p_down"],
+        "confidence": original["confidence"],
+        "consensus": original["consensus"],
+        "regime": original["regime"],
+        "data_quality": 1.0,
+        "justification": original["justification"],
+        "features": snapshot,
+        "votes": original["votes"],
+        "close_at_decision": candles[-1]["close"],
+    })
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    recovered = json.loads(row["features_json"])
+    replayed = run(recovered["candles"])
+
+    assert recovered["schema"] == "decision_snapshot_v1"
+    assert recovered["n"] == 60
+    assert recovered["candles"] == candles
+    assert recovered["quality_snapshot"]["frames_contiguous"] is True
+    assert replayed["signal"] == original["signal"]
+    assert replayed["p_up"] == pytest.approx(original["p_up"])
+    assert replayed["p_down"] == pytest.approx(original["p_down"])
+    assert replayed["consensus"] == pytest.approx(original["consensus"])
+    assert replayed["votes"] == original["votes"]
+    store.close()
