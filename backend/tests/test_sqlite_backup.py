@@ -317,3 +317,18 @@ def test_restore_preserves_integral_local_database_with_incompatible_schema(monk
         ).fetchone()
         assert row is not None
         assert "must_survive" in row[0]
+
+
+
+def test_save_snapshot_rejects_invalid_sqlite_backup_before_neon_insert(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+    monkeypatch.setattr(sqlite_backup, "_sqlite_is_usable", lambda path: False)
+
+    store = Store(tmp_path / "invalid-source.sqlite3")
+    try:
+        assert sqlite_backup.save_snapshot(store) is False
+        assert neon.rows == []
+    finally:
+        store.close()
