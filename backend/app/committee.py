@@ -140,8 +140,8 @@ def chair_arrays(
     weights = np.asarray(weights, dtype=float)
     if dirs.ndim != 2 or probs.shape != dirs.shape or weights.ndim != 1 or len(weights) != dirs.shape[0]:
         raise ValueError("committee arrays have inconsistent shapes")
-    if not np.isfinite(tau) or not 0.0 <= tau <= 0.5:
-        raise ValueError("tau must be finite and between 0 and 0.5")
+    if not np.isfinite(tau) or not 0.0 <= tau <= 1.0:
+        raise ValueError("tau must be finite and between 0 and 1")
     if not np.isfinite(quorum) or not 0.0 < quorum <= 1.0:
         raise ValueError("quorum must be finite and in (0, 1]")
     if isinstance(min_voters, bool) or not isinstance(min_voters, (int, np.integer)) or not 1 <= min_voters <= dirs.shape[0]:
