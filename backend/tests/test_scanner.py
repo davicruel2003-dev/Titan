@@ -118,9 +118,9 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
 
 def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    now = 1_700_100_000_000
+    now = 1_700_100_000_000 - (1_700_100_000_000 % 60_000)
+    _rising(hub.store, "BTCUSDT.OTC", end_at_ms=now)
     hub.last_rx["BTCUSDT.OTC"] = now
     hub.probability_panel = _panel("BTCUSDT.OTC", p_high=0.40)
     report = hub.scanner.scan(hub, now, force=True)
