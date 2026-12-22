@@ -174,7 +174,7 @@ def test_evolution_features_use_only_contiguous_recent_suffix():
 
     start = 1_700_000_040_000
     candles = [
-        {"open_time_ms": start - 180_000, "open": 98, "high": 99, "low": 97, "close": 98, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
+        {"open_time_ms": start - 240_000, "open": 98, "high": 99, "low": 97, "close": 98, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
         {"open_time_ms": start - 60_000, "open": 100, "high": 101, "low": 99, "close": 100.5, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
         {"open_time_ms": start - 120_000, "open": 99, "high": 100, "low": 98, "close": 99.5, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
     ]
