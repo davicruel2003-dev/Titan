@@ -25,6 +25,7 @@ from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
 from .store import Store
+from .sqlite_backup import restore_sqlite, save_snapshot, snapshot_loop
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -64,6 +65,8 @@ class AutoBody(BaseModel):
 
 def build_app(store: Store | None = None) -> FastAPI:
     owns_store = store is None
+    if store is None:
+        restore_sqlite(DATA)
     db = store or Store(DATA)
 
     @asynccontextmanager
@@ -71,15 +74,20 @@ def build_app(store: Store | None = None) -> FastAPI:
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
         background = asyncio.create_task(app.state.hub.boot())
+        persistence_task = asyncio.create_task(snapshot_loop(db))
         app.state.background = background
+        app.state.persistence_task = persistence_task
         try:
             yield
         finally:
             app.state.hub._stop_scan = True
             background.cancel()
-            await asyncio.gather(background, return_exceptions=True)
+            persistence_task.cancel()
+            await asyncio.gather(background, persistence_task, return_exceptions=True)
             try:
                 await app.state.hub.stop()
+                if owns_store:
+                    await asyncio.to_thread(save_snapshot, db)
             finally:
                 if owns_store:
                     db.close()
