@@ -654,20 +654,26 @@ class Store:
             trade_key = str(row.get("trade_key") or "").strip()
             symbol = str(row.get("symbol") or "").strip()
             expiry = str(row.get("expiry") or "1m").strip()
+            expiry_parts = expiry.split(":")
+            valid_expiry = (
+                len(expiry_parts) in (1, 2)
+                and expiry_parts[0] in ("1m", "5m", "15m", "30m", "1h")
+                and (len(expiry_parts) == 1 or expiry_parts[1].isdigit() and int(expiry_parts[1]) > 0)
+            )
             recorded_at_ms = int(row.get("recorded_at_ms") or 0)
             entry_close = float(row.get("entry_close"))
             exit_close = float(row.get("exit_close"))
             if (
                 not trade_key or not symbol or recorded_at_ms <= 0
                 or direction not in ("COMPRA", "VENDA")
-                or result not in ("WIN", "LOSS", "TIE")
-                or expiry not in ("1m", "5m", "15m", "30m", "1h")
+                or result not in ("WIN", "LOSS", "TIE", "EMPATE")
+                or not valid_expiry
                 or not math.isfinite(entry_close) or not math.isfinite(exit_close)
                 or entry_close <= 0.0 or exit_close <= 0.0
             ):
                 return False
             expected_result = (
-                "TIE" if exit_close == entry_close
+                ("EMPATE" if result == "EMPATE" else "TIE") if exit_close == entry_close
                 else "WIN" if (
                     (direction == "COMPRA" and exit_close > entry_close)
                     or (direction == "VENDA" and exit_close < entry_close)
