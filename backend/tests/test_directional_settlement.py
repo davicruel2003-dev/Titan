@@ -560,3 +560,28 @@ def test_directional_learning_sample_preserves_interval_and_horizon(tmp_path):
     assert len(samples) == 1
     assert samples[0]["expiry"] == "5m:3"
     store.close()
+
+
+def test_integrity_check_never_promotes_an_upstream_incomplete_candle():
+    forming = Candle(
+        "BTCUSDT.OTC", "1m", 1_700_000_000_000,
+        100.0, 101.0, 99.0, 100.5, 1.0,
+        "LIVE_WS", 1_700_000_060_000,
+        complete=False,
+    )
+    checked = check_integrity(forming)
+    assert checked.complete is False
+    assert checked.integrity_ok is False
+    assert "candle incompleto" in checked.issues
+
+
+def test_contiguous_tail_rejects_upstream_incomplete_candle():
+    from app.candles import has_contiguous_tail
+
+    start = 1_700_000_000_000
+    rows = [
+        _candle("BTCUSDT.OTC", start, 100.0),
+        _candle("BTCUSDT.OTC", start + 60_000, 100.1),
+    ]
+    rows[-1].complete = False
+    assert has_contiguous_tail(rows, "1m", 2) is False
