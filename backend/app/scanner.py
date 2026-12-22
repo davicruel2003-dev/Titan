@@ -587,6 +587,7 @@ class Scanner:
                     meta_gate=meta_gate,
                     cert_lock=cert_lock,
                     sniper_gate=sniper_gate,
+                    require_exact_entry=True,
                 )
             if opened.get("opened"):
                 state = "OPERANDO"
