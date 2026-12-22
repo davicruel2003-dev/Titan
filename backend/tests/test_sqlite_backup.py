@@ -18,6 +18,17 @@ class _Cursor:
         return self.rows
 
 
+def _valid_store_snapshot(tmp_path, label):
+    store = Store(tmp_path / f"{label}.sqlite3")
+    store.audit(label, {"value": label})
+    backup = sqlite3.connect(":memory:")
+    store._conn.backup(backup)
+    raw = backup.serialize()
+    backup.close()
+    store.close()
+    return (gzip.compress(raw), hashlib.sha256(raw).hexdigest(), len(raw), "commit")
+
+
 class _NeonMemory:
     def __init__(self):
         self.rows = []
@@ -61,14 +72,7 @@ def test_snapshot_round_trip_and_restore(monkeypatch, tmp_path):
 
 def test_restore_skips_corrupt_latest_and_uses_previous(monkeypatch, tmp_path):
     neon = _NeonMemory()
-    valid = sqlite3.connect(":memory:")
-    valid.execute("CREATE TABLE proof (value TEXT)")
-    valid.execute("INSERT INTO proof VALUES ('older-valid')")
-    backup = sqlite3.connect(":memory:")
-    valid.backup(backup)
-    raw = backup.serialize()
-    compressed = gzip.compress(raw)
-    neon.rows.append((compressed, hashlib.sha256(raw).hexdigest(), len(raw), "commit"))
+    neon.rows.append(_valid_store_snapshot(tmp_path, "older-valid"))
     neon.rows.insert(0, (b"not-gzip", "bad-hash", 12, "commit"))
     monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
@@ -76,7 +80,7 @@ def test_restore_skips_corrupt_latest_and_uses_previous(monkeypatch, tmp_path):
     target = tmp_path / "restored.sqlite3"
     assert sqlite_backup.restore_sqlite(target) is True
     with sqlite3.connect(target) as conn:
-        assert conn.execute("SELECT value FROM proof").fetchone()[0] == "older-valid"
+        assert conn.execute("SELECT kind FROM audit WHERE kind='older-valid'").fetchone()[0] == "older-valid"
 
 
 def test_restore_does_not_replace_healthy_local_database(monkeypatch, tmp_path):
@@ -84,24 +88,18 @@ def test_restore_does_not_replace_healthy_local_database(monkeypatch, tmp_path):
     monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
     target = tmp_path / "healthy.sqlite3"
-    with sqlite3.connect(target) as conn:
-        conn.execute("CREATE TABLE proof (value TEXT)")
-        conn.execute("INSERT INTO proof VALUES ('local')")
+    store = Store(target)
+    store.audit("local-healthy", {"value": "local"})
+    store.close()
     assert sqlite_backup.restore_sqlite(target) is False
     with sqlite3.connect(target) as conn:
-        assert conn.execute("SELECT value FROM proof").fetchone()[0] == "local"
+        assert conn.execute("SELECT kind FROM audit WHERE kind='local-healthy'").fetchone()[0] == "local-healthy"
 
 
 
 def test_restore_replaces_corrupt_local_database(monkeypatch, tmp_path):
     neon = _NeonMemory()
-    valid = sqlite3.connect(":memory:")
-    valid.execute("CREATE TABLE proof (value TEXT)")
-    valid.execute("INSERT INTO proof VALUES ('restored-from-neon')")
-    backup = sqlite3.connect(":memory:")
-    valid.backup(backup)
-    raw = backup.serialize()
-    neon.rows.append((gzip.compress(raw), hashlib.sha256(raw).hexdigest(), len(raw), "commit"))
+    neon.rows.append(_valid_store_snapshot(tmp_path, "restored-from-neon"))
     monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
 
@@ -109,7 +107,7 @@ def test_restore_replaces_corrupt_local_database(monkeypatch, tmp_path):
     target.write_bytes(b"not a valid sqlite database")
     assert sqlite_backup.restore_sqlite(target) is True
     with sqlite3.connect(target) as conn:
-        assert conn.execute("SELECT value FROM proof").fetchone()[0] == "restored-from-neon"
+        assert conn.execute("SELECT kind FROM audit WHERE kind='restored-from-neon'").fetchone()[0] == "restored-from-neon"
 
 
 
@@ -151,3 +149,36 @@ def test_restore_blocks_startup_when_all_snapshots_are_invalid(monkeypatch, tmp_
     with pytest.raises(RuntimeError, match="Todos os snapshots"):
         sqlite_backup.restore_sqlite(target)
     assert target.read_bytes() == b"corrupt-local-db"
+
+
+def test_restore_replaces_empty_integrity_ok_database(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    neon.rows.append(_valid_store_snapshot(tmp_path, "restored-after-empty-db"))
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+
+    target = tmp_path / "empty-but-valid.sqlite3"
+    with sqlite3.connect(target):
+        pass
+    with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == []
+
+    assert sqlite_backup.restore_sqlite(target) is True
+    with sqlite3.connect(target) as conn:
+        assert conn.execute(
+            "SELECT kind FROM audit WHERE kind='restored-after-empty-db'"
+        ).fetchone()[0] == "restored-after-empty-db"
+
+
+def test_restore_blocks_empty_integrity_ok_database_without_snapshot(monkeypatch, tmp_path):
+    neon = _NeonMemory()
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr(sqlite_backup.psycopg, "connect", lambda *a, **k: neon)
+    target = tmp_path / "empty-but-valid.sqlite3"
+    with sqlite3.connect(target):
+        pass
+
+    import pytest
+    with pytest.raises(RuntimeError, match="nenhum snapshot"):
+        sqlite_backup.restore_sqlite(target)
