@@ -158,6 +158,47 @@ def test_await_signal_is_marked_without_directional_learning_sample(tmp_path):
     store.close()
 
 
+def test_losing_atomic_settlement_does_not_create_learning_or_audit_duplicates():
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    row = {
+        "id": 77,
+        "decided_at_ms": entry_at,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "close_at_decision": 100.0,
+        "features_json": "{}",
+        "justification": "race fixture",
+    }
+
+    class LostRaceStore:
+        def pending_decisions(self, _symbol):
+            return [row]
+
+        def candle_close_at(self, _symbol, close_at_ms):
+            if close_at_ms == entry_at:
+                return {"close": 100.0}
+            if close_at_ms == entry_at + 60_000:
+                return {"close": 101.0}
+            return None
+
+        def resolve_decision(self, *_args, **_kwargs):
+            return False
+
+        def add_learning_sample(self, _sample):
+            raise AssertionError("não deve criar amostra sem vencer a liquidação")
+
+        def audit(self, *_args, **_kwargs):
+            raise AssertionError("não deve auditar liquidação duplicada")
+
+    assert resolve_due_decisions(
+        LostRaceStore(), _candle("BTCUSDT.OTC", entry_at, 101.0)
+    ) == 0
+
+
 def test_five_minute_decision_settles_on_exact_m1_expiry_boundary(tmp_path):
     store = Store(tmp_path / "five-minute-exact-expiry.db")
     five_minute = 300_000
