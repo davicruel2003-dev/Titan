@@ -275,7 +275,8 @@ def test_api_auto_portfolio_modes_and_live_decisions(tmp_path, monkeypatch):
         assert 0.0 <= btc["p_down"] <= 1.0
         assert btc["confidence"] >= 0.0
         assert btc["consensus"] >= 0.0
-        assert "Modo Operação Liberada" in btc["justification"]
+        assert btc["signal"] == "AGUARDAR"
+        assert "dados atrasados ou incompletos" in btc["justification"]
 
         # Frontend contém os botões 3 ativos e 10 ativos
         script = client.get("/static/app.js", headers=headers).text
