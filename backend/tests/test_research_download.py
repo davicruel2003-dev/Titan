@@ -103,3 +103,27 @@ def test_history_coverage_accepts_requested_window():
 def test_history_coverage_rejects_empty_or_single_candle():
     with pytest.raises(ValueError, match="menos de dois"):
         download.validate_history_coverage([1_000_000], 0, 60_000)
+
+
+def test_history_coverage_rejects_large_internal_gap_even_when_edges_match():
+    start = 1_000_000 // 60_000 * 60_000
+    end = start + 24 * 60 * 60_000
+    timestamps = [start + i * 60_000 for i in range(24 * 60)]
+    timestamps = [t for t in timestamps if not (6 * 60 <= (t - start) // 60_000 < 8 * 60)]
+    with pytest.raises(ValueError, match="lacuna interna excessiva"):
+        download.validate_history_coverage(timestamps, start, end)
+
+
+def test_history_coverage_uses_candle_count_not_only_elapsed_span():
+    start = 1_000_000 // 60_000 * 60_000
+    end = start + 10_000 * 60_000
+    timestamps = [start + i * 60_000 for i in range(10_000)]
+    timestamps = timestamps[::2]
+    with pytest.raises(ValueError, match="lacuna interna excessiva|cobertura por candles insuficiente"):
+        download.validate_history_coverage(timestamps, start, end)
+
+
+def test_history_coverage_rejects_unaligned_timestamps():
+    start = 1_000_000 // 60_000 * 60_000
+    with pytest.raises(ValueError, match="desalinhados"):
+        download.validate_history_coverage([start + 1, start + 60_001], start, start + 120_000)
