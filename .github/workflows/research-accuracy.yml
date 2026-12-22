@@ -10,7 +10,7 @@ on:
       history_days:
         description: "Dias históricos solicitados à XGlobal"
         required: true
-        default: "60"
+        default: "40"
         type: choice
         options:
           - "40"
@@ -23,7 +23,7 @@ permissions:
 jobs:
   chronological-research:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - name: Checkout da branch auditada
         uses: actions/checkout@v5
@@ -40,7 +40,7 @@ jobs:
       - name: Baixar candles históricos reais da XGlobal
         env:
           PYTHONPATH: backend
-          TITAN_RESEARCH_DAYS: ${{ inputs.history_days || '90' }}
+          TITAN_RESEARCH_DAYS: ${{ inputs.history_days || '40' }}
         run: python -m research.download
       - name: Executar walk-forward por ativo, timeframe e horizonte
         env:
