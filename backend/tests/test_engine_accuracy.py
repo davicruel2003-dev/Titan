@@ -78,17 +78,17 @@ def test_volatility_is_a_filter_not_a_duplicate_directional_vote(monkeypatch):
 def test_gbm_holdout_training_purges_labels_crossing_dev_boundary(monkeypatch):
     from research import run_study
 
-    n = 80
+    n = 200
     bar_ms = 5 * 60_000
     horizon = 3
     times = np.arange(n, dtype=np.int64) * bar_ms
-    dev_end = 50 * bar_ms
+    dev_end = 150 * bar_ms
     captured = {}
 
     monkeypatch.setattr(
         run_study,
         "split_bounds",
-        lambda _times: (0, dev_end, 65 * bar_ms, int(times[-1])),
+        lambda _times: (0, dev_end, 175 * bar_ms, int(times[-1])),
     )
     monkeypatch.setattr("app.walkforward.make_folds", lambda *_: ([], 0))
 
