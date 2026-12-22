@@ -73,3 +73,40 @@ def test_volatility_is_a_filter_not_a_duplicate_directional_vote(monkeypatch):
     assert volatility["direction"] == "ABSTÉM"
     assert volatility["weight"] == 0.0
     assert "não conta como voto independente" in volatility["rationale"]
+
+
+def test_gbm_holdout_training_purges_labels_crossing_dev_boundary(monkeypatch):
+    from research import run_study
+
+    n = 80
+    bar_ms = 5 * 60_000
+    horizon = 3
+    times = np.arange(n, dtype=np.int64) * bar_ms
+    dev_end = 50 * bar_ms
+    captured = {}
+
+    monkeypatch.setattr(
+        run_study,
+        "split_bounds",
+        lambda _times: (0, dev_end, 65 * bar_ms, int(times[-1])),
+    )
+    monkeypatch.setattr("app.walkforward.make_folds", lambda *_: ([], 0))
+
+    def capture_winsorize_fit(x, mask):
+        captured["prefix_mask"] = mask.copy()
+        return np.zeros(x.shape[1]), np.ones(x.shape[1])
+
+    monkeypatch.setattr(run_study, "winsorize_fit", capture_winsorize_fit)
+    monkeypatch.setattr(run_study, "winsorize_apply", lambda x, _lo, _hi: x)
+    monkeypatch.setattr(run_study, "fit_gbm", lambda x, y: object())
+    monkeypatch.setattr(run_study, "predict_gbm", lambda _model, x: np.full(len(x), 0.6))
+
+    x = np.ones((n, 2), dtype=float)
+    y = np.resize(np.array([0.0, 1.0]), n)
+    dirs = np.zeros((1, n))
+    probs = np.full((1, n), 0.5)
+    run_study._gbm_fill(dirs, probs, ["ml_gbm"], x, y, times, "5m", horizon, 0)
+
+    mask = captured["prefix_mask"]
+    assert mask.any()
+    assert np.all(times[mask] + horizon * bar_ms < dev_end)
