@@ -174,11 +174,13 @@ class Hub:
             # O backfill inicial cobre a primeira conexão. Em reconexões, conferir
             # a cauda persistida de cada ativo e preencher somente lacunas reais.
             if self._feed_connected_once:
-                scheduled = 0
+                checks_completed = 0
                 for symbol in ASSETS:
                     try:
-                        if self.ensure_recent_candles(symbol, 120) >= 0:
-                            scheduled += 1
+                        # A checagem pode concluir sem agendar REST quando a cauda
+                        # já está íntegra; contar checks, não backfills agendados.
+                        self.ensure_recent_candles(symbol, 120)
+                        checks_completed += 1
                     except Exception as exc:
                         self._audit_safely(
                             "reconnect_backfill_check_error",
@@ -186,7 +188,7 @@ class Hub:
                         )
                 self._audit_safely(
                     "reconnect_backfill_check_completed",
-                    {"symbols_count": len(ASSETS), "checks_completed": scheduled},
+                    {"symbols_count": len(ASSETS), "checks_completed": checks_completed},
                 )
             else:
                 self._feed_connected_once = True
