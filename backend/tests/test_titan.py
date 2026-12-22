@@ -1169,3 +1169,65 @@ def test_hub_checks_real_candle_gaps_after_reconnect_but_not_first_connect(monke
 
     assert requested == [(symbol, 120)]
     assert any(kind == "reconnect_backfill_check_completed" for kind, _ in hub.store.events)
+
+
+def test_candle_window_coverage_detects_provider_limit_and_internal_gaps():
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    limited = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=opened,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=opened + 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for opened in range(start, start + 500 * 60_000, 60_000)
+    ]
+
+    coverage = service_module.candle_window_coverage(limited, "1m", start, end)
+    assert coverage["expected_count"] == 720
+    assert coverage["covered_count"] == 500
+    assert coverage["missing_count"] == 220
+    assert coverage["trailing_missing_count"] == 220
+    assert coverage["max_missing_run"] == 220
+    assert coverage["coverage_percent"] == pytest.approx(69.44)
+    assert coverage["tail_contiguous"] is False
+
+    complete = limited + [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=opened,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=opened + 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for opened in range(start + 500 * 60_000, end, 60_000)
+    ]
+    full_coverage = service_module.candle_window_coverage(complete, "1m", start, end)
+    assert full_coverage["missing_count"] == 0
+    assert full_coverage["coverage_percent"] == 100.0
+    assert full_coverage["tail_contiguous"] is True
+
+    with_one_internal_gap = [c for c in complete if c.open_time_ms != start + 300 * 60_000]
+    internal_coverage = service_module.candle_window_coverage(with_one_internal_gap, "1m", start, end)
+    assert internal_coverage["missing_count"] == 1
+    assert internal_coverage["interior_missing_count"] == 1
+    assert internal_coverage["max_missing_run"] == 1
+    assert internal_coverage["tail_contiguous"] is True
