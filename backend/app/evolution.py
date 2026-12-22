@@ -65,6 +65,10 @@ CATALOG = {
         "name": "Mudança de regime",
         "rule": "não entrar quando o 1m e o 15m divergem",
     },
+    "dados_insuficientes": {
+        "name": "Diagnóstico inconclusivo por falta de histórico íntegro",
+        "rule": "não atribuir causa sem candles fechados e contínuos suficientes",
+    },
 }
 
 
@@ -110,13 +114,13 @@ def _ranges(candles: list[dict]) -> list[float]:
     return out
 
 
-def diagnose_loss(*, direction: str, fresh: bool, closes_15m: list[float], closes_1m: list[float], entry_ms: int, candles_1m: list[dict] | None = None) -> dict:
-    """Uma causa do catálogo, só com os candles em volta da perda."""
+def diagnose_loss(*, direction: str, fresh: bool | None, closes_15m: list[float], closes_1m: list[float], entry_ms: int, candles_1m: list[dict] | None = None) -> dict:
+    """Uma causa provável, sem inventar frescor ou completar histórico ausente."""
     candles_1m = candles_1m or [{"close": value, "high": value, "low": value} for value in closes_1m]
     side = 1 if direction == "COMPRA" else -1
-    if not fresh:
+    if fresh is False:
         key = "feed_atrasado"
-    elif side and trend_sign(closes_15m) == -side:
+    elif side and len(closes_15m) >= 20 and trend_sign(closes_15m) == -side:
         key = "contra_15m"
     else:
         rsi = _rsi_last(closes_1m)
@@ -159,6 +163,8 @@ def diagnose_loss(*, direction: str, fresh: bool, closes_15m: list[float], close
             key = "liquidez"
         elif sign_1m and sign_15m and sign_1m != sign_15m:
             key = "regime"
+        elif len(closes_1m) < 20 and len(closes_15m) < 20:
+            key = "dados_insuficientes"
         else:
             key = "regime"
     spec = CATALOG[key]
@@ -418,8 +424,52 @@ class Evolution:
             if exit_close is None:
                 exit_close = trade.get("entry_close")
             reason = ctx["pattern"]
+            loss_diagnosis = None
+            directional_validation = None
+            if result == "LOSS":
+                candles_1m = _feature_candles_at(
+                    hub.store.candles(symbol, "1m"), opened, "1m"
+                )
+                candles_15m = _feature_candles_at(
+                    hub.store.candles(symbol, "15m"), opened, "15m"
+                )
+                entry_price = float(trade["entry_close"])
+                exit_price = float(exit_close)
+                expected_result = (
+                    "EMPATE" if exit_price == entry_price
+                    else "WIN" if (direction == "COMPRA" and exit_price > entry_price)
+                    or (direction == "VENDA" and exit_price < entry_price)
+                    else "LOSS"
+                )
+                directional_validation = {
+                    "stored_result": result,
+                    "price_derived_result": expected_result,
+                    "consistent": expected_result == result,
+                }
+                # Freshness is not persisted in the historical auto ledger. None means
+                # unknown; never label a historical loss as stale without entry evidence.
+                recorded_fresh = trade.get("feed_fresh")
+                freshness = recorded_fresh if isinstance(recorded_fresh, bool) else None
+                loss_diagnosis = diagnose_loss(
+                    direction=direction,
+                    fresh=freshness,
+                    closes_15m=[float(c["close"]) for c in candles_15m],
+                    closes_1m=[float(c["close"]) for c in candles_1m],
+                    entry_ms=opened,
+                    candles_1m=candles_1m,
+                )
+                if not directional_validation["consistent"]:
+                    loss_diagnosis = {
+                        "rule_key": "classificacao_direcional",
+                        "name": "Inconsistência na classificação direcional",
+                        "rule_text": "revalidar direção, preço de entrada e preço de vencimento antes de aprender com a perda",
+                        "what_happened": "resultado armazenado diverge do movimento real do preço",
+                    }
+                reason = f"{ctx['pattern']} · diagnóstico: {loss_diagnosis['name']}"
+                if freshness is None:
+                    reason += " · frescor do feed não registrado no instante da entrada"
             if result == "LOSS" and ctx["tools_used"]:
-                reason = f"{ctx['pattern']} · atribuída a {', '.join(ctx['tools_used'])}"
+                reason += f" · ferramentas: {', '.join(ctx['tools_used'])}"
             sample = {
                 "trade_key": key,
                 "session_id": trade.get("session_id"),
@@ -440,6 +490,12 @@ class Evolution:
                     "tools": ctx["tools"],
                     "n": len(candles),
                     "close": float(trade["entry_close"]),
+                    "loss_diagnosis": loss_diagnosis,
+                    "directional_validation": directional_validation,
+                    "feed_freshness": (
+                        "REGISTRADA" if isinstance(trade.get("feed_fresh"), bool)
+                        else "NAO_REGISTRADA"
+                    ) if result == "LOSS" else None,
                 },
                 "entry_close": float(trade["entry_close"]),
                 "exit_close": float(exit_close),
