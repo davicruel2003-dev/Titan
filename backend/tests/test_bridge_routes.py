@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import bridge_routes
 from app.bridge_routes import DEFAULT_PROFILE, STATE, canonical_json, profile_sha256
 from app.main import build_app
+from app.store import Store
 
 PASSWORD = "titan-test-secret"  # mesma senha ficticia do conftest
 
@@ -24,10 +25,15 @@ def _basic(password: str = PASSWORD) -> dict[str, str]:
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", PASSWORD)
     STATE.reset()
-    app = build_app()
-    with TestClient(app) as c:
-        yield c
-    STATE.reset()
+    # Cada teste usa seu próprio arquivo para não compartilhar estado SQLite.
+    store = Store(tmp_path / "bridge-routes.sqlite3")
+    app = build_app(store)
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        store.close()
+        STATE.reset()
 
 
 ROUTES = [
@@ -240,3 +246,23 @@ def test_protected_files_untouched():
     untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], cwd=root, capture_output=True, text=True).stdout.split()
     allowed = {"backend/app/bridge_routes.py", "backend/app/main.py", "backend/tests/test_bridge_routes.py"}
     assert set(changed) | set(untracked) <= allowed, (changed, untracked)
+
+
+def test_injected_store_never_starts_neon_snapshot_loop(tmp_path, monkeypatch):
+    from app import main as main_module
+
+    called = False
+
+    async def unexpected_snapshot_loop(store):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(main_module, "snapshot_loop", unexpected_snapshot_loop)
+    store = Store(tmp_path / "injected-store-no-neon.sqlite3")
+    app = build_app(store)
+    try:
+        with TestClient(app):
+            assert called is False
+            assert app.state.persistence_task is None
+    finally:
+        store.close()
