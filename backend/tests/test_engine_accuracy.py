@@ -233,3 +233,36 @@ def test_committee_calibration_keeps_valid_binary_labels():
     assert scored["n"] == 4
     assert scored["hits"] == 4
     assert scored["losses"] == 0
+
+
+
+def test_committee_rejects_invalid_threshold_configuration():
+    import numpy as np
+    import pytest
+    from app.committee import chair_arrays
+
+    dirs = np.ones((3, 2))
+    probs = np.full((3, 2), 0.7)
+    weights = np.ones(3)
+    for tau in (float("nan"), float("inf"), -0.01, 0.5001):
+        with pytest.raises(ValueError, match="tau"):
+            chair_arrays(dirs, probs, weights, tau=tau)
+    for quorum in (float("nan"), float("inf"), 0.0, -0.1, 1.01):
+        with pytest.raises(ValueError, match="quorum"):
+            chair_arrays(dirs, probs, weights, tau=0.05, quorum=quorum)
+    for min_voters in (0, -1, 4, 1.5, True):
+        with pytest.raises(ValueError, match="min_voters"):
+            chair_arrays(dirs, probs, weights, tau=0.05, min_voters=min_voters)
+
+
+def test_committee_rejects_malformed_calibration_shapes_and_minimum():
+    import numpy as np
+    import pytest
+    from app.committee import score_signals, weights_from_hits
+
+    with pytest.raises(ValueError, match="inconsistent shapes"):
+        weights_from_hits(np.ones((2, 3)), np.ones(2), np.ones(2, dtype=bool))
+    with pytest.raises(ValueError, match="positive integer"):
+        weights_from_hits(np.ones((1, 2)), np.ones(2), np.ones(2, dtype=bool), min_n=0)
+    with pytest.raises(ValueError, match="inconsistent shapes"):
+        score_signals(np.array(["COMPRA"]), np.ones(2), np.ones(2, dtype=bool))
