@@ -29,8 +29,36 @@ from .volume_diagnostics import VolumeDiagnostics
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
 KEEPALIVE_S = 600
-CANDLE_BACKFILL_TIMEOUT_S = 8.0
+CANDLE_BACKFILL_TIMEOUT_S = 20.0
 CANDLE_BACKFILL_COOLDOWN_S = 30.0
+
+CANDLE_BACKFILL_WINDOW_MS = 6 * 3_600_000
+
+
+async def fetch_candles_windowed(client, symbol: str, interval: str, start_ms: int, end_ms: int) -> list[Candle]:
+    """Busca histórico em janelas menores que o limite usual de 500 candles da API.
+
+    As janelas são semiabertas para evitar duplicatas nas fronteiras. A ordenação
+    e deduplicação por open_time_ms tornam a operação determinística mesmo quando
+    o provedor inclui a última vela de uma janela na resposta anterior.
+    """
+    start = int(start_ms)
+    end = int(end_ms)
+    if end <= start:
+        return []
+    collected: dict[int, Candle] = {}
+    cursor = start
+    while cursor < end:
+        window_end = min(cursor + CANDLE_BACKFILL_WINDOW_MS, end)
+        batch = await fetch_candles(client, symbol, interval, cursor, window_end)
+        for candle in batch:
+            opened = int(candle.open_time_ms)
+            if cursor <= opened < window_end:
+                collected[opened] = candle
+        cursor = window_end
+    return [collected[key] for key in sorted(collected)]
+
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -514,7 +542,7 @@ class Hub:
         async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
             for symbol in ASSETS:
                 try:
-                    candles = await fetch_candles(client, symbol, "1m", start, now)
+                    candles = await fetch_candles_windowed(client, symbol, "1m", start, now)
                     inserted = await asyncio.to_thread(self._store_candles, candles)
                 except Exception as exc:
                     errors += 1

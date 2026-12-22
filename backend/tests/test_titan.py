@@ -1009,3 +1009,32 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
     store.close()
+
+
+def test_fetch_candles_windowed_splits_12h_history_and_deduplicates_boundaries(monkeypatch):
+    from types import SimpleNamespace
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    calls = []
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((start_ms, end_ms))
+        # Simula o provedor incluindo a vela de fronteira nas duas respostas.
+        points = [start_ms, end_ms - 60_000]
+        if len(calls) > 1:
+            points.append(start_ms - 60_000)
+        return [SimpleNamespace(open_time_ms=point) for point in points if start <= point < end]
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    candles = asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    )
+
+    assert len(calls) == 2
+    assert all((right - left) <= 6 * 60 * 60_000 for left, right in calls)
+    timestamps = [candle.open_time_ms for candle in candles]
+    assert timestamps == sorted(set(timestamps))
+    assert timestamps[0] == start
+    assert timestamps[-1] == end - 60_000
