@@ -102,7 +102,7 @@ def _record_directional_learning_sample(store, row: dict, directional_result: st
             "trade_key": f"decision:{int(row['id'])}",
             "recorded_at_ms": recorded_at_ms,
             "symbol": row["symbol"],
-            "expiry": str(row.get("interval") or "1m"),
+            "expiry": f"{str(row.get('interval') or '1m')}:{max(1, int(row.get('horizon') or 1))}",
             "method": "decision_label_v1",
             "direction": signal,
             "result": {"ACERTO": "WIN", "ERRO": "LOSS", "EMPATE": "TIE"}[directional_result],
