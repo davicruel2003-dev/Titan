@@ -111,7 +111,7 @@ def stack_votes(votes: dict[str, tuple[np.ndarray, np.ndarray]], names: list[str
 def weights_from_hits(dirs: np.ndarray, y: np.ndarray, mask: np.ndarray, min_n: int = 15) -> np.ndarray:
     weights = np.zeros(dirs.shape[0])
     for i in range(dirs.shape[0]):
-        m = mask & (dirs[i] != 0) & np.isfinite(y)
+        m = mask & (dirs[i] != 0) & np.isfinite(y) & np.isin(y, (0, 1))
         if int(m.sum()) < min_n:
             continue
         pred_up = dirs[i][m] > 0
@@ -161,8 +161,9 @@ def chair_arrays(
 
 
 def score_signals(signal: np.ndarray, y: np.ndarray, mask: np.ndarray) -> dict:
-    m = mask & np.isfinite(y) & np.isin(signal, ["COMPRA", "VENDA"])
-    opportunities = int((mask & np.isfinite(y)).sum())
+    valid_labels = np.isfinite(y) & np.isin(y, (0, 1))
+    m = mask & valid_labels & np.isin(signal, ["COMPRA", "VENDA"])
+    opportunities = int((mask & valid_labels).sum())
     acted = int(m.sum())
     if acted == 0:
         return {"n": 0, "hits": 0, "losses": 0, "hit_rate": None, "wilson": None, "coverage": 0.0, "opportunities": opportunities}
