@@ -55,7 +55,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: titan-raw-history-${{ github.run_id }}
-          path: backend/data/m1.npz
+          path: |
+            backend/data/m1.npz
+            backend/artifacts/history-coverage.json
           if-no-files-found: warn
           retention-days: 7
       # Resultados só são publicados quando download, cobertura, walk-forward e auditoria passam.
