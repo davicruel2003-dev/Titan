@@ -187,6 +187,11 @@ def save_snapshot(store) -> bool:
             with sqlite3.connect(sqlite_path) as destination:
                 store._conn.backup(destination)
 
+        # Não publicar uma cópia apenas porque a API backup terminou:
+        # validar integridade física e esquema antes de calcular/enviar o snapshot.
+        if not _sqlite_is_usable(sqlite_path):
+            raise sqlite3.DatabaseError("SQLite snapshot integrity/schema validation failed")
+
         digest = hashlib.sha256()
         raw_size = 0
         with sqlite_path.open("rb") as source, gzip_path.open("wb") as output:
