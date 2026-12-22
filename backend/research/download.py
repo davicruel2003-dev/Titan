@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from pathlib import Path
 
@@ -17,6 +18,19 @@ DATA = ROOT / "backend" / "data"
 OUT = DATA / "m1.npz"
 
 RETRYABLE_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
+ALLOWED_HISTORY_DAYS = (40, 60, 90)
+
+
+def requested_history_days() -> int:
+    """Lê a janela da pesquisa sem permitir valores arbitrários no workflow."""
+    raw = os.environ.get("TITAN_RESEARCH_DAYS", "60").strip()
+    try:
+        days = int(raw)
+    except ValueError as exc:
+        raise ValueError("TITAN_RESEARCH_DAYS deve ser 40, 60 ou 90") from exc
+    if days not in ALLOWED_HISTORY_DAYS:
+        raise ValueError("TITAN_RESEARCH_DAYS deve ser 40, 60 ou 90")
+    return days
 
 
 async def _fetch_window(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: int) -> list:
@@ -54,10 +68,14 @@ async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: 
     return rows
 
 
-async def download(days: int = 40) -> Path:
+async def download(days: int | None = None) -> Path:
+    days = requested_history_days() if days is None else int(days)
+    if days not in ALLOWED_HISTORY_DAYS:
+        raise ValueError("days deve ser 40, 60 ou 90")
     DATA.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
     start = now - days * 86_400_000
+    print(f"janela solicitada={days} dias start_ms={start} end_ms={now}", flush=True)
     arrays = {}
     async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
         for symbol in ASSETS:
@@ -81,4 +99,4 @@ async def download(days: int = 40) -> Path:
 
 
 if __name__ == "__main__":
-    asyncio.run(download())
+    asyncio.run(download(requested_history_days()))
