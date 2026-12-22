@@ -102,3 +102,38 @@ def test_evolution_endpoints_require_auth_and_keep_fallbacks_off(tmp_path, monke
         assert "Mesa avançada" not in script
         assert "Análise com IA" not in script
         assert "localSuggestion" in script
+
+
+
+def test_evolution_features_exclude_candle_not_closed_at_trade_entry():
+    from app.evolution import _feature_candles_at
+
+    candles = [
+        {
+            "open_time_ms": 1_700_000_000_000 - 60_000,
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5,
+            "volume": 10.0, "source": "LIVE_WS", "complete": True, "integrity_ok": True,
+        },
+        {
+            "open_time_ms": 1_700_000_000_000,
+            "open": 100.5, "high": 105.0, "low": 100.0, "close": 104.0,
+            "volume": 20.0, "source": "LIVE_WS", "complete": True, "integrity_ok": True,
+        },
+    ]
+    selected = _feature_candles_at(candles, 1_700_000_000_000, "1m")
+    assert len(selected) == 1
+    assert selected[0]["close"] == 100.5
+
+
+def test_evolution_features_require_exact_interval_and_integrity():
+    from app.evolution import _feature_candles_at
+
+    candles = [
+        {
+            "open_time_ms": 1_700_000_000_000 - 60_000,
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5,
+            "volume": 10.0, "source": "LIVE_WS", "complete": True, "integrity_ok": False,
+        },
+    ]
+    assert _feature_candles_at(candles, 1_700_000_000_000, "1m") == []
+    assert _feature_candles_at(candles, 1_700_000_000_000, "unknown") == []
