@@ -627,6 +627,24 @@ class Store:
             ).fetchone()
         return None if row is None else dict(row)
 
+    def unrecorded_directional_learning_decisions(self, limit: int = 10_000) -> list[dict]:
+        """Recupera rótulos direcionais cujo sample ainda não foi persistido."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT d.* FROM decisions AS d
+                   WHERE d.directional_result IN ('ACERTO', 'ERRO', 'EMPATE')
+                     AND d.signal IN ('COMPRA', 'VENDA')
+                     AND d.close_at_decision IS NOT NULL
+                     AND d.close_at_horizon IS NOT NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM learning_samples AS s
+                         WHERE s.trade_key = 'decision:' || d.id
+                     )
+                   ORDER BY d.id LIMIT ?""",
+                (max(1, min(int(limit), 100_000)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def add_learning_sample(self, row: dict) -> bool:
         features = row.get("features") if isinstance(row.get("features"), str) else json.dumps(row.get("features") or {}, ensure_ascii=False, default=str)
         try:
