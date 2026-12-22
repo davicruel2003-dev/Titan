@@ -16,6 +16,25 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "backend" / "data"
 OUT = DATA / "m1.npz"
 
+RETRYABLE_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
+
+
+async def _fetch_window(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: int) -> list:
+    """Retry limitado para falhas transitórias; nunca pula silenciosamente uma janela."""
+    for attempt in range(3):
+        try:
+            return await fetch_candles(client, symbol, "1m", start_ms, end_ms)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in RETRYABLE_HTTP_STATUS:
+                raise
+            error = exc
+        except httpx.TransportError as exc:
+            error = exc
+        if attempt == 2:
+            raise error
+        await asyncio.sleep(0.5 * (2 ** attempt))
+    raise RuntimeError("janela de candles não consultada")
+
 
 async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: int) -> list:
     bar = 60_000
@@ -23,12 +42,7 @@ async def _pages(client: httpx.AsyncClient, symbol: str, start_ms: int, end_ms: 
     rows = []
     while cursor < end_ms:
         page_end = min(cursor + 500 * bar, end_ms)
-        try:
-            candles = await fetch_candles(client, symbol, "1m", cursor, page_end)
-        except Exception as exc:
-            print(f"{symbol} falha {type(exc).__name__} em {cursor}", flush=True)
-            cursor = page_end
-            continue
+        candles = await _fetch_window(client, symbol, cursor, page_end)
         if not candles:
             cursor = page_end
             continue
