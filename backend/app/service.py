@@ -1059,7 +1059,7 @@ class Hub:
             if len(frames) < 30:
                 continue
             quality, _fresh = self._quality(symbol)
-            eff_quality = max(quality, 0.75) if len(frames) >= 30 else quality
+            eff_quality = quality
             dec = decide(
                 symbol,
                 np.array([c.open for c in frames]),
