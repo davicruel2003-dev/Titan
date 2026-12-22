@@ -452,6 +452,8 @@ class Hub:
                             "close": frames[-1].close,
                             "n": len(frames),
                             "candles": [item.to_dict() for item in frames[-60:]],
+                            # Parâmetros congelados usados pelo comitê nesta decisão.
+                            "asset_spec_snapshot": spec,
                             "quality_snapshot": {
                                 "score": quality,
                                 "feed_connected": bool(fresh),
