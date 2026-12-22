@@ -325,6 +325,7 @@ def test_scanner_entry_requires_exact_closed_m1_candle_and_matching_price(tmp_pa
     trade = store.open_auto_trades()[0]
     assert trade["opened_at_ms"] == entry_at
     assert trade["entry_close"] == 100.0
+    assert trade["feed_fresh"] == 1
     store.close()
 
 
