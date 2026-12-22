@@ -80,7 +80,7 @@ def _gbm_fill(dirs, probs, names, x, y, times, interval, horizon, row_index: int
         probs[row_index, region] = pred
         dirs[row_index, region] = np.where(pred >= 0.55, 1, np.where(pred <= 0.45, -1, 0))
     # Modelo do holdout: treinado só antes do fim do desenvolvimento.
-    prefix = (times < dev_end) & usable
+    prefix = (times + horizon * bar < dev_end) & usable
     if int(prefix.sum()) >= 80 and len(np.unique(y[prefix])) > 1:
         idx = np.where(prefix)[0][-int(PROTOCOL["max_neural_rows"]) :]
         lo, hi = winsorize_fit(x, prefix)
