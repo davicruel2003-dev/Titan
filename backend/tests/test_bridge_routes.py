@@ -246,3 +246,23 @@ def test_protected_files_untouched():
     untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], cwd=root, capture_output=True, text=True).stdout.split()
     allowed = {"backend/app/bridge_routes.py", "backend/app/main.py", "backend/tests/test_bridge_routes.py"}
     assert set(changed) | set(untracked) <= allowed, (changed, untracked)
+
+
+def test_injected_store_never_starts_neon_snapshot_loop(tmp_path, monkeypatch):
+    from app import main as main_module
+
+    called = False
+
+    async def unexpected_snapshot_loop(store):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(main_module, "snapshot_loop", unexpected_snapshot_loop)
+    store = Store(tmp_path / "injected-store-no-neon.sqlite3")
+    app = build_app(store)
+    try:
+        with TestClient(app):
+            assert called is False
+            assert app.state.persistence_task is None
+    finally:
+        store.close()
