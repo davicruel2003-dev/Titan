@@ -6,7 +6,8 @@ import numpy as np
 
 from .stats import wilson_interval
 
-CLASSICAL = ("tendencia", "candle", "momentum", "volatilidade", "suporte_resistencia", "pullback")
+# Votos direcionais independentes; volatilidade permanece filtro de regime separado.
+CLASSICAL = ("tendencia", "candle", "momentum", "suporte_resistencia", "pullback")
 
 
 def _sign_to_p(direction: np.ndarray, strength: np.ndarray) -> np.ndarray:
