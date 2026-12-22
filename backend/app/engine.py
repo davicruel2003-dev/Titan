@@ -69,7 +69,7 @@ def decide(
         tau = float(spec.get("tau", 1.0))
     except (TypeError, ValueError, OverflowError):
         return _aguardar(symbol, "limiar de confiança inválido — sinal bloqueado", data_quality, [])
-    if not np.isfinite(tau) or not 0.0 <= tau <= 0.5:
+    if not np.isfinite(tau) or not 0.0 <= tau <= 1.0:
         return _aguardar(symbol, "limiar de confiança fora do intervalo — sinal bloqueado", data_quality, [])
     dirs, probs = stack_votes(votes, names)
     from app.committee import chair_arrays
