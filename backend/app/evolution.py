@@ -251,32 +251,59 @@ def _pnl(result: str) -> float:
 
 
 def _feature_candles_at(candles: list[dict], opened_at_ms: int, interval: str) -> list[dict]:
-    """Retorna somente candles íntegros cujo fechamento já era conhecido na entrada."""
+    """Retorna o sufixo contínuo de candles íntegros já fechados na entrada."""
     interval_ms = INTERVAL_MS.get(str(interval or ""))
     if interval_ms is None:
         return []
-    selected = []
+    try:
+        cutoff_ms = int(opened_at_ms)
+    except (TypeError, ValueError, OverflowError):
+        return []
+    eligible = []
     for candle in candles:
         if (
-            candle.get("source") not in CANDLE_SOURCES
+            not isinstance(candle, dict)
+            or candle.get("source") not in CANDLE_SOURCES
             or not candle.get("complete")
             or not candle.get("integrity_ok")
         ):
             continue
         try:
             open_time_ms = int(candle["open_time_ms"])
+            values = {
+                "open": float(candle["open"]),
+                "high": float(candle["high"]),
+                "low": float(candle["low"]),
+                "close": float(candle["close"]),
+                "volume": float(candle.get("volume") or 0),
+            }
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
-        if open_time_ms + interval_ms > int(opened_at_ms):
+        if (
+            open_time_ms < 0
+            or open_time_ms % interval_ms != 0
+            or open_time_ms + interval_ms > cutoff_ms
+            or not all(np.isfinite(value) for value in values.values())
+            or min(values["open"], values["high"], values["low"], values["close"]) <= 0
+            or values["volume"] < 0
+            or values["high"] < max(values["open"], values["close"], values["low"])
+            or values["low"] > min(values["open"], values["close"], values["high"])
+        ):
             continue
-        selected.append({
-            "open": float(candle["open"]),
-            "high": float(candle["high"]),
-            "low": float(candle["low"]),
-            "close": float(candle["close"]),
-            "volume": float(candle.get("volume") or 0),
-        })
-    return selected
+        eligible.append((open_time_ms, values))
+    eligible.sort(key=lambda item: item[0])
+    timestamps = [item[0] for item in eligible]
+    if len(timestamps) != len(set(timestamps)):
+        return []
+    if not eligible:
+        return []
+    # Indicadores de janela não podem tratar barras separadas por lacunas como vizinhas.
+    suffix = [eligible[-1]]
+    for item in reversed(eligible[:-1]):
+        if suffix[-1][0] - item[0] != interval_ms:
+            break
+        suffix.append(item)
+    return [values for _timestamp, values in reversed(suffix)]
 
 
 class Evolution:
