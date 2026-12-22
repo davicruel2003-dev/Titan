@@ -1009,3 +1009,51 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
     store.close()
+
+
+
+def test_live_probability_scoring_updates_every_changed_asset_and_skips_unchanged_tips(monkeypatch):
+    from types import SimpleNamespace
+    from app import service as service_module
+
+    symbols = ("BTCUSDT.OTC", "EURUSD.OTC", "ETHUSDT.OTC")
+    monkeypatch.setattr(service_module, "ASSETS", symbols)
+    tips = {symbol: (100, 1_800_000_000_000) for symbol in symbols}
+    scored = []
+    events = []
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            assert interval == "1m"
+            return tips[symbol]
+
+    hub = object.__new__(service_module.Hub)
+    hub.store = FakeStore()
+    hub._scored_tip = {}
+    hub._live_p = {}
+    hub._live_p_at = {}
+    hub._prob_cache = {}
+    hub.probabilities = {"assets": {symbol: {"1m": {"method": "platt"}} for symbol in symbols}}
+    hub._frames = lambda symbol, interval: [
+        SimpleNamespace(
+            open_time_ms=1_800_000_000_000 + i * 60_000,
+            open=100.0 + i, high=101.0 + i, low=99.0 + i,
+            close=100.5 + i, volume=1.0,
+        )
+        for i in range(80)
+    ]
+    hub._audit_safely = lambda kind, payload: events.append((kind, payload))
+    monkeypatch.setattr(service_module, "latest_probability", lambda *args: scored.append(args[0][0]) or 0.61)
+
+    hub._score_one_changed_asset()
+    assert set(hub._live_p) == {(symbol, "1m") for symbol in symbols}
+    assert len(scored) == len(symbols)
+    assert len([event for event in events if event[0] == "live_probability_scored"]) == len(symbols)
+
+    hub._score_one_changed_asset()
+    assert len(scored) == len(symbols)
+
+    tips[symbols[1]] = (101, 1_800_000_060_000)
+    hub._score_one_changed_asset()
+    assert len(scored) == len(symbols) + 1
+    assert events[-1][1]["symbol"] == symbols[1]
