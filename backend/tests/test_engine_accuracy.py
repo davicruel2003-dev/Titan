@@ -163,3 +163,24 @@ def test_valid_flat_ohlc_is_not_rejected(monkeypatch):
     result = decide("BTCUSDT.OTC", flat, flat, flat, flat, {"approved": False}, 1.0)
     assert result["signal"] == "AGUARDAR"
     assert "OHLC" not in result["justification"]
+
+
+
+def test_committee_treats_invalid_model_outputs_as_abstentions():
+    from app.committee import chair_arrays
+
+    dirs = np.array([[1.0], [1.0], [1.0], [1.0]])
+    probs = np.array([[0.70], [np.nan], [1.20], [0.80]])
+    weights = np.array([1.0, 1.0, 1.0, np.inf])
+    result = chair_arrays(dirs, probs, weights, tau=0.05, quorum=0.5, min_voters=1)
+    assert result["voters"][0] == 1
+    assert result["signal"][0] == "COMPRA"
+    assert result["p_up"][0] == 0.70
+
+
+def test_committee_rejects_inconsistent_array_shapes():
+    import pytest
+    from app.committee import chair_arrays
+
+    with pytest.raises(ValueError, match="inconsistent shapes"):
+        chair_arrays(np.ones((2, 3)), np.ones((1, 3)), np.ones(2), tau=0.05)
