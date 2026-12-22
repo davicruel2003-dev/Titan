@@ -186,7 +186,8 @@ def test_rest_guard_and_ws_parse():
     builder = MinuteBuilder("BTCUSDT.OTC")
     assert builder.update({"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}, 70_000) == []
     closed = builder.update({"time_ms": 190_000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 1}, 200_000)
-    assert closed and closed[0].source == "LIVE_WS"
+    assert closed == []  # barra de 60s ficou parcial e não pode virar candle completo
+    assert 60_000 in builder.gaps
     assert 120_000 in builder.gaps
 
 
@@ -699,3 +700,312 @@ def test_paper_settlement_uses_exact_m1_horizon_close_not_later_candle():
     )
     hub._settle_due(later)
     assert hub.paper.settled == [(1, 101, due)]
+
+
+def test_ensure_recent_candles_requests_backfill_when_recent_history_has_gap():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000 + (60_000 if i >= 80 else 0),
+            "complete": 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == ["BTCUSDT.OTC"]
+
+
+def test_ensure_recent_candles_skips_backfill_for_contiguous_recent_history():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000,
+            "complete": 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == []
+
+
+def test_ensure_recent_candles_requests_backfill_when_first_candle_is_incomplete():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000,
+            "complete": 0 if i == 0 else 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == ["BTCUSDT.OTC"]
+
+
+def test_ensure_recent_candles_requests_backfill_when_timestamp_is_invalid():
+    from app.service import Hub
+
+    start = 1_700_000_000_000
+    rows = [
+        {
+            "open_time_ms": start + i * 60_000,
+            "complete": 1,
+            "integrity_ok": 1,
+        }
+        for i in range(120)
+    ]
+    rows[-1]["open_time_ms"] = None
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]
+
+        def recent_candles(self, symbol, interval, limit):
+            return rows[-limit:]
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    requested = []
+    hub.request_candle_backfill = lambda symbol: requested.append(symbol) or True
+
+    assert hub.ensure_recent_candles("BTCUSDT.OTC", 120) == 120
+    assert requested == ["BTCUSDT.OTC"]
+
+
+def test_minute_builder_closes_only_on_the_next_consecutive_minute():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    first = {"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}
+    next_minute = {"time_ms": 120_000, "open": 1.1, "high": 1.3, "low": 1.0, "close": 1.2, "volume": 1}
+    assert builder.update(first, 70_000) == []
+    closed = builder.update(next_minute, 130_000)
+    assert len(closed) == 1
+    assert closed[0].open_time_ms == 60_000
+    assert closed[0].complete is True
+    assert builder.gaps == []
+
+
+def test_minute_builder_discards_partial_minute_across_reconnect():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    first = {"time_ms": 60_000, "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 1}
+    same_minute_after_reconnect = {"time_ms": 90_000, "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15, "volume": 1}
+    next_minute = {"time_ms": 120_000, "open": 1.15, "high": 1.3, "low": 1.1, "close": 1.2, "volume": 1}
+    assert builder.update(first, 70_000) == []
+    builder.discard_forming_after_disconnect()
+    assert builder.update(same_minute_after_reconnect, 95_000) == []
+    assert builder.current is None
+    assert builder.update(next_minute, 130_000) == []
+    assert builder.current["open_time_ms"] == 120_000
+    assert 60_000 in builder.gaps
+
+
+@pytest.mark.parametrize("target,minutes", [("5m", 5), ("15m", 15), ("30m", 30), ("1h", 60)])
+def test_aggregate_timeframes_require_every_minute_and_recover_after_gap(target, minutes):
+    # Alinhado à hora para que o início também seja válido em H1.
+    start = 1_700_002_800_000
+    complete = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=start + i * 60_000,
+            open=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            close=100.5 + i,
+            volume=1.0,
+            source="LIVE_WS",
+            received_at_ms=start + (i + 1) * 60_000,
+            complete=True,
+        )
+        for i in range(minutes)
+    ]
+    assert len(aggregate(complete, target)) == 1
+
+    # Um minuto ausente invalida o balde inteiro; nenhum agregado parcial é criado.
+    missing = complete[: minutes // 2] + complete[minutes // 2 + 1 :]
+    assert aggregate(missing, target) == []
+
+    # Um novo balde completo após o gap volta a ser agregado normalmente.
+    next_start = start + 2 * minutes * 60_000
+    recovered = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=next_start + i * 60_000,
+            open=200.0 + i,
+            high=201.0 + i,
+            low=199.0 + i,
+            close=200.5 + i,
+            volume=1.0,
+            source="LIVE_WS",
+            received_at_ms=next_start + (i + 1) * 60_000,
+            complete=True,
+        )
+        for i in range(minutes)
+    ]
+    assert len(aggregate(recovered, target)) == 1
+
+
+def test_store_recovers_candle_history_after_database_reopen(tmp_path):
+    db_path = tmp_path / "restart-continuity.db"
+    store = Store(db_path)
+    start = 1_700_000_000_000
+    candle = Candle(
+        symbol="BTCUSDT.OTC",
+        interval="1m",
+        open_time_ms=start,
+        open=100.0,
+        high=101.0,
+        low=99.0,
+        close=100.5,
+        volume=1.0,
+        source="REST_HISTORICAL",
+        received_at_ms=start + 60_000,
+        complete=True,
+    )
+    assert store.insert_candle(candle) is True
+    store.close()
+
+    reopened = Store(db_path)
+    rows = reopened.recent_candles("BTCUSDT.OTC", "1m", 10)
+    assert len(rows) == 1
+    assert rows[0]["open_time_ms"] == start
+    assert rows[0]["close"] == 100.5
+    reopened.close()
+
+
+def test_frames_never_promotes_persisted_incomplete_or_invalid_candles():
+    from app.service import Hub
+
+    start = 1_700_002_800_000
+    base = {
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "open": 100.0,
+        "high": 101.0,
+        "low": 99.0,
+        "close": 100.5,
+        "volume": 1.0,
+        "source": "LIVE_WS",
+        "received_at_ms": start + 60_000,
+        "complete": 1,
+        "integrity_ok": 1,
+    }
+    rows = [
+        {**base, "open_time_ms": start},
+        {**base, "open_time_ms": start + 60_000, "complete": 0},
+        {**base, "open_time_ms": start + 120_000, "integrity_ok": 0},
+    ]
+
+    class FakeStore:
+        def candle_tip(self, symbol, interval):
+            return len(rows), rows[-1]["open_time_ms"]
+
+        def candles(self, symbol, interval):
+            return rows
+
+    hub = object.__new__(Hub)
+    hub.store = FakeStore()
+    hub._frame_cache = {}
+    frames = hub._frames("BTCUSDT.OTC", "1m")
+    assert [item.open_time_ms for item in frames] == [start]
+
+
+def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, monkeypatch):
+    from app import service as service_module
+
+    store = Store(tmp_path / "backfill-proof.db")
+    hub = object.__new__(Hub)
+    hub.store = store
+    hub._candle_backfill_failed_at = {}
+    hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
+
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start = now - (now % 60_000) - 120 * 60_000
+    candles = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=start + i * 60_000,
+            open=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            close=100.5 + i,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=start + (i + 1) * 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for i in range(120)
+    ]
+
+    async def fake_fetch_candles(client, symbol, interval, start_ms, end_ms):
+        assert symbol == "BTCUSDT.OTC"
+        assert interval == "1m"
+        return candles
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch_candles)
+    asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+
+    tail = store.recent_candles("BTCUSDT.OTC", "1m", 120)
+    assert len(tail) == 120
+    assert all(
+        int(current["open_time_ms"]) - int(previous["open_time_ms"]) == 60_000
+        for previous, current in zip(tail, tail[1:])
+    )
+    audits = store._conn.execute("SELECT kind, payload_json FROM audit ORDER BY rowid").fetchall()
+    events = {row["kind"]: json.loads(row["payload_json"]) for row in audits}
+    assert events["backfill_started"]["symbol"] == "BTCUSDT.OTC"
+    assert events["backfill_completed"]["fetched_count"] == 120
+    assert events["backfill_completed"]["inserted_count"] == 120
+    assert events["backfill_completed"]["tail_contiguous"] is True
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
+    store.close()

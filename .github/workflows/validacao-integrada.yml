@@ -1,10 +1,17 @@
 name: Validacao integrada do TITAN VISION AI
+# Suite integral obrigatória para mudanças de continuidade e qualidade de candles.
 
 on:
   push:
     branches:
       - integration/audit-combined-2026-12-21
       - audit/corrections-auth-export-live-probabilities-2026-12-21
+      - audit/candle-settlement-mainline-2026-12-21
+      - audit/backfill-repair-history-continuity-2026-12-21
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
       - audit/candle-settlement-mainline-2026-12-21
   workflow_dispatch:
 

@@ -401,6 +401,16 @@ class Store:
             ).fetchone()
         return int(row[0]), int(row[1])
 
+    def recent_candles(self, symbol: str, interval: str, limit: int) -> list[dict]:
+        """Retorna somente a cauda cronológica necessária para validar continuidade."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM candles WHERE symbol=? AND interval=?
+                   ORDER BY open_time_ms DESC LIMIT ?""",
+                (symbol, interval, max(0, int(limit))),
+            ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
     def candles(self, symbol: str, interval: str, day: str | None = None) -> list[dict]:
         from .candles import session_day
 
