@@ -110,7 +110,7 @@ def test_evolution_features_exclude_candle_not_closed_at_trade_entry():
 
     candles = [
         {
-            "open_time_ms": 1_700_000_000_000 - 60_000,
+            "open_time_ms": 1_700_000_040_000 - 60_000,
             "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5,
             "volume": 10.0, "source": "LIVE_WS", "complete": True, "integrity_ok": True,
         },
@@ -120,7 +120,7 @@ def test_evolution_features_exclude_candle_not_closed_at_trade_entry():
             "volume": 20.0, "source": "LIVE_WS", "complete": True, "integrity_ok": True,
         },
     ]
-    selected = _feature_candles_at(candles, 1_700_000_000_000, "1m")
+    selected = _feature_candles_at(candles, 1_700_000_040_000, "1m")
     assert len(selected) == 1
     assert selected[0]["close"] == 100.5
 
@@ -130,13 +130,13 @@ def test_evolution_features_require_exact_interval_and_integrity():
 
     candles = [
         {
-            "open_time_ms": 1_700_000_000_000 - 60_000,
+            "open_time_ms": 1_700_000_040_000 - 60_000,
             "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5,
             "volume": 10.0, "source": "LIVE_WS", "complete": True, "integrity_ok": False,
         },
     ]
-    assert _feature_candles_at(candles, 1_700_000_000_000, "1m") == []
-    assert _feature_candles_at(candles, 1_700_000_000_000, "unknown") == []
+    assert _feature_candles_at(candles, 1_700_000_040_000, "1m") == []
+    assert _feature_candles_at(candles, 1_700_000_040_000, "unknown") == []
 
 
 
@@ -166,3 +166,29 @@ def test_rule_blocks_does_not_infer_feed_freshness_from_current_state():
     # A função pode avaliar o sinal informado, mas a auditoria histórica deve
     # pular este critério enquanto o ledger não armazenar freshness no instante de entrada.
     assert rule_blocks("feed_atrasado", "COMPRA", [], [], False, 1_700_000_000_000)
+
+
+
+def test_evolution_features_use_only_contiguous_recent_suffix():
+    from app.evolution import _feature_candles_at
+
+    start = 1_700_000_040_000
+    candles = [
+        {"open_time_ms": start - 180_000, "open": 98, "high": 99, "low": 97, "close": 98, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
+        {"open_time_ms": start - 60_000, "open": 100, "high": 101, "low": 99, "close": 100.5, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
+        {"open_time_ms": start - 120_000, "open": 99, "high": 100, "low": 98, "close": 99.5, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True},
+    ]
+    selected = _feature_candles_at(candles, start, "1m")
+    assert [row["close"] for row in selected] == [99.5, 100.5]
+
+
+def test_evolution_features_reject_duplicate_timestamps_and_invalid_ohlcv():
+    from app.evolution import _feature_candles_at
+
+    start = 1_700_000_040_000
+    valid = {"open_time_ms": start - 60_000, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1, "source": "LIVE_WS", "complete": True, "integrity_ok": True}
+    assert _feature_candles_at([valid, dict(valid)], start, "1m") == []
+    invalid = dict(valid, high=98)
+    assert _feature_candles_at([invalid], start, "1m") == []
+    invalid_volume = dict(valid, volume=float("nan"))
+    assert _feature_candles_at([invalid_volume], start, "1m") == []
