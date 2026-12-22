@@ -90,6 +90,11 @@ def resolve_due_decisions(store, candle: Candle) -> int:
     return resolved
 
 
+def _paper_entry_allowed(decision: dict) -> bool:
+    """Permite Paper para ativos certificados ou no modo Paper explicitamente desbloqueado."""
+    return bool(decision.get("approved") or decision.get("unlocked_paper_mode"))
+
+
 def load_artifact() -> dict:
     if not ARTIFACT.exists():
         return {"assets": {}, "approved": [], "correlations": {}, "ranking": [], "missing": True}
@@ -337,7 +342,7 @@ class Hub:
                         decision_id=decision_id,
                         symbol=candle.symbol,
                         direction=decision["signal"],
-                        approved=bool(decision.get("approved") or decision.get("unlocked_paper_mode")),
+                        approved=_paper_entry_allowed(decision),
                         now_ms=decision_close_at_ms,
                         horizon=int(decision["horizon"]),
                         entry_close=frames[-1].close,
