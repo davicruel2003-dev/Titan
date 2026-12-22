@@ -10,6 +10,7 @@ from app.features import causal_matrix, vertical_labels
 from app.main import build_app
 from app.paper import PaperEngine
 from app.probability import (
+    _fit_pair,
     calibrated_at,
     expected_value,
     monte_carlo,
@@ -42,6 +43,19 @@ def _xy(n=360, seed=3):
     from app.probability import FEATURE_INDEX
 
     return matrix[:, list(FEATURE_INDEX)], vertical_labels(close, 1)
+
+
+def test_platt_calibrator_uses_supported_sklearn_regularization_parameter():
+    rng = np.random.default_rng(91)
+    x = rng.normal(size=(240, 4))
+    logits = 1.2 * x[:, 0] - 0.7 * x[:, 1]
+    y = (rng.random(240) < (1.0 / (1.0 + np.exp(-logits)))).astype(float)
+    apply = _fit_pair(x[:160], y[:160], x[160:210], y[160:210], "platt")
+    assert apply is not None
+    predicted = apply(x[210:])
+    assert predicted.shape == (30,)
+    assert np.isfinite(predicted).all()
+    assert ((predicted >= 0.0) & (predicted <= 1.0)).all()
 
 
 def test_calibration_ignores_the_future():

@@ -29,8 +29,86 @@ from .volume_diagnostics import VolumeDiagnostics
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
 KEEPALIVE_S = 600
-CANDLE_BACKFILL_TIMEOUT_S = 8.0
+CANDLE_BACKFILL_TIMEOUT_S = 20.0
 CANDLE_BACKFILL_COOLDOWN_S = 30.0
+
+CANDLE_BACKFILL_WINDOW_MS = 6 * 3_600_000
+
+
+async def fetch_candles_windowed(client, symbol: str, interval: str, start_ms: int, end_ms: int) -> list[Candle]:
+    """Busca histórico em janelas menores que o limite usual de 500 candles da API.
+
+    As janelas são semiabertas para evitar duplicatas nas fronteiras. A ordenação
+    e deduplicação por open_time_ms tornam a operação determinística mesmo quando
+    o provedor inclui a última vela de uma janela na resposta anterior.
+    """
+    end = int(end_ms)
+    bar_ms = INTERVAL_MS.get(interval)
+    if bar_ms is None:
+        raise ValueError("intervalo inválido para paginação de candles")
+    start = ((int(start_ms) + bar_ms - 1) // bar_ms) * bar_ms
+    if end <= start:
+        return []
+    collected: dict[int, Candle] = {}
+    cursor = start
+    while cursor < end:
+        window_end = min(cursor + CANDLE_BACKFILL_WINDOW_MS, end)
+        batch = await fetch_candles(client, symbol, interval, cursor, window_end)
+        for candle in batch:
+            opened = int(candle.open_time_ms)
+            if cursor <= opened < window_end:
+                collected[opened] = candle
+        cursor = window_end
+    return [collected[key] for key in sorted(collected)]
+
+
+def candle_window_coverage(candles, interval: str, start_ms: int, end_ms: int) -> dict:
+    """Quantifica a cobertura real do backfill sem preencher lacunas artificialmente."""
+    bar_ms = INTERVAL_MS.get(interval)
+    if bar_ms is None:
+        raise ValueError("intervalo inválido para cobertura de candles")
+    start = int(start_ms)
+    end = int(end_ms)
+    first_expected = ((start + bar_ms - 1) // bar_ms) * bar_ms
+    last_expected = (end // bar_ms) * bar_ms - bar_ms
+    expected_count = max(0, (last_expected - first_expected) // bar_ms + 1)
+    timestamps = sorted({
+        int(candle.open_time_ms)
+        for candle in candles
+        if first_expected <= int(candle.open_time_ms) <= last_expected
+        and (int(candle.open_time_ms) - first_expected) % bar_ms == 0
+    })
+    covered_count = len(timestamps)
+    missing_count = max(0, expected_count - covered_count)
+    leading_missing = (
+        (timestamps[0] - first_expected) // bar_ms if timestamps else expected_count
+    )
+    trailing_missing = (
+        (last_expected - timestamps[-1]) // bar_ms if timestamps else 0
+    )
+    interior_missing = max(0, missing_count - leading_missing - trailing_missing)
+    missing_runs = [value for value in (leading_missing, trailing_missing) if value > 0]
+    missing_runs.extend(
+        max(0, (current - previous) // bar_ms - 1)
+        for previous, current in zip(timestamps, timestamps[1:])
+    )
+    return {
+        "expected_count": expected_count,
+        "covered_count": covered_count,
+        "missing_count": missing_count,
+        "coverage_percent": round(100.0 * covered_count / expected_count, 2) if expected_count else 100.0,
+        "leading_missing_count": leading_missing,
+        "interior_missing_count": interior_missing,
+        "trailing_missing_count": trailing_missing,
+        "max_missing_run": max(missing_runs, default=0),
+        "tail_contiguous": bool(timestamps and timestamps[-1] == last_expected),
+        "first_expected_open_ms": first_expected if expected_count else None,
+        "last_expected_open_ms": last_expected if expected_count else None,
+        "first_fetched_open_ms": timestamps[0] if timestamps else None,
+        "last_fetched_open_ms": timestamps[-1] if timestamps else None,
+    }
+
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -90,6 +168,11 @@ def resolve_due_decisions(store, candle: Candle) -> int:
     return resolved
 
 
+def _paper_entry_allowed(decision: dict) -> bool:
+    """Permite Paper para ativos certificados ou no modo Paper explicitamente desbloqueado."""
+    return bool(decision.get("approved") or decision.get("unlocked_paper_mode"))
+
+
 def load_artifact() -> dict:
     if not ARTIFACT.exists():
         return {"assets": {}, "approved": [], "correlations": {}, "ranking": [], "missing": True}
@@ -114,6 +197,7 @@ class Hub:
         self._score_i = 0
         self._last_live_score = 0.0
         self.last_heartbeat_ms = 0
+        self._feed_connected_once = False
         self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
         self.volume_diagnostics = {symbol: VolumeDiagnostics() for symbol in ASSETS}
         self.status = "PARADO"
@@ -138,6 +222,28 @@ class Hub:
         if status == "RECONECTANDO":
             for builder in self.builders.values():
                 builder.discard_forming_after_disconnect()
+        elif status == "CONECTADO":
+            # O backfill inicial cobre a primeira conexão. Em reconexões, conferir
+            # a cauda persistida de cada ativo e preencher somente lacunas reais.
+            if self._feed_connected_once:
+                checks_completed = 0
+                for symbol in ASSETS:
+                    try:
+                        # A checagem pode concluir sem agendar REST quando a cauda
+                        # já está íntegra; contar checks, não backfills agendados.
+                        self.ensure_recent_candles(symbol, 120)
+                        checks_completed += 1
+                    except Exception as exc:
+                        self._audit_safely(
+                            "reconnect_backfill_check_error",
+                            {"symbol": symbol, "error": type(exc).__name__},
+                        )
+                self._audit_safely(
+                    "reconnect_backfill_check_completed",
+                    {"symbols_count": len(ASSETS), "checks_completed": checks_completed},
+                )
+            else:
+                self._feed_connected_once = True
         self.store.audit("ws_status", {"status": status})
         logging.getLogger("titan.feed").info("titan_event=ws_status status=%s", status)
 
@@ -337,7 +443,7 @@ class Hub:
                         decision_id=decision_id,
                         symbol=candle.symbol,
                         direction=decision["signal"],
-                        approved=bool(decision["approved"]),
+                        approved=_paper_entry_allowed(decision),
                         now_ms=decision_close_at_ms,
                         horizon=int(decision["horizon"]),
                         entry_close=frames[-1].close,
@@ -506,6 +612,9 @@ class Hub:
         start = now - 12 * 3_600_000
         fetched_total = 0
         inserted_total = 0
+        expected_total = 0
+        missing_total = 0
+        incomplete_symbols = 0
         errors = 0
         self._audit_safely(
             "startup_backfill_started",
@@ -514,7 +623,8 @@ class Hub:
         async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
             for symbol in ASSETS:
                 try:
-                    candles = await fetch_candles(client, symbol, "1m", start, now)
+                    candles = await fetch_candles_windowed(client, symbol, "1m", start, now)
+                    coverage = candle_window_coverage(candles, "1m", start, now)
                     inserted = await asyncio.to_thread(self._store_candles, candles)
                 except Exception as exc:
                     errors += 1
@@ -522,9 +632,17 @@ class Hub:
                     continue
                 fetched_total += len(candles)
                 inserted_total += inserted
+                expected_total += coverage["expected_count"]
+                missing_total += coverage["missing_count"]
+                incomplete_symbols += int(coverage["missing_count"] > 0)
                 self._audit_safely(
                     "startup_backfill_symbol_completed",
-                    {"symbol": symbol, "fetched_count": len(candles), "inserted_count": inserted},
+                    {
+                        "symbol": symbol,
+                        "fetched_count": len(candles),
+                        "inserted_count": inserted,
+                        **coverage,
+                    },
                 )
         self._audit_safely(
             "startup_backfill_completed",
@@ -532,6 +650,10 @@ class Hub:
                 "symbols_count": len(ASSETS),
                 "fetched_count": fetched_total,
                 "inserted_count": inserted_total,
+                "expected_count": expected_total,
+                "missing_count": missing_total,
+                "coverage_percent": round(100.0 * (expected_total - missing_total) / expected_total, 2) if expected_total else 100.0,
+                "incomplete_symbols_count": incomplete_symbols,
                 "error_count": errors,
             },
         )
@@ -624,7 +746,7 @@ class Hub:
                 timeout=CANDLE_BACKFILL_TIMEOUT_S,
             ) as client:
                 candles = await asyncio.wait_for(
-                    fetch_candles(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
+                    fetch_candles_windowed(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
                 )
             fetched = len(candles)
             inserted = await asyncio.to_thread(self._store_candles, candles)
@@ -937,7 +1059,7 @@ class Hub:
             if len(frames) < 30:
                 continue
             quality, _fresh = self._quality(symbol)
-            eff_quality = max(quality, 0.75) if len(frames) >= 30 else quality
+            eff_quality = quality
             dec = decide(
                 symbol,
                 np.array([c.open for c in frames]),

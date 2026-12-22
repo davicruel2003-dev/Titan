@@ -1009,3 +1009,298 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
     store.close()
+
+
+def test_fetch_candles_windowed_splits_12h_history_and_deduplicates_boundaries(monkeypatch):
+    from types import SimpleNamespace
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    calls = []
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((start_ms, end_ms))
+        # Simula uma resposta com timestamps repetidos; o coletor deve deduplicá-los.
+        first = start_ms
+        last = ((end_ms - 1) // 60_000) * 60_000
+        points = [first, first, last]
+        return [SimpleNamespace(open_time_ms=point) for point in points if start <= point < end]
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    candles = asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    )
+
+    assert len(calls) == 2
+    assert all((right - left) <= 6 * 60 * 60_000 for left, right in calls)
+    timestamps = [candle.open_time_ms for candle in candles]
+    assert timestamps == sorted(set(timestamps))
+    assert timestamps[0] == start
+    assert timestamps[-1] == end - 60_000
+
+
+def test_fetch_candles_windowed_returns_all_720_m1_candles_in_12h(monkeypatch):
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    calls = []
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((start_ms, end_ms))
+        return [
+            Candle(
+                symbol=symbol,
+                interval=interval,
+                open_time_ms=opened,
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.5,
+                volume=1.0,
+                source="REST_HISTORICAL",
+                received_at_ms=opened + 60_000,
+                complete=True,
+                integrity_ok=True,
+            )
+            for opened in range(start_ms, end_ms, 60_000)
+        ]
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    candles = asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    )
+
+    assert len(calls) == 2
+    assert [right - left for left, right in calls] == [6 * 3_600_000, 6 * 3_600_000]
+    assert len(candles) == 720
+    assert [c.open_time_ms for c in candles] == list(range(start, end, 60_000))
+    assert len({c.open_time_ms for c in candles}) == 720
+
+
+def test_fetch_candles_windowed_preserves_real_gaps_without_fabricating(monkeypatch):
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    missing = start + 120 * 60_000
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        return [
+            Candle(
+                symbol=symbol,
+                interval=interval,
+                open_time_ms=opened,
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.5,
+                volume=1.0,
+                source="REST_HISTORICAL",
+                received_at_ms=opened + 60_000,
+                complete=True,
+                integrity_ok=True,
+            )
+            for opened in range(start_ms, end_ms, 60_000)
+            if opened != missing
+        ]
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    candles = asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    )
+
+    timestamps = [c.open_time_ms for c in candles]
+    assert len(candles) == 719
+    assert missing not in timestamps
+    assert timestamps == sorted(set(timestamps))
+    assert timestamps[120] - timestamps[119] == 120_000
+
+
+def test_fetch_candles_windowed_aligns_start_and_rejects_unknown_interval(monkeypatch):
+    from app import service as service_module
+
+    calls = []
+
+    async def fake_fetch(client, symbol, interval, start_ms, end_ms):
+        calls.append((start_ms, end_ms))
+        return []
+
+    monkeypatch.setattr(service_module, "fetch_candles", fake_fetch)
+    start = 1_800_000_000_001
+    end = start + 180_000
+    assert asyncio.run(
+        service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "1m", start, end)
+    ) == []
+    assert calls[0][0] == 1_800_000_060_000
+
+    with pytest.raises(ValueError, match="intervalo inválido"):
+        asyncio.run(
+            service_module.fetch_candles_windowed(object(), "BTCUSDT.OTC", "unsupported", start, end)
+        )
+
+
+def test_hub_checks_real_candle_gaps_after_reconnect_but_not_first_connect(monkeypatch):
+    from app import service as service_module
+
+    symbol = "BTCUSDT.OTC"
+    monkeypatch.setattr(service_module, "ASSETS", (symbol,))
+
+    class FakeStore:
+        def __init__(self):
+            self.events = []
+
+        def audit(self, kind, payload):
+            self.events.append((kind, payload))
+
+    hub = object.__new__(service_module.Hub)
+    hub.store = FakeStore()
+    hub.builders = {}
+    hub._feed_connected_once = False
+    requested = []
+    hub.ensure_recent_candles = lambda asset, minimum: requested.append((asset, minimum)) or 120
+
+    hub.on_status("CONECTADO")
+    assert requested == []
+
+    hub.on_status("RECONECTANDO")
+    hub.on_status("CONECTADO")
+
+    assert requested == [(symbol, 120)]
+    assert any(kind == "reconnect_backfill_check_completed" for kind, _ in hub.store.events)
+
+
+def test_candle_window_coverage_detects_provider_limit_and_internal_gaps():
+    from app import service as service_module
+
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    limited = [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=opened,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=opened + 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for opened in range(start, start + 500 * 60_000, 60_000)
+    ]
+
+    coverage = service_module.candle_window_coverage(limited, "1m", start, end)
+    assert coverage["expected_count"] == 720
+    assert coverage["covered_count"] == 500
+    assert coverage["missing_count"] == 220
+    assert coverage["trailing_missing_count"] == 220
+    assert coverage["max_missing_run"] == 220
+    assert coverage["coverage_percent"] == pytest.approx(69.44)
+    assert coverage["tail_contiguous"] is False
+
+    complete = limited + [
+        Candle(
+            symbol="BTCUSDT.OTC",
+            interval="1m",
+            open_time_ms=opened,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=opened + 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for opened in range(start + 500 * 60_000, end, 60_000)
+    ]
+    full_coverage = service_module.candle_window_coverage(complete, "1m", start, end)
+    assert full_coverage["missing_count"] == 0
+    assert full_coverage["coverage_percent"] == 100.0
+    assert full_coverage["tail_contiguous"] is True
+
+    with_one_internal_gap = [c for c in complete if c.open_time_ms != start + 300 * 60_000]
+    internal_coverage = service_module.candle_window_coverage(with_one_internal_gap, "1m", start, end)
+    assert internal_coverage["missing_count"] == 1
+    assert internal_coverage["interior_missing_count"] == 1
+    assert internal_coverage["max_missing_run"] == 1
+    assert internal_coverage["tail_contiguous"] is True
+
+
+def test_startup_backfill_audits_incomplete_provider_coverage(monkeypatch):
+    import httpx
+    from app import service as service_module
+
+    symbol = "BTCUSDT.OTC"
+    start = 1_800_000_000_000
+    end = start + 12 * 60 * 60_000
+    monkeypatch.setattr(service_module, "ASSETS", (symbol,))
+    monkeypatch.setattr(service_module.time, "time", lambda: end / 1000)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    limited = [
+        Candle(
+            symbol=symbol,
+            interval="1m",
+            open_time_ms=opened,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=1.0,
+            source="REST_HISTORICAL",
+            received_at_ms=opened + 60_000,
+            complete=True,
+            integrity_ok=True,
+        )
+        for opened in range(start, start + 500 * 60_000, 60_000)
+    ]
+
+    async def fake_fetch(client, asset, interval, start_ms, end_ms):
+        assert asset == symbol
+        assert interval == "1m"
+        assert start_ms == start
+        assert end_ms == end
+        return limited
+
+    monkeypatch.setattr(service_module, "fetch_candles_windowed", fake_fetch)
+
+    class FakeStore:
+        def __init__(self):
+            self.events = []
+
+        def audit(self, kind, payload):
+            self.events.append((kind, payload))
+
+    hub = object.__new__(service_module.Hub)
+    hub.store = FakeStore()
+    hub._store_candles = lambda candles: len(candles)
+
+    asyncio.run(hub.backfill())
+
+    symbol_event = next(payload for kind, payload in hub.store.events if kind == "startup_backfill_symbol_completed")
+    summary_event = next(payload for kind, payload in hub.store.events if kind == "startup_backfill_completed")
+    assert symbol_event["missing_count"] == 220
+    assert symbol_event["coverage_percent"] == pytest.approx(69.44)
+    assert symbol_event["tail_contiguous"] is False
+    assert summary_event["expected_count"] == 720
+    assert summary_event["missing_count"] == 220
+    assert summary_event["incomplete_symbols_count"] == 1
+    assert summary_event["error_count"] == 0
