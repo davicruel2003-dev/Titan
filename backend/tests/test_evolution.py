@@ -192,3 +192,16 @@ def test_evolution_features_reject_duplicate_timestamps_and_invalid_ohlcv():
     assert _feature_candles_at([invalid], start, "1m") == []
     invalid_volume = dict(valid, volume=float("nan"))
     assert _feature_candles_at([invalid_volume], start, "1m") == []
+
+
+def test_loss_diagnosis_does_not_invent_stale_feed_when_freshness_is_unknown():
+    found = diagnose_loss(
+        direction="COMPRA",
+        fresh=None,
+        closes_15m=[],
+        closes_1m=[],
+        entry_ms=1_700_000_000_000,
+        candles_1m=[],
+    )
+    assert found["rule_key"] != "feed_atrasado"
+    assert found["rule_key"] == "dados_insuficientes"
