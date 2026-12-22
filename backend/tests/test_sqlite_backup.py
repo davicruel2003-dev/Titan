@@ -203,3 +203,35 @@ def test_restore_skips_hash_valid_empty_snapshot_and_uses_previous(monkeypatch, 
         assert conn.execute(
             "SELECT kind FROM audit WHERE kind='previous-operational-snapshot'"
         ).fetchone()[0] == "previous-operational-snapshot"
+
+
+def test_restore_rejects_schema_missing_nonessential_operational_table(tmp_path):
+    target = tmp_path / "incomplete-schema.sqlite3"
+    store = Store(target)
+    store.audit("schema-check", {"value": 1})
+    with store._lock:
+        store._conn.execute("DROP TABLE learning_samples")
+        store._conn.commit()
+    store.close()
+
+    assert sqlite_backup._sqlite_is_usable(target) is False
+
+
+def test_restore_rejects_schema_with_missing_required_column(tmp_path):
+    target = tmp_path / "missing-column.sqlite3"
+    store = Store(target)
+    with store._lock:
+        store._conn.execute("ALTER TABLE decisions RENAME COLUMN signal TO signal_legacy")
+        store._conn.commit()
+    store.close()
+
+    assert sqlite_backup._sqlite_is_usable(target) is False
+
+
+def test_restore_accepts_current_store_schema(tmp_path):
+    target = tmp_path / "current-schema.sqlite3"
+    store = Store(target)
+    store.audit("schema-check", {"value": 1})
+    store.close()
+
+    assert sqlite_backup._sqlite_is_usable(target) is True
