@@ -1115,7 +1115,7 @@ def test_fetch_candles_windowed_preserves_real_gaps_without_fabricating(monkeypa
     assert len(candles) == 719
     assert missing not in timestamps
     assert timestamps == sorted(set(timestamps))
-    assert timestamps[121] - timestamps[120] == 120_000
+    assert timestamps[120] - timestamps[119] == 120_000
 
 
 def test_fetch_candles_windowed_aligns_start_and_rejects_unknown_interval(monkeypatch):
