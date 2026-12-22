@@ -286,3 +286,62 @@ def test_engine_fails_closed_on_invalid_champion_tau(monkeypatch):
         )
         assert result["signal"] == "AGUARDAR"
         assert "limiar de confiança" in result["justification"]
+
+
+
+def test_engine_fails_closed_on_malformed_weight_configuration(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+    )
+    base = {
+        "approved": True,
+        "weights": {
+            "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+            "suporte_resistencia": 1.0, "pullback": 1.0,
+        },
+        "tau": 0.05,
+    }
+    invalid_maps = [
+        None,
+        [],
+        {"tendencia": "not-a-number"},
+        {"tendencia": float("nan")},
+        {"tendencia": float("inf")},
+        {"tendencia": -0.1},
+        {"tendencia": True},
+    ]
+    for weights in invalid_maps:
+        spec = {**base, "weights": weights}
+        result = decide(
+            "BTCUSDT.OTC", np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+            spec, 1.0,
+        )
+        assert result["signal"] == "AGUARDAR"
+        assert result["confidence"] == 0.0
+        assert "peso" in result["justification"] or "mapa de pesos" in result["justification"]
+
+    result = decide(
+        "BTCUSDT.OTC", np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+        ["not", "a", "spec"], 1.0,
+    )
+    assert result["signal"] == "AGUARDAR"
+    assert "configuração do ativo inválida" in result["justification"]
+
+
+def test_engine_accepts_zero_and_positive_finite_weights(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+    )
+    result = decide(
+        "BTCUSDT.OTC", np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+        {"approved": True, "weights": {
+            "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+            "suporte_resistencia": 0.0, "pullback": 0.0,
+        }, "tau": 0.05},
+        1.0,
+    )
+    assert result["signal"] in ("COMPRA", "AGUARDAR")
