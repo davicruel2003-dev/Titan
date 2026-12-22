@@ -400,6 +400,7 @@ def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
     snapshot = {
         "schema": "decision_snapshot_v1",
         "close": candles[-1]["close"],
+        "asset_spec_snapshot": spec,
         "n": len(candles),
         "candles": candles,
         "quality_snapshot": {
@@ -432,6 +433,7 @@ def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
     replayed = run(recovered["candles"])
 
     assert recovered["schema"] == "decision_snapshot_v1"
+    assert recovered["asset_spec_snapshot"] == spec
     assert recovered["n"] == 60
     assert recovered["candles"] == candles
     assert recovered["quality_snapshot"]["frames_contiguous"] is True
