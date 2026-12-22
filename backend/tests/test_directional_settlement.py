@@ -84,6 +84,32 @@ def test_await_signal_is_marked_without_directional_learning_sample(tmp_path):
     store.close()
 
 
+def test_decision_is_not_resolved_before_its_horizon_even_if_future_candle_is_present(tmp_path):
+    store = Store(tmp_path / "premature.db")
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    store.insert_candle(_candle("BTCUSDT.OTC", start, 100.0))
+    early = _candle("BTCUSDT.OTC", entry_at, 101.0)
+    store.insert_candle(early)
+    decision_id = store.add_decision({
+        "decided_at_ms": entry_at, "symbol": "BTCUSDT.OTC",
+        "interval": "1m", "horizon": 2, "signal": "COMPRA",
+        "features": {}, "votes": [], "close_at_decision": 100.0,
+    })
+    # A futura vela do vencimento existe no banco, mas o fluxo ainda está antes dela.
+    due_at = entry_at + 120_000
+    future = _candle("BTCUSDT.OTC", due_at - 60_000, 102.0)
+    store.insert_candle(future)
+
+    assert resolve_due_decisions(store, early) == 0
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == "pending"
+    assert store.learning_samples() == []
+    assert resolve_due_decisions(store, future) == 1
+    store.close()
+
+
 def test_directional_classifier_is_explicit_for_invalid_values():
     assert classify_directional_result("COMPRA", "alta") == "ACERTO"
     assert classify_directional_result("VENDA", "alta") == "ERRO"
