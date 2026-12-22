@@ -66,6 +66,7 @@ class Store:
               votes_json TEXT NOT NULL,
               provenance TEXT NOT NULL,
               outcome TEXT,
+              directional_result TEXT,
               resolved_at_ms INTEGER,
               close_at_decision REAL,
               close_at_horizon REAL
@@ -289,6 +290,15 @@ class Store:
         )
         self._conn.commit()
         self._session_columns()
+        self._decision_columns()
+
+    def _decision_columns(self) -> None:
+        """Migra o rótulo direcional sem alterar o resultado de movimento já armazenado."""
+        with self._lock:
+            columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(decisions)")}
+            if "directional_result" not in columns:
+                self._conn.execute("ALTER TABLE decisions ADD COLUMN directional_result TEXT")
+            self._conn.commit()
 
     def _session_columns(self) -> None:
         for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
@@ -457,15 +467,24 @@ class Store:
             self._conn.commit()
             return int(cur.lastrowid)
 
-    def resolve_decision(self, decision_id: int, outcome: str, close_at_horizon: float, resolved_at_ms: int) -> None:
+    def resolve_decision(
+        self,
+        decision_id: int,
+        outcome: str,
+        close_at_horizon: float,
+        resolved_at_ms: int,
+        directional_result: str | None = None,
+    ) -> None:
         with self._lock:
             row = self._conn.execute("SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)).fetchone()
             if row is None:
                 raise SafetyError("decisão inexistente")
             before = (row["features_json"], row["votes_json"])
             self._conn.execute(
-                """UPDATE decisions SET outcome=?, resolved_at_ms=?, close_at_horizon=? WHERE id=?""",
-                (outcome, resolved_at_ms, close_at_horizon, decision_id),
+                """UPDATE decisions
+                   SET outcome=?, directional_result=?, resolved_at_ms=?, close_at_horizon=?
+                   WHERE id=? AND outcome='pending'""",
+                (outcome, directional_result, resolved_at_ms, close_at_horizon, decision_id),
             )
             after = self._conn.execute(
                 "SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)
