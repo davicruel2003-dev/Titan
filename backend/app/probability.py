@@ -265,9 +265,12 @@ def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
     return rows
 
 
-def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
-    side_up = prob >= tau
-    side_down = prob <= (1.0 - tau)
+def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float | np.ndarray) -> dict:
+    thresholds = np.full(prob.shape, float(tau), dtype=float) if np.isscalar(tau) else np.asarray(tau, dtype=float)
+    if thresholds.shape != prob.shape:
+        raise ValueError("limiares por observação devem ter o mesmo formato das probabilidades")
+    side_up = prob >= thresholds
+    side_down = prob <= (1.0 - thresholds)
     acted = (side_up | side_down) & np.isfinite(y) & np.isfinite(prob)
     n = int(acted.sum())
     hits = int(np.sum((side_up & (y == 1) & acted) | (side_down & (y == 0) & acted)))
@@ -277,7 +280,8 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
         "hits": hits,
         "hit_rate": None if n == 0 else hits / n,
         "wilson95": None if interval is None else [interval[0], interval[1]],
-        "threshold": tau,
+        "threshold": float(tau) if np.isscalar(tau) else None,
+        "threshold_mode": "global" if np.isscalar(tau) else "fold_specific",
     }
 
 
@@ -292,6 +296,7 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
     bar = INTERVAL_MS[interval]
     oos_p: list[np.ndarray] = []
     oos_y: list[np.ndarray] = []
+    oos_tau: list[np.ndarray] = []
     last_tau = FALLBACK_TAU
     last_method = "platt"
     for fold in folds:
@@ -310,16 +315,19 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
         if apply is None:
             continue
         p_tau = apply(x_tau) if len(y_tau) else np.array([])
-        if len(p_tau):
-            last_tau = _choose_tau(p_tau, y_tau)
+        fold_tau = _choose_tau(p_tau, y_tau) if len(p_tau) else FALLBACK_TAU
+        last_tau = fold_tau
         last_method = method
-        oos_p.append(apply(x_te))
+        fold_prob = apply(x_te)
+        oos_p.append(fold_prob)
         oos_y.append(y_te)
+        oos_tau.append(np.full(len(y_te), fold_tau, dtype=float))
     pooled_p = np.concatenate(oos_p) if oos_p else np.array([])
     pooled_y = np.concatenate(oos_y) if oos_y else np.array([])
+    pooled_tau = np.concatenate(oos_tau) if oos_tau else np.array([])
     hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, bar, last_method)
     seal = suggestion_record(hold_p, hold_y, last_tau) if len(hold_p) else suggestion_record(np.array([]), np.array([]), last_tau)
-    pooled = suggestion_record(pooled_p, pooled_y, last_tau) if len(pooled_p) else suggestion_record(np.array([]), np.array([]), last_tau)
+    pooled = suggestion_record(pooled_p, pooled_y, pooled_tau) if len(pooled_p) else suggestion_record(np.array([]), np.array([]), last_tau)
     latest_idx = len(close) - 1
     p_up = calibrated_at(X, y, latest_idx, last_method)
     band = _band_for(pooled_p, pooled_y, p_up)
@@ -434,8 +442,7 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
     if not folds:
         return []
     bar = INTERVAL_MS[interval]
-    staged: list[tuple[int, float]] = []
-    last_tau = FALLBACK_TAU
+    staged: list[tuple[int, float, float]] = []
     for fold in folds:
         tr = purged_mask(times, *fold["train"], HORIZON, bar, fold["val_cal"][0])
         cal = purged_mask(times, *fold["val_cal"], HORIZON, bar, fold["val_tau"][0])
@@ -453,17 +460,16 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         if apply is None:
             continue
         p_tau = apply(x_tau) if len(y_tau) else np.array([])
-        if len(p_tau):
-            last_tau = _choose_tau(p_tau, y_tau)
+        fold_tau = _choose_tau(p_tau, y_tau) if len(p_tau) else FALLBACK_TAU
         probs = apply(X[idx])
-        staged.extend((int(i), float(p)) for i, p in zip(idx.tolist(), probs.tolist()))
+        staged.extend((int(i), float(p), float(fold_tau)) for i, p in zip(idx.tolist(), probs.tolist()))
     seen: set[int] = set()
     trades: list[dict] = []
-    for i, p_up in staged:
+    for i, p_up, tau in staged:
         if i in seen:
             continue
         seen.add(i)
-        direction = _acted_side(p_up, last_tau)
+        direction = _acted_side(p_up, tau)
         if direction == "AGUARDAR":
             continue
         entry = float(close[i])
