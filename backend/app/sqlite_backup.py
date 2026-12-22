@@ -20,20 +20,32 @@ LOG = logging.getLogger("titan.persistence")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 SNAPSHOT_INTERVAL_S = 900
 SNAPSHOT_KEEP = 3
+_REQUIRED_TABLES = frozenset({"candles", "decisions", "paper_account", "paper_trades", "audit"})
+
+
+def _sqlite_is_usable(path: str | Path) -> bool:
+    """Verifica integridade física e presença das tabelas operacionais essenciais."""
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            return False
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+    return _REQUIRED_TABLES.issubset(tables)
 
 
 def restore_sqlite(path: str | Path) -> bool:
     """Restaura um snapshot válido; nunca permite iniciar com banco vazio após perda local."""
     target = Path(path)
-    recovery_required = True
-
     if target.exists() and target.stat().st_size > 0:
         try:
-            with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as local:
-                check = local.execute("PRAGMA integrity_check").fetchone()
-            if check and check[0] == "ok":
+            if _sqlite_is_usable(target):
                 return False
-            LOG.error("titan_event=persistence_local_integrity_failed")
+            LOG.error("titan_event=persistence_local_integrity_or_schema_failed")
         except sqlite3.DatabaseError as exc:
             LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
 
@@ -69,10 +81,8 @@ def restore_sqlite(path: str | Path) -> bool:
             os.close(fd)
             temp_path = Path(temp_name)
             temp_path.write_bytes(raw)
-            with sqlite3.connect(f"file:{temp_path}?mode=ro", uri=True) as check:
-                result = check.execute("PRAGMA integrity_check").fetchone()
-                if not result or result[0] != "ok":
-                    raise ValueError("SQLite integrity_check failed")
+            if not _sqlite_is_usable(temp_path):
+                raise ValueError("SQLite integrity/schema validation failed")
             os.replace(temp_path, target)
             LOG.info("titan_event=persistence_restored bytes=%s snapshot_age_rank=%s", len(raw), index + 1)
             return True
