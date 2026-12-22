@@ -25,6 +25,7 @@ def _basic(password: str = PASSWORD) -> dict[str, str]:
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", PASSWORD)
     STATE.reset()
+    # Cada teste usa seu próprio arquivo para não compartilhar estado SQLite.
     store = Store(tmp_path / "bridge-routes.sqlite3")
     app = build_app(store)
     try:
