@@ -23,17 +23,20 @@ SNAPSHOT_KEEP = 3
 
 
 def restore_sqlite(path: str | Path) -> bool:
-    """Restaura o último snapshot válido apenas quando o arquivo local não existe."""
+    """Restaura o último snapshot válido quando o SQLite local falta ou está corrompido."""
     if not DATABASE_URL:
         return False
     target = Path(path)
     try:
         if target.exists() and target.stat().st_size > 0:
-            with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as local:
-                check = local.execute("PRAGMA integrity_check").fetchone()
-            if check and check[0] == "ok":
-                return False
-            LOG.error("titan_event=persistence_local_integrity_failed")
+            try:
+                with sqlite3.connect(f"file:{target}?mode=ro", uri=True) as local:
+                    check = local.execute("PRAGMA integrity_check").fetchone()
+                if check and check[0] == "ok":
+                    return False
+                LOG.error("titan_event=persistence_local_integrity_failed")
+            except sqlite3.DatabaseError as exc:
+                LOG.warning("titan_event=persistence_local_unreadable error_type=%s", type(exc).__name__)
 
         with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
             rows = conn.execute(
