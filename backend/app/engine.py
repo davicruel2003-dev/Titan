@@ -62,9 +62,27 @@ def decide(
     votes = classical_votes(open_, high, low, close)
     # Volatilidade é filtro de regime derivado do momentum, não um voto direcional independente.
     names = [name for name in votes if name != "volatilidade"]
+    if asset_spec is not None and not isinstance(asset_spec, dict):
+        return _aguardar(symbol, "configuração do ativo inválida — sinal bloqueado", data_quality, [])
     spec = asset_spec or {}
-    weights_map = spec.get("weights") or {}
-    weights = np.array([float(weights_map.get(name, 0.0)) for name in names])
+    weights_map = spec.get("weights", {})
+    if weights_map is None:
+        weights_map = {}
+    if not isinstance(weights_map, dict):
+        return _aguardar(symbol, "mapa de pesos inválido — sinal bloqueado", data_quality, [])
+    weights_list = []
+    for name in names:
+        raw_weight = weights_map.get(name, 0.0)
+        if isinstance(raw_weight, bool):
+            return _aguardar(symbol, "peso do comitê inválido — sinal bloqueado", data_quality, [])
+        try:
+            weight = float(raw_weight)
+        except (TypeError, ValueError, OverflowError):
+            return _aguardar(symbol, "peso do comitê inválido — sinal bloqueado", data_quality, [])
+        if not np.isfinite(weight) or weight < 0.0:
+            return _aguardar(symbol, "peso do comitê inválido — sinal bloqueado", data_quality, [])
+        weights_list.append(weight)
+    weights = np.asarray(weights_list, dtype=float)
     try:
         tau = float(spec.get("tau", 1.0))
     except (TypeError, ValueError, OverflowError):
