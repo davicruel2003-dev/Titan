@@ -53,8 +53,24 @@ def load_limit() -> dict | None:
         return None
 
 
+def classify_directional_result(signal: str, market_outcome: str) -> str:
+    """Classifica a previsão separadamente do movimento bruto do preço."""
+    side = str(signal or "").strip().upper()
+    movement = str(market_outcome or "").strip().lower()
+    if side == "AGUARDAR":
+        return "SEM_SINAL"
+    if side not in ("COMPRA", "VENDA"):
+        return "NAO_AVALIAVEL"
+    if movement == "empate":
+        return "EMPATE"
+    if movement not in ("alta", "baixa"):
+        return "NAO_AVALIAVEL"
+    won = (side == "COMPRA" and movement == "alta") or (side == "VENDA" and movement == "baixa")
+    return "ACERTO" if won else "ERRO"
+
+
 def resolve_due_decisions(store, candle: Candle) -> int:
-    """Rotula previsões somente com candles M1 de entrada e saída nos horários exatos."""
+    """Rotula previsões com candles M1 exatos e registra separadamente o acerto direcional."""
     resolved = 0
     for row in store.pending_decisions(candle.symbol):
         interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
@@ -78,14 +94,58 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         exit_close = float(exit_candle["close"])
         signal = str(row.get("signal") or "").upper()
         if signal == "AGUARDAR":
-            outcome = "sem_sinal"
+            market_outcome = "sem_sinal"
         elif signal in ("COMPRA", "VENDA"):
-            outcome = "empate" if exit_close == float(entry) else (
+            market_outcome = "empate" if exit_close == float(entry) else (
                 "alta" if exit_close > float(entry) else "baixa"
             )
         else:
-            continue
-        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
+            market_outcome = "nao_avaliavel"
+        directional_result = classify_directional_result(signal, market_outcome)
+        store.resolve_decision(
+            int(row["id"]), market_outcome, exit_close, due_at_ms,
+            directional_result=directional_result,
+        )
+        if signal in ("COMPRA", "VENDA") and directional_result in ("ACERTO", "ERRO", "EMPATE"):
+            try:
+                features = json.loads(row.get("features_json") or "{}")
+                store.add_learning_sample({
+                    "trade_key": f"decision:{int(row['id'])}",
+                    "recorded_at_ms": due_at_ms,
+                    "symbol": candle.symbol,
+                    "expiry": str(row.get("interval") or "1m"),
+                    "method": "decision_label_v1",
+                    "direction": signal,
+                    "result": {"ACERTO": "WIN", "ERRO": "LOSS", "EMPATE": "TIE"}[directional_result],
+                    "regime": row.get("regime"),
+                    "reason": row.get("justification"),
+                    "features": features,
+                    "entry_close": float(entry),
+                    "exit_close": exit_close,
+                })
+            except Exception as exc:
+                try:
+                    store.audit("decision_learning_sample_error", {
+                        "decision_id": int(row["id"]),
+                        "symbol": candle.symbol,
+                        "error": type(exc).__name__,
+                    })
+                except Exception:
+                    logging.getLogger("titan.feed").exception("failed to audit learning sample error")
+        try:
+            store.audit("decision_directional_result", {
+                "decision_id": int(row["id"]),
+                "symbol": candle.symbol,
+                "signal": signal,
+                "market_outcome": market_outcome,
+                "directional_result": directional_result,
+                "entry_close": float(entry),
+                "exit_close": exit_close,
+                "entry_close_at_ms": decision_close_at_ms,
+                "resolved_at_ms": due_at_ms,
+            })
+        except Exception:
+            logging.getLogger("titan.feed").exception("failed to audit directional decision result")
         resolved += 1
     return resolved
 
@@ -408,7 +468,7 @@ class Hub:
         if not self.auto.store.auto_enabled():
             return
         # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
-        self.auto._settle_due(candle.symbol, candle.close, candle.received_at_ms, "1m")
+        self.auto._settle_due(candle.symbol, candle.received_at_ms, "1m")
         try:
             self.scanner.scan(self, candle.received_at_ms, force=True)
         except Exception:
