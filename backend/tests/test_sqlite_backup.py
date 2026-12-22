@@ -235,3 +235,29 @@ def test_restore_accepts_current_store_schema(tmp_path):
     store.close()
 
     assert sqlite_backup._sqlite_is_usable(target) is True
+
+
+def test_restore_allows_empty_sqlite_file_without_neon_on_first_boot(monkeypatch, tmp_path):
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "")
+    target = tmp_path / "empty-first-boot.sqlite3"
+    with sqlite3.connect(target):
+        pass
+
+    assert sqlite_backup._sqlite_is_empty(target) is True
+    assert sqlite_backup.restore_sqlite(target) is False
+    assert sqlite_backup._sqlite_is_empty(target) is True
+
+
+def test_restore_still_blocks_nonempty_incompatible_database_without_neon(monkeypatch, tmp_path):
+    import pytest
+
+    monkeypatch.setattr(sqlite_backup, "DATABASE_URL", "")
+    target = tmp_path / "incompatible-with-data.sqlite3"
+    with sqlite3.connect(target) as conn:
+        conn.execute("CREATE TABLE legacy_data (value TEXT NOT NULL)")
+        conn.execute("INSERT INTO legacy_data VALUES ('must-not-be-discarded')")
+
+    with pytest.raises(RuntimeError, match="inicialização bloqueada"):
+        sqlite_backup.restore_sqlite(target)
+    with sqlite3.connect(target) as conn:
+        assert conn.execute("SELECT value FROM legacy_data").fetchone()[0] == "must-not-be-discarded"
