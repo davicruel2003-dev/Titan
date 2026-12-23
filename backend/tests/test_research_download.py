@@ -91,6 +91,22 @@ def test_history_coverage_rejects_truncated_source(ratio):
         download.validate_history_coverage([start, last], start, end)
 
 
+
+def test_history_window_ends_at_last_closed_minute():
+    now = 1_000_000_000_000 + 37_000
+    start, end = download.history_window(now, 30)
+
+    assert end == (now // 60_000) * 60_000
+    assert end <= now < end + 60_000
+    assert start == end - 30 * 86_400_000
+    assert start % 60_000 == 0
+    assert end % 60_000 == 0
+
+
+def test_history_window_rejects_unsupported_days():
+    with pytest.raises(ValueError, match="30, 40, 60 ou 90"):
+        download.history_window(1_000_000_000_000, 31)
+
 def test_history_coverage_accepts_requested_window():
     start = (1_000_000 // 60_000) * 60_000
     end = start + 60 * 86_400_000

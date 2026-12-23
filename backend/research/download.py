@@ -114,19 +114,29 @@ def validate_history_coverage(
     return ratio
 
 
+def history_window(now_ms: int, days: int) -> tuple[int, int]:
+    """Retorna uma janela alinhada que termina no último minuto já fechado."""
+    if days not in ALLOWED_HISTORY_DAYS:
+        raise ValueError("days deve ser 30, 40, 60 ou 90")
+    bar = 60_000
+    end_ms = (int(now_ms) // bar) * bar
+    start_ms = end_ms - int(days) * 86_400_000
+    return start_ms, end_ms
+
+
 async def download(days: int | None = None) -> Path:
     days = requested_history_days() if days is None else int(days)
     if days not in ALLOWED_HISTORY_DAYS:
         raise ValueError("days deve ser 30, 40, 60 ou 90")
     DATA.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
-    start = now - days * 86_400_000
-    print(f"janela solicitada={days} dias start_ms={start} end_ms={now}", flush=True)
+    start, end = history_window(now, days)
+    print(f"janela solicitada={days} dias start_ms={start} end_ms={end}", flush=True)
     arrays = {}
     async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
         for symbol in ASSETS:
             print(f"baixando {symbol}", flush=True)
-            candles = await _pages(client, symbol, start, now)
+            candles = await _pages(client, symbol, start, end)
             if not candles:
                 print(f"{symbol} sem candles", flush=True)
                 continue
@@ -145,7 +155,7 @@ async def download(days: int | None = None) -> Path:
     coverage_report = {
         "requested_days": days,
         "start_ms": start,
-        "end_ms": now,
+        "end_ms": end,
         "bar_ms": 60_000,
         "minimum_coverage": 0.95,
         "maximum_internal_gap_minutes": 60,
@@ -162,8 +172,8 @@ async def download(days: int | None = None) -> Path:
         first = unique[0] if unique else None
         last = unique[-1] if unique else None
         first_expected = ((start + 59_999) // 60_000) * 60_000
-        expected_count = max(0, (now - 1 - first_expected) // 60_000 + 1)
-        in_window = [value for value in unique if first_expected <= value < now]
+        expected_count = max(0, (end - 1 - first_expected) // 60_000 + 1)
+        in_window = [value for value in unique if first_expected <= value < end]
         raw_ratio = len(in_window) / expected_count if expected_count else 0.0
         item = {
             "count_downloaded": len(timestamps),
@@ -177,7 +187,7 @@ async def download(days: int | None = None) -> Path:
             "valid": False,
         }
         try:
-            ratio = validate_history_coverage(timestamps, start, now)
+            ratio = validate_history_coverage(timestamps, start, end)
             item["valid"] = True
             item["validated_coverage"] = round(ratio, 6)
             print(f"cobertura {symbol}={ratio:.1%}", flush=True)
