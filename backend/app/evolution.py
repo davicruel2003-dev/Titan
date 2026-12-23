@@ -660,8 +660,9 @@ class Evolution:
         )
 
     def review_with_deltas(self, rule_id: int, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> str:
+        """Compatibilidade de teste/serviço: registra shadow sem transição de estado."""
         rule = next(row for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
-        self._apply_gate(rule, deltas, blocked_losses, blocked_wins, now_ms)
+        self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
         return next(row["status"] for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
 
     def _apply_gate(self, rule: dict, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> None:
