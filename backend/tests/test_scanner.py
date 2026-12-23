@@ -116,6 +116,31 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     assert LIVE_EXECUTION == "DISABLED"
 
 
+def test_approved_evolution_veto_is_enforced_before_paper_open(tmp_path):
+    hub = _hub(tmp_path)
+    hub.auto.set_enabled(True)
+    now = 1_700_100_000_000 - (1_700_100_000_000 % 60_000)
+    _rising(hub.store, "BTCUSDT.OTC", end_at_ms=now)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    calls = []
+
+    def approved_veto(**kwargs):
+        calls.append(kwargs)
+        return "regra evolutiva aprovada bloqueou a entrada"
+
+    hub.evolution.blocks = approved_veto
+    report = hub.scanner.scan(hub, now, force=True)
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+
+    assert calls, "o scanner deve consultar o portão evolutivo antes de abrir"
+    assert calls[0]["symbol"] == "BTCUSDT.OTC"
+    assert calls[0]["expiry"] in ("1m:1", "5m:1", "15m:1", "30m:1")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "regra evolutiva aprovada bloqueou a entrada"
+    assert hub.store.open_auto_trades() == []
+    assert REAL_ORDERS == 0
+
+
 def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     hub = _hub(tmp_path)
     hub.auto.set_enabled(True)
