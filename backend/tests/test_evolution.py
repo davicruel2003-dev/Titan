@@ -351,33 +351,35 @@ def test_approved_rule_blocking_receives_candles_and_respects_scope(tmp_path):
         "expiry": "1m:1",
         "trade_id": None,
     })
+    base_ms = 1_700_000_040_000
+    entry_ms = base_ms + 21 * 60_000
     candles = [
         {
-            "open_time_ms": 1_700_000_000_000 + index * 60_000,
+            "open_time_ms": base_ms + index * 60_000,
             "open": 95.0, "high": 100.0, "low": 90.0, "close": 95.0,
             "complete": True, "integrity_ok": True,
         }
         for index in range(20)
     ] + [{
-        "open_time_ms": 1_700_000_000_000 + 20 * 60_000,
+        "open_time_ms": base_ms + 20 * 60_000,
         "open": 95.0, "high": 101.0, "low": 94.0, "close": 99.0,
         "complete": True, "integrity_ok": True,
     }]
     closes_1m = [95.0] * 20 + [99.0]
     assert evo.blocks(
-        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, entry_ms,
         candles_1m=candles, symbol="EURUSD", expiry="1m:1",
     ) == "bloquear falso rompimento"
     assert evo.blocks(
-        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, entry_ms,
         candles_1m=candles, symbol="GBPUSD", expiry="1m:1",
     ) is None
     assert evo.blocks(
-        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, entry_ms,
         candles_1m=candles, symbol="EURUSD", expiry="1m:3",
     ) is None
     assert evo.blocks(
-        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, entry_ms,
         candles_1m=candles, symbol="EURUSD",
     ) is None
 
