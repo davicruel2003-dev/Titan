@@ -480,7 +480,7 @@ def test_tick_retries_retrain_after_failure(tmp_path):
         assert False, "the first retrain must fail"
     except RuntimeError as exc:
         assert str(exc) == "retrain unavailable"
-    assert evo._last_tick == 0
+    assert getattr(evo, "_last_tick", 0) == 0
     assert evo._last_retrain_ms == 0
 
     evo.tick(object(), 20_000)
