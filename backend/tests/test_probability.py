@@ -268,3 +268,28 @@ def test_neural_architecture_search_purges_labels_before_validation(monkeypatch)
     for train_idx in captured:
         assert len(train_idx) > 0
         assert np.all(times[train_idx] + horizon_ms < validation_start)
+
+
+def test_research_features_and_labels_reset_at_missing_bar():
+    n = 100
+    times = np.arange(n, dtype=np.int64) * 60_000 + 1_700_000_000_000
+    times[40:] += 60_000
+    close = 100.0 + np.arange(n, dtype=float) * 0.1
+    open_ = close - 0.02
+    high = close + 0.05
+    low = open_ - 0.05
+    volume = np.ones(n, dtype=float)
+
+    matrix = causal_matrix(times, open_, high, low, close, volume, 60_000)
+    # O primeiro candle após o gap inicia um novo segmento; indicadores não atravessam o gap.
+    assert np.isnan(matrix[40, 0])
+    assert np.isnan(matrix[40, 4])
+    assert np.isfinite(matrix[60, 4])
+
+    labels = vertical_labels(close, 1, times, 60_000)
+    assert np.isnan(labels[39])  # O vencimento atravessaria o minuto ausente.
+    assert np.isfinite(labels[38])
+
+    labels_h3 = vertical_labels(close, 3, times, 60_000)
+    assert np.isnan(labels_h3[37])
+    assert np.isfinite(labels_h3[36])
