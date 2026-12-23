@@ -64,21 +64,21 @@ def test_fetch_window_fails_instead_of_skipping_after_retry_exhaustion(monkeypat
     assert calls == 3
 
 
-def test_requested_history_days_defaults_to_60(monkeypatch):
+def test_requested_history_days_defaults_to_30(monkeypatch):
     monkeypatch.delenv("TITAN_RESEARCH_DAYS", raising=False)
-    assert download.requested_history_days() == 60
+    assert download.requested_history_days() == 30
 
 
-@pytest.mark.parametrize("days", ["40", "60", "90"])
+@pytest.mark.parametrize("days", ["30", "40", "60", "90"])
 def test_requested_history_days_accepts_only_supported_windows(monkeypatch, days):
     monkeypatch.setenv("TITAN_RESEARCH_DAYS", days)
     assert download.requested_history_days() == int(days)
 
 
-@pytest.mark.parametrize("days", ["30", "120", "invalid", ""])
+@pytest.mark.parametrize("days", ["120", "invalid", ""])
 def test_requested_history_days_rejects_unsupported_windows(monkeypatch, days):
     monkeypatch.setenv("TITAN_RESEARCH_DAYS", days)
-    with pytest.raises(ValueError, match="40, 60 ou 90"):
+    with pytest.raises(ValueError, match="30, 40, 60 ou 90"):
         download.requested_history_days()
 
 
