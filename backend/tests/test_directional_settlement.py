@@ -158,6 +158,88 @@ def test_await_signal_is_marked_without_directional_learning_sample(tmp_path):
     store.close()
 
 
+def test_losing_atomic_settlement_does_not_create_learning_or_audit_duplicates():
+    start = 1_700_000_000_000
+    start -= start % 60_000
+    entry_at = start + 60_000
+    row = {
+        "id": 77,
+        "decided_at_ms": entry_at,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "close_at_decision": 100.0,
+        "features_json": "{}",
+        "justification": "race fixture",
+    }
+
+    class LostRaceStore:
+        def pending_decisions(self, _symbol):
+            return [row]
+
+        def candle_close_at(self, _symbol, close_at_ms):
+            if close_at_ms == entry_at:
+                return {"close": 100.0}
+            if close_at_ms == entry_at + 60_000:
+                return {"close": 101.0}
+            return None
+
+        def resolve_decision(self, *_args, **_kwargs):
+            return False
+
+        def add_learning_sample(self, _sample):
+            raise AssertionError("não deve criar amostra sem vencer a liquidação")
+
+        def audit(self, *_args, **_kwargs):
+            raise AssertionError("não deve auditar liquidação duplicada")
+
+    assert resolve_due_decisions(
+        LostRaceStore(), _candle("BTCUSDT.OTC", entry_at, 101.0)
+    ) == 0
+
+
+def test_five_minute_decision_settles_on_exact_m1_expiry_boundary(tmp_path):
+    store = Store(tmp_path / "five-minute-exact-expiry.db")
+    five_minute = 300_000
+    start = 1_700_000_000_000
+    start -= start % five_minute
+    entry_at = start + five_minute
+    due_at = entry_at + five_minute
+
+    # O candle M1 que fecha exatamente na entrada deve confirmar o preço do frame 5m.
+    entry_m1 = _candle("BTCUSDT.OTC", entry_at - 60_000, 100.0)
+    expiry_m1 = _candle("BTCUSDT.OTC", due_at - 60_000, 101.0)
+    later_m1 = _candle("BTCUSDT.OTC", due_at, 105.0)
+    for candle in (entry_m1, expiry_m1, later_m1):
+        assert store.insert_candle(candle)
+
+    decision_id = store.add_decision({
+        "decided_at_ms": entry_at,
+        "symbol": "BTCUSDT.OTC",
+        "interval": "5m",
+        "horizon": 1,
+        "signal": "COMPRA",
+        "features": {"snapshot": "5m"},
+        "votes": [],
+        "close_at_decision": 100.0,
+    })
+
+    # Um evento M1 anterior ao vencimento não pode liquidar a previsão.
+    assert resolve_due_decisions(store, _candle("BTCUSDT.OTC", due_at - 120_000, 100.5)) == 0
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == "pending"
+
+    # O fechamento exato de M1 no limite de 5m determina o resultado, não a cotação posterior.
+    assert resolve_due_decisions(store, expiry_m1) == 1
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    assert row["outcome"] == "alta"
+    assert row["close_at_horizon"] == 101.0
+    assert row["resolved_at_ms"] == due_at
+    assert row["directional_result"] == "ACERTO"
+    store.close()
+
+
 def test_decision_is_not_resolved_before_its_horizon_even_if_future_candle_is_present(tmp_path):
     store = Store(tmp_path / "premature.db")
     start = 1_700_000_000_000
@@ -243,6 +325,7 @@ def test_scanner_entry_requires_exact_closed_m1_candle_and_matching_price(tmp_pa
     trade = store.open_auto_trades()[0]
     assert trade["opened_at_ms"] == entry_at
     assert trade["entry_close"] == 100.0
+    assert trade["feed_fresh"] == 1
     store.close()
 
 
@@ -352,3 +435,154 @@ def test_learning_sample_accepts_directionally_consistent_tie(tmp_path):
     }) is True
     assert len(store.learning_samples()) == 1
     store.close()
+
+
+def test_decision_snapshot_round_trips_and_replays_same_engine_output(tmp_path):
+    import json
+    import numpy as np
+
+    from app.engine import decide
+
+    store = Store(tmp_path / "decision-snapshot.db")
+    start = 1_700_000_000_000
+    candles = []
+    for index in range(60):
+        close = 100.0 + index * 0.03 + (0.2 if index % 3 == 0 else -0.05)
+        open_price = close - (0.08 if index % 2 else -0.04)
+        candles.append({
+            "symbol": "BTCUSDT.OTC",
+            "interval": "1m",
+            "open_time_ms": start + index * 60_000,
+            "open": open_price,
+            "high": max(open_price, close) + 0.1,
+            "low": min(open_price, close) - 0.1,
+            "close": close,
+            "volume": float(index + 1),
+            "source": "LIVE_WS",
+            "received_at_ms": start + (index + 1) * 60_000,
+            "complete": True,
+            "integrity_ok": True,
+            "issues": [],
+            "sha256": f"fixture-{index}",
+        })
+    spec = {
+        "weights": {
+            "tendencia": 0.20,
+            "candle": 0.15,
+            "momentum": 0.20,
+            "suporte_resistencia": 0.15,
+            "pullback": 0.15,
+        },
+        "tau": 0.04,
+        "horizon": 3,
+        "timeframe": "5m",
+    }
+
+    def run(rows, asset_spec=None):
+        return decide(
+            "BTCUSDT.OTC",
+            np.asarray([row["open"] for row in rows], dtype=float),
+            np.asarray([row["high"] for row in rows], dtype=float),
+            np.asarray([row["low"] for row in rows], dtype=float),
+            np.asarray([row["close"] for row in rows], dtype=float),
+            asset_spec or spec,
+            1.0,
+            allow_unlocked_paper=True,
+        )
+
+    original = run(candles)
+    snapshot = {
+        "schema": "decision_snapshot_v1",
+        "close": candles[-1]["close"],
+        "asset_spec_snapshot": spec,
+        "n": len(candles),
+        "candles": candles,
+        "quality_snapshot": {
+            "score": 1.0,
+            "feed_connected": True,
+            "feed_event_fresh": True,
+            "frames_current": True,
+            "frames_contiguous": True,
+        },
+    }
+    decision_id = store.add_decision({
+        "decided_at_ms": start + 60_000 * len(candles),
+        "symbol": "BTCUSDT.OTC",
+        "interval": "1m",
+        "horizon": 1,
+        "signal": original["signal"],
+        "p_up": original["p_up"],
+        "p_down": original["p_down"],
+        "confidence": original["confidence"],
+        "consensus": original["consensus"],
+        "regime": original["regime"],
+        "data_quality": 1.0,
+        "justification": original["justification"],
+        "features": snapshot,
+        "votes": original["votes"],
+        "close_at_decision": candles[-1]["close"],
+    })
+    row = next(item for item in store.all_decisions() if item["id"] == decision_id)
+    recovered = json.loads(row["features_json"])
+    replayed = run(recovered["candles"], recovered["asset_spec_snapshot"])
+
+    assert recovered["schema"] == "decision_snapshot_v1"
+    assert recovered["asset_spec_snapshot"] == spec
+    assert recovered["n"] == 60
+    assert recovered["candles"] == candles
+    assert recovered["quality_snapshot"]["frames_contiguous"] is True
+    assert replayed["signal"] == original["signal"]
+    assert replayed["p_up"] == pytest.approx(original["p_up"])
+    assert replayed["p_down"] == pytest.approx(original["p_down"])
+    assert replayed["consensus"] == pytest.approx(original["consensus"])
+    assert replayed["votes"] == original["votes"]
+    store.close()
+
+
+
+def test_directional_learning_sample_preserves_interval_and_horizon(tmp_path):
+    from app.service import _record_directional_learning_sample
+
+    store = Store(tmp_path / "directional-expiry.db")
+    row = {
+        "id": 901,
+        "signal": "COMPRA",
+        "symbol": "EURUSD.OTC",
+        "interval": "5m",
+        "horizon": 3,
+        "close_at_decision": 1.1000,
+        "close_at_horizon": 1.1010,
+        "resolved_at_ms": 1_700_000_900_000,
+        "features_json": "{}",
+    }
+
+    assert _record_directional_learning_sample(store, row, "ACERTO") is True
+    samples = store.learning_samples()
+    assert len(samples) == 1
+    assert samples[0]["expiry"] == "5m:3"
+    store.close()
+
+
+def test_integrity_check_never_promotes_an_upstream_incomplete_candle():
+    forming = Candle(
+        "BTCUSDT.OTC", "1m", 1_700_000_000_000,
+        100.0, 101.0, 99.0, 100.5, 1.0,
+        "LIVE_WS", 1_700_000_060_000,
+        complete=False,
+    )
+    checked = check_integrity(forming)
+    assert checked.complete is False
+    assert checked.integrity_ok is False
+    assert "candle incompleto" in checked.issues
+
+
+def test_contiguous_tail_rejects_upstream_incomplete_candle():
+    from app.candles import has_contiguous_tail
+
+    start = 1_700_000_000_000
+    rows = [
+        _candle("BTCUSDT.OTC", start, 100.0),
+        _candle("BTCUSDT.OTC", start + 60_000, 100.1),
+    ]
+    rows[-1].complete = False
+    assert has_contiguous_tail(rows, "1m", 2) is False

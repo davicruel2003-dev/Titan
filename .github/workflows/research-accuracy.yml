@@ -4,14 +4,16 @@ on:
   push:
     branches:
       - audit/accuracy-calibration-mainline-2026-12-22
+      - audit/no-lookahead-evolution-features-2026-12-22
   workflow_dispatch:
     inputs:
       history_days:
         description: "Dias históricos solicitados à XGlobal"
         required: true
-        default: "60"
+        default: "30"
         type: choice
         options:
+          - "30"
           - "40"
           - "60"
           - "90"
@@ -22,7 +24,7 @@ permissions:
 jobs:
   chronological-research:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - name: Checkout da branch auditada
         uses: actions/checkout@v5
@@ -39,7 +41,7 @@ jobs:
       - name: Baixar candles históricos reais da XGlobal
         env:
           PYTHONPATH: backend
-          TITAN_RESEARCH_DAYS: ${{ inputs.history_days || '60' }}
+          TITAN_RESEARCH_DAYS: ${{ inputs.history_days || '30' }}
         run: python -m research.download
       - name: Executar walk-forward por ativo, timeframe e horizonte
         env:

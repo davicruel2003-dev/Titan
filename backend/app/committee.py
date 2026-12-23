@@ -102,6 +102,37 @@ def classical_votes(open_: np.ndarray, high: np.ndarray, low: np.ndarray, close:
     }
 
 
+def classical_votes_contiguous(
+    open_time_ms: np.ndarray,
+    open_: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    expected_interval_ms: int,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Votos de pesquisa reiniciados em cada segmento temporal contínuo."""
+    times = np.asarray(open_time_ms, dtype=np.int64)
+    arrays = [np.asarray(values) for values in (open_, high, low, close)]
+    if any(len(values) != len(times) for values in arrays):
+        raise ValueError("OHLC e timestamps devem ter o mesmo tamanho")
+    names = ("tendencia", "candle", "momentum", "volatilidade", "suporte_resistencia", "pullback")
+    output = {
+        name: (np.zeros(len(times), dtype=float), np.full(len(times), 0.5, dtype=float))
+        for name in names
+    }
+    if len(times) == 0:
+        return output
+    starts = [0] + (np.flatnonzero(np.diff(times) != int(expected_interval_ms)) + 1).tolist()
+    ends = starts[1:] + [len(times)]
+    for start, end in zip(starts, ends):
+        segment = classical_votes(*(values[start:end] for values in arrays))
+        for name in names:
+            direction, probability = segment[name]
+            output[name][0][start:end] = direction
+            output[name][1][start:end] = probability
+    return output
+
+
 def stack_votes(votes: dict[str, tuple[np.ndarray, np.ndarray]], names: list[str]) -> tuple[np.ndarray, np.ndarray]:
     dirs = np.vstack([votes[name][0] for name in names])
     probs = np.vstack([votes[name][1] for name in names])
@@ -109,9 +140,16 @@ def stack_votes(votes: dict[str, tuple[np.ndarray, np.ndarray]], names: list[str
 
 
 def weights_from_hits(dirs: np.ndarray, y: np.ndarray, mask: np.ndarray, min_n: int = 15) -> np.ndarray:
+    dirs = np.asarray(dirs, dtype=float)
+    y = np.asarray(y, dtype=float)
+    mask = np.asarray(mask, dtype=bool)
+    if dirs.ndim != 2 or y.ndim != 1 or mask.ndim != 1 or dirs.shape[1] != len(y) or len(y) != len(mask):
+        raise ValueError("committee calibration arrays have inconsistent shapes")
+    if isinstance(min_n, bool) or not isinstance(min_n, (int, np.integer)) or min_n < 1:
+        raise ValueError("min_n must be a positive integer")
     weights = np.zeros(dirs.shape[0])
     for i in range(dirs.shape[0]):
-        m = mask & (dirs[i] != 0) & np.isfinite(y)
+        m = mask & (dirs[i] != 0) & np.isfinite(y) & np.isin(y, (0, 1))
         if int(m.sum()) < min_n:
             continue
         pred_up = dirs[i][m] > 0
@@ -133,6 +171,12 @@ def chair_arrays(
     weights = np.asarray(weights, dtype=float)
     if dirs.ndim != 2 or probs.shape != dirs.shape or weights.ndim != 1 or len(weights) != dirs.shape[0]:
         raise ValueError("committee arrays have inconsistent shapes")
+    if not np.isfinite(tau) or not 0.0 <= tau <= 1.0:
+        raise ValueError("tau must be finite and between 0 and 1")
+    if not np.isfinite(quorum) or not 0.0 < quorum <= 1.0:
+        raise ValueError("quorum must be finite and in (0, 1]")
+    if isinstance(min_voters, bool) or not isinstance(min_voters, (int, np.integer)) or not 1 <= min_voters <= dirs.shape[0]:
+        raise ValueError("min_voters must be an integer within committee size")
     # Invalid model outputs are abstentions, never votes or confidence.
     valid = (
         np.isfinite(dirs) & np.isin(dirs, (-1.0, 0.0, 1.0))
@@ -161,8 +205,14 @@ def chair_arrays(
 
 
 def score_signals(signal: np.ndarray, y: np.ndarray, mask: np.ndarray) -> dict:
-    m = mask & np.isfinite(y) & np.isin(signal, ["COMPRA", "VENDA"])
-    opportunities = int((mask & np.isfinite(y)).sum())
+    signal = np.asarray(signal, dtype=object)
+    y = np.asarray(y, dtype=float)
+    mask = np.asarray(mask, dtype=bool)
+    if signal.ndim != 1 or y.ndim != 1 or mask.ndim != 1 or not (len(signal) == len(y) == len(mask)):
+        raise ValueError("signal scoring arrays have inconsistent shapes")
+    valid_labels = np.isfinite(y) & np.isin(y, (0, 1))
+    m = mask & valid_labels & np.isin(signal, ["COMPRA", "VENDA"])
+    opportunities = int((mask & valid_labels).sum())
     acted = int(m.sum())
     if acted == 0:
         return {"n": 0, "hits": 0, "losses": 0, "hit_rate": None, "wilson": None, "coverage": 0.0, "opportunities": opportunities}

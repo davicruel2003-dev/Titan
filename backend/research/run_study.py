@@ -9,7 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from app.certify import approve_asset, asset_certificate
-from app.committee import CLASSICAL, classical_votes, stack_votes
+from research.committee_candidates import RSI_CANDIDATES, rsi_reversal_votes
+from app.committee import CLASSICAL, classical_votes_contiguous, stack_votes
 from app.features import causal_matrix, chart_channels, vertical_labels, winsorize_apply, winsorize_fit
 from app.mlcore import brier, fit_gbm, predict_gbm, train_neural, predict_neural
 from app.planner import pearson
@@ -175,8 +176,8 @@ def main() -> None:
     if "BTCUSDT.OTC_t" in npz.files:
         bt, bo, bh, bl, bc, bv = (npz[f"BTCUSDT.OTC_{k}"] for k in "tohlcv")
         rt, ro, rh, rl, rc, rv = resample(bt, bo, bh, bl, bc, bv, "5m")
-        y = vertical_labels(rc, int(PROTOCOL["neural_search_horizon"]))
-        matrix = causal_matrix(rt, ro, rh, rl, rc, rv)
+        y = vertical_labels(rc, int(PROTOCOL["neural_search_horizon"]), rt, INTERVAL_MS["5m"])
+        matrix = causal_matrix(rt, ro, rh, rl, rc, rv, INTERVAL_MS["5m"])
         neural_search = search_architectures(chart_channels(matrix), y, rt)
         winner = neural_search.get("winner")
 
@@ -198,11 +199,11 @@ def main() -> None:
                 r = np.full(len(rc), np.nan)
                 r[1:] = rc[1:] / rc[:-1] - 1.0
                 returns_5m[symbol] = r
-            votes = classical_votes(ro, rh, rl, rc)
-            x = causal_matrix(rt, ro, rh, rl, rc, rv)
+            votes = classical_votes_contiguous(rt, ro, rh, rl, rc, INTERVAL_MS[interval])
+            x = causal_matrix(rt, ro, rh, rl, rc, rv, INTERVAL_MS[interval])
             channels = chart_channels(x)
             for horizon in PROTOCOL["horizons"]:
-                y = vertical_labels(rc, horizon)
+                y = vertical_labels(rc, horizon, rt, INTERVAL_MS[interval])
                 names = list(CLASSICAL)
                 dirs, probs = stack_votes(votes, names)
                 base = walk_forward(dirs, probs, y, rt, interval, horizon)
@@ -219,6 +220,39 @@ def main() -> None:
                 use_gbm = with_gbm.get("eligible") and gain >= float(PROTOCOL["member_min_lb_gain"])
                 chosen_dirs, chosen_probs, chosen_names = (dirs_g, probs_g, names_g) if use_gbm else (dirs, probs, names)
                 chosen = with_gbm if use_gbm else base
+                candidate_research = []
+                if interval == "1h":
+                    from app.features import NAMES
+                    rsi_values = x[:, NAMES.index("rsi_14")]
+                    for candidate in RSI_CANDIDATES:
+                        candidate_dir, candidate_prob = rsi_reversal_votes(
+                            rsi_values, candidate["lower"], candidate["upper"]
+                        )
+                        candidate_result = walk_forward(
+                            np.vstack([chosen_dirs, candidate_dir]),
+                            np.vstack([chosen_probs, candidate_prob]),
+                            y, rt, interval, horizon,
+                        )
+                        baseline_lb = chosen.get("mean_wilson_lb")
+                        candidate_lb = candidate_result.get("mean_wilson_lb")
+                        candidate_research.append({
+                            "name": candidate["name"],
+                            "lower": candidate["lower"],
+                            "upper": candidate["upper"],
+                            "eligible": bool(candidate_result.get("eligible")),
+                            "usable_folds": int(candidate_result.get("usable_folds") or 0),
+                            "folds": int(candidate_result.get("folds") or 0),
+                            "oos_signals": int(candidate_result.get("oos_signals") or 0),
+                            "oos_hits": int(candidate_result.get("oos_hits") or 0),
+                            "mean_wilson_lb": candidate_lb,
+                            "baseline_mean_wilson_lb": baseline_lb,
+                            "wilson_lb_gain": (
+                                None if candidate_lb is None or baseline_lb is None
+                                else float(candidate_lb - baseline_lb)
+                            ),
+                            "research_only": True,
+                            "activated": False,
+                        })
                 neural_note = "não entrou neste horizonte"
                 if winner and interval in PROTOCOL["neural_timeframes"] and horizon in PROTOCOL["neural_horizons"]:
                     nd, np_, note = _neural_member(winner, channels, y, rt, interval, horizon)
@@ -247,6 +281,7 @@ def main() -> None:
                     "gbm_included": bool(use_gbm),
                     "neural": neural_note,
                     "members": chosen_names,
+                    "third_analyst_candidates": candidate_research,
                 }
                 asset_rows.append(row)
                 ranking.append(row)

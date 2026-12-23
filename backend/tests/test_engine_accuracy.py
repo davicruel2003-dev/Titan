@@ -184,3 +184,164 @@ def test_committee_rejects_inconsistent_array_shapes():
 
     with pytest.raises(ValueError, match="inconsistent shapes"):
         chair_arrays(np.ones((2, 3)), np.ones((1, 3)), np.ones(2), tau=0.05)
+
+
+
+def test_committee_calibration_ignores_non_binary_outcome_labels():
+    import numpy as np
+    from app.committee import score_signals, weights_from_hits
+
+    dirs = np.array([
+        [1.0, 1.0, 1.0, 1.0],
+        [-1.0, -1.0, -1.0, -1.0],
+    ])
+    y = np.array([1.0, 0.0, 2.0, np.nan])
+    mask = np.array([True, True, True, True])
+
+    weights = weights_from_hits(dirs, y, mask, min_n=2)
+    assert weights[0] == 0.0
+    assert weights[1] == 0.0
+
+    scored = score_signals(
+        np.array(["COMPRA", "VENDA", "COMPRA", "VENDA"], dtype=object),
+        y,
+        mask,
+    )
+    assert scored["n"] == 2
+    assert scored["opportunities"] == 2
+    assert scored["hits"] == 2
+    assert scored["losses"] == 0
+    assert scored["coverage"] == 1.0
+
+
+def test_committee_calibration_keeps_valid_binary_labels():
+    import numpy as np
+    from app.committee import score_signals, weights_from_hits
+
+    dirs = np.array([[1.0, -1.0, 1.0, -1.0]])
+    y = np.array([1.0, 0.0, 1.0, 0.0])
+    mask = np.ones(4, dtype=bool)
+
+    weights = weights_from_hits(dirs, y, mask, min_n=4)
+    assert weights.tolist() == [0.5]
+
+    scored = score_signals(
+        np.array(["COMPRA", "VENDA", "COMPRA", "VENDA"], dtype=object),
+        y,
+        mask,
+    )
+    assert scored["n"] == 4
+    assert scored["hits"] == 4
+    assert scored["losses"] == 0
+
+
+
+def test_committee_rejects_invalid_threshold_configuration():
+    import numpy as np
+    import pytest
+    from app.committee import chair_arrays
+
+    dirs = np.ones((3, 2))
+    probs = np.full((3, 2), 0.7)
+    weights = np.ones(3)
+    for tau in (float("nan"), float("inf"), -0.01, 1.0001):
+        with pytest.raises(ValueError, match="tau"):
+            chair_arrays(dirs, probs, weights, tau=tau)
+    for quorum in (float("nan"), float("inf"), 0.0, -0.1, 1.01):
+        with pytest.raises(ValueError, match="quorum"):
+            chair_arrays(dirs, probs, weights, tau=0.05, quorum=quorum)
+    for min_voters in (0, -1, 4, 1.5, True):
+        with pytest.raises(ValueError, match="min_voters"):
+            chair_arrays(dirs, probs, weights, tau=0.05, min_voters=min_voters)
+
+
+def test_committee_rejects_malformed_calibration_shapes_and_minimum():
+    import numpy as np
+    import pytest
+    from app.committee import score_signals, weights_from_hits
+
+    with pytest.raises(ValueError, match="inconsistent shapes"):
+        weights_from_hits(np.ones((2, 3)), np.ones(2), np.ones(2, dtype=bool))
+    with pytest.raises(ValueError, match="positive integer"):
+        weights_from_hits(np.ones((1, 2)), np.ones(2), np.ones(2, dtype=bool), min_n=0)
+    with pytest.raises(ValueError, match="inconsistent shapes"):
+        score_signals(np.array(["COMPRA"]), np.ones(2), np.ones(2, dtype=bool))
+
+
+
+def test_engine_fails_closed_on_invalid_champion_tau(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+    )
+    for tau in (float("nan"), float("inf"), -0.01, 1.0001, "invalid"):
+        result = decide(
+            "BTCUSDT.OTC",
+            np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+            {"approved": True, "weights": {
+                "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+                "suporte_resistencia": 1.0, "pullback": 1.0,
+            }, "tau": tau},
+            1.0,
+        )
+        assert result["signal"] == "AGUARDAR"
+        assert "limiar de confiança" in result["justification"]
+
+
+
+def test_engine_fails_closed_on_malformed_weight_configuration(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 1, 0, 0], [0.70, 0.70, 0.70, 0.70, 0.5, 0.5]),
+    )
+    base = {
+        "approved": True,
+        "weights": {
+            "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+            "suporte_resistencia": 1.0, "pullback": 1.0,
+        },
+        "tau": 0.05,
+    }
+    invalid_maps = [
+        None,
+        [],
+        {"tendencia": "not-a-number"},
+        {"tendencia": float("nan")},
+        {"tendencia": float("inf")},
+        {"tendencia": -0.1},
+        {"tendencia": True},
+    ]
+    for weights in invalid_maps:
+        spec = {**base, "weights": weights}
+        result = decide(
+            "BTCUSDT.OTC", np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+            spec, 1.0,
+        )
+        assert result["signal"] == "AGUARDAR"
+        assert result["confidence"] == 0.0
+        assert "peso" in result["justification"] or "mapa de pesos" in result["justification"]
+
+    result = decide(
+        "BTCUSDT.OTC", np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+        ["not", "a", "spec"], 1.0,
+    )
+    assert result["signal"] == "AGUARDAR"
+    assert "configuração do ativo inválida" in result["justification"]
+
+
+def test_engine_accepts_zero_and_positive_finite_weights(monkeypatch):
+    monkeypatch.setattr(
+        "app.engine.classical_votes",
+        lambda *_: _votes([1, 1, 1, 0, 0, 0], [0.70, 0.70, 0.70, 0.5, 0.5, 0.5]),
+    )
+    result = decide(
+        "BTCUSDT.OTC", np.ones(40), np.ones(40), np.ones(40), np.ones(40),
+        {"approved": True, "weights": {
+            "tendencia": 1.0, "candle": 1.0, "momentum": 1.0,
+            "suporte_resistencia": 0.0, "pullback": 0.0,
+        }, "tau": 0.05},
+        1.0,
+    )
+    assert result["signal"] in ("COMPRA", "AGUARDAR")

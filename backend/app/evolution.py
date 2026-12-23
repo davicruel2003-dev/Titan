@@ -15,6 +15,7 @@ from .quarantine import blocked_contexts, quarantine_rows
 from .safety import CANDLE_SOURCES
 from .scanner import trend_sign
 from .stats import wilson_interval
+from .protocol import INTERVAL_MS
 
 BASE_VERSION = "overlay-scanner-v1"
 BASE_SUMMARY = (
@@ -64,6 +65,10 @@ CATALOG = {
         "name": "Mudança de regime",
         "rule": "não entrar quando o 1m e o 15m divergem",
     },
+    "dados_insuficientes": {
+        "name": "Diagnóstico inconclusivo por falta de histórico íntegro",
+        "rule": "não atribuir causa sem candles fechados e contínuos suficientes",
+    },
 }
 
 
@@ -109,13 +114,13 @@ def _ranges(candles: list[dict]) -> list[float]:
     return out
 
 
-def diagnose_loss(*, direction: str, fresh: bool, closes_15m: list[float], closes_1m: list[float], entry_ms: int, candles_1m: list[dict] | None = None) -> dict:
-    """Uma causa do catálogo, só com os candles em volta da perda."""
+def diagnose_loss(*, direction: str, fresh: bool | None, closes_15m: list[float], closes_1m: list[float], entry_ms: int, candles_1m: list[dict] | None = None) -> dict:
+    """Uma causa provável, sem inventar frescor ou completar histórico ausente."""
     candles_1m = candles_1m or [{"close": value, "high": value, "low": value} for value in closes_1m]
     side = 1 if direction == "COMPRA" else -1
-    if not fresh:
+    if fresh is False:
         key = "feed_atrasado"
-    elif side and trend_sign(closes_15m) == -side:
+    elif side and len(closes_15m) >= 20 and trend_sign(closes_15m) == -side:
         key = "contra_15m"
     else:
         rsi = _rsi_last(closes_1m)
@@ -158,6 +163,8 @@ def diagnose_loss(*, direction: str, fresh: bool, closes_15m: list[float], close
             key = "liquidez"
         elif sign_1m and sign_15m and sign_1m != sign_15m:
             key = "regime"
+        elif len(closes_1m) < 20 and len(closes_15m) < 20:
+            key = "dados_insuficientes"
         else:
             key = "regime"
     spec = CATALOG[key]
@@ -169,19 +176,36 @@ def diagnose_loss(*, direction: str, fresh: bool, closes_15m: list[float], close
     }
 
 
-def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1m: list[float], fresh: bool, entry_ms: int) -> bool:
+def _evaluate_rule(
+    rule_key: str,
+    direction: str,
+    closes_15m: list[float],
+    closes_1m: list[float],
+    fresh: bool | None,
+    entry_ms: int,
+    candles_1m: list[dict] | None = None,
+) -> bool | None:
+    """Retorna None quando a regra não pode ser avaliada com evidência suficiente."""
+    candles_1m = candles_1m or []
     if rule_key == "contra_15m":
-        return trend_sign(closes_15m) == (-1 if direction == "COMPRA" else 1)
+        trend = trend_sign(closes_15m)
+        if len(closes_15m) < 21 or trend == 0:
+            return None
+        return trend == (-1 if direction == "COMPRA" else 1)
     if rule_key == "feed_atrasado":
-        return not fresh
+        return None if fresh is None else not fresh
     if rule_key == "liquidez":
+        if int(entry_ms or 0) <= 0:
+            return None
         return 0 <= _hour(entry_ms) < 6
     if rule_key == "rsi_extremo":
         rsi = _rsi_last(closes_1m)
         if rsi is None:
-            return False
+            return None
         return (direction == "COMPRA" and rsi >= 70) or (direction == "VENDA" and rsi <= 30)
     if rule_key == "sequencia":
+        if len(closes_1m) < 7:
+            return None
         side = 1 if direction == "COMPRA" else -1
         streak = 0
         for i in range(len(closes_1m) - 1, 0, -1):
@@ -193,14 +217,53 @@ def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1
     if rule_key == "lateral":
         window = closes_1m[-20:]
         if len(window) < 20 or not window[-1]:
-            return False
+            return None
         return (max(window) - min(window)) / float(window[-1]) < 0.0015
     if rule_key == "regime":
+        if len(closes_1m) < 21 or len(closes_15m) < 21:
+            return None
         left = trend_sign(closes_1m)
         right = trend_sign(closes_15m)
-        return bool(left and right and left != right)
-    return False
+        if not left or not right:
+            return None
+        return left != right
+    if rule_key == "falso_rompimento":
+        if len(candles_1m) < 21:
+            return None
+        prior = candles_1m[-21:-1]
+        last = candles_1m[-1]
+        prior_high = max(float(c.get("high", c.get("close"))) for c in prior)
+        prior_low = min(float(c.get("low", c.get("close"))) for c in prior)
+        last_high = float(last.get("high", last.get("close")))
+        last_low = float(last.get("low", last.get("close")))
+        last_close = float(last.get("close"))
+        return (last_high > prior_high and last_close < prior_high) or (
+            last_low < prior_low and last_close > prior_low
+        )
+    if rule_key == "vol_spike":
+        ranges = _ranges(candles_1m[-21:])
+        if len(ranges) < 21:
+            return None
+        median = sorted(ranges[:-1])[len(ranges[:-1]) // 2]
+        if median <= 0:
+            return None
+        return ranges[-1] > 2.5 * median
+    return None
 
+
+def rule_blocks(
+    rule_key: str,
+    direction: str,
+    closes_15m: list[float],
+    closes_1m: list[float],
+    fresh: bool | None,
+    entry_ms: int,
+    candles_1m: list[dict] | None = None,
+) -> bool:
+    """Interface compatível: dados insuficientes nunca são tratados como bloqueio."""
+    return _evaluate_rule(
+        rule_key, direction, closes_15m, closes_1m, fresh, entry_ms, candles_1m
+    ) is True
 
 def improvement_lower_bound(deltas: list[float], seed: int = 0) -> float | None:
     if not deltas:
@@ -227,6 +290,65 @@ def _pnl(result: str) -> float:
     if result == "LOSS":
         return -1.0
     return 0.0
+
+
+def _feature_candles_at(candles: list[dict], opened_at_ms: int, interval: str) -> list[dict]:
+    """Retorna o sufixo contínuo de candles íntegros já fechados na entrada."""
+    interval_ms = INTERVAL_MS.get(str(interval or ""))
+    if interval_ms is None:
+        return []
+    try:
+        cutoff_ms = int(opened_at_ms)
+    except (TypeError, ValueError, OverflowError):
+        return []
+    eligible = []
+    for candle in candles:
+        if (
+            not isinstance(candle, dict)
+            or candle.get("source") not in CANDLE_SOURCES
+            or not candle.get("complete")
+            or not candle.get("integrity_ok")
+        ):
+            continue
+        try:
+            open_time_ms = int(candle["open_time_ms"])
+            values = {
+                "open": float(candle["open"]),
+                "high": float(candle["high"]),
+                "low": float(candle["low"]),
+                "close": float(candle["close"]),
+                "volume": float(candle.get("volume") or 0),
+            }
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if (
+            open_time_ms < 0
+            or open_time_ms % interval_ms != 0
+            or open_time_ms + interval_ms > cutoff_ms
+            or not all(np.isfinite(value) for value in values.values())
+            or min(values["open"], values["high"], values["low"], values["close"]) <= 0
+            or values["volume"] < 0
+            or values["high"] < max(values["open"], values["close"], values["low"])
+            or values["low"] > min(values["open"], values["close"], values["high"])
+        ):
+            continue
+        eligible.append((open_time_ms, values))
+    eligible.sort(key=lambda item: item[0])
+    timestamps = [item[0] for item in eligible]
+    if len(timestamps) != len(set(timestamps)):
+        return []
+    if not eligible:
+        return []
+    # Não usar contexto cuja última barra fechada já esteja atrasada em um intervalo inteiro.
+    if cutoff_ms - (eligible[-1][0] + interval_ms) >= interval_ms:
+        return []
+    # Indicadores de janela não podem tratar barras separadas por lacunas como vizinhas.
+    suffix = [eligible[-1]]
+    for item in reversed(eligible[:-1]):
+        if suffix[-1][0] - item[0] != interval_ms:
+            break
+        suffix.append(item)
+    return [values for _timestamp, values in reversed(suffix)]
 
 
 class Evolution:
@@ -292,26 +414,121 @@ class Evolution:
     def active_version(self) -> dict:
         return self.ensure_base()
 
-    def blocks(self, direction: str, closes_15m: list[float], closes_1m: list[float], fresh: bool, entry_ms: int) -> str | None:
+    def blocks(
+        self,
+        direction: str,
+        closes_15m: list[float],
+        closes_1m: list[float],
+        fresh: bool | None,
+        entry_ms: int,
+        candles_1m: list[dict] | None = None,
+        symbol: str | None = None,
+        expiry: str | None = None,
+        candles_15m: list[dict] | None = None,
+    ) -> str | None:
+        """Aplica somente regras APROVADO e falha fechado quando falta evidência."""
+        def continuous(
+            rows: list[dict] | None,
+            interval_ms: int,
+            minimum: int,
+            as_of_ms: int,
+        ) -> bool:
+            if minimum <= 0:
+                return True
+            if not isinstance(rows, list) or len(rows) < minimum:
+                return False
+            tail = rows[-minimum:]
+            stamps = []
+            for candle in tail:
+                if not isinstance(candle, dict):
+                    return False
+                if candle.get("complete") is not True or candle.get("integrity_ok") is not True:
+                    return False
+                stamp = candle.get("open_time_ms")
+                if stamp is None:
+                    return False
+                try:
+                    stamp = int(stamp)
+                    stamps.append(stamp)
+                    values = [
+                        float(candle.get("open", candle.get("close"))),
+                        float(candle.get("high", candle.get("close"))),
+                        float(candle.get("low", candle.get("close"))),
+                        float(candle.get("close")),
+                    ]
+                except (TypeError, ValueError):
+                    return False
+                if stamp % interval_ms or stamp + interval_ms > int(as_of_ms):
+                    return False
+                if not all(np.isfinite(value) for value in values):
+                    return False
+            return all(
+                stamps[index] - stamps[index - 1] == interval_ms
+                for index in range(1, len(stamps))
+            )
+
+        requirements = {
+            "contra_15m": (0, 21),
+            "feed_atrasado": (0, 0),
+            "liquidez": (0, 0),
+            "rsi_extremo": (15, 0),
+            "sequencia": (7, 0),
+            "lateral": (20, 0),
+            "regime": (21, 21),
+            "falso_rompimento": (21, 0),
+            "vol_spike": (21, 0),
+        }
         for rule in self.store.evolution_rules():
             if rule.get("status") != "APROVADO":
                 continue
-            if rule_blocks(rule["rule_key"], direction, closes_15m, closes_1m, fresh, entry_ms):
-                return rule["rule_text"]
+            rule_symbol = str(rule.get("symbol") or "").strip()
+            rule_expiry = str(rule.get("expiry") or "").strip()
+            if rule_symbol and rule_symbol != str(symbol or "").strip():
+                continue
+            if rule_expiry:
+                if not expiry:
+                    continue
+                if ":" in rule_expiry:
+                    if rule_expiry != expiry:
+                        continue
+                elif rule_expiry != expiry.split(":", 1)[0]:
+                    continue
+            key = str(rule.get("rule_key") or "")
+            if key not in requirements:
+                return f"EVOLUTION_FAIL_CLOSED: regra aprovada desconhecida ({key or 'sem chave'})"
+            need_1m, need_15m = requirements[key]
+            if need_1m and (
+                len(closes_1m) < need_1m
+                or not continuous(candles_1m, 60_000, need_1m, int(entry_ms))
+            ):
+                return f"EVOLUTION_DATA_INSUFFICIENT: histórico M1 incompleto para {rule.get('name') or key}"
+            if need_15m and (
+                len(closes_15m) < need_15m
+                or not continuous(candles_15m, INTERVAL_MS["15m"], need_15m, int(entry_ms))
+            ):
+                return f"EVOLUTION_DATA_INSUFFICIENT: histórico M15 incompleto para {rule.get('name') or key}"
+            if key == "feed_atrasado" and fresh is None:
+                return f"EVOLUTION_DATA_INSUFFICIENT: frescor do feed desconhecido para {rule.get('name') or key}"
+            if rule_blocks(
+                key, direction, closes_15m, closes_1m,
+                fresh, entry_ms, candles_1m,
+            ):
+                return str(rule.get("rule_text") or f"Regra evolutiva aprovada: {key}")
         return None
 
     def tick(self, hub, now_ms: int) -> None:
         now_ms = int(now_ms)
         if getattr(self, "_last_tick", 0) and now_ms - self._last_tick < 30_000:
             return
-        self._last_tick = now_ms
         self.ensure_base()
         self.ingest_settled(hub, now_ms)
         self._review_rules(hub, int(now_ms))
-        if self._last_retrain_ms and int(now_ms) - self._last_retrain_ms < RETRAIN_MS:
-            return
-        self._last_retrain_ms = int(now_ms)
-        self.consider_retrain(hub, int(now_ms))
+        if not self._last_retrain_ms or int(now_ms) - self._last_retrain_ms >= RETRAIN_MS:
+            self.consider_retrain(hub, int(now_ms))
+            # Só marca a tentativa após retorno bem-sucedido; exceções podem ser repetidas.
+            self._last_retrain_ms = int(now_ms)
+        # Só marca o ciclo como concluído depois de todas as etapas sem exceção.
+        self._last_tick = now_ms
 
     def ingest_settled(self, hub, now_ms: int) -> int:
         """Cada WIN e cada LOSS vira amostra com feições e ferramentas. Uma perda não vira regra."""
@@ -328,20 +545,9 @@ class Evolution:
                 continue
             symbol = trade["symbol"]
             interval = trade.get("interval") or "1m"
-            candles = []
-            for candle in hub.store.candles(symbol, interval):
-                if candle.get("source") not in CANDLE_SOURCES or not candle.get("complete") or not candle.get("integrity_ok"):
-                    continue
-                if int(candle["open_time_ms"]) <= opened:
-                    candles.append(
-                        {
-                            "open": float(candle["open"]),
-                            "high": float(candle["high"]),
-                            "low": float(candle["low"]),
-                            "close": float(candle["close"]),
-                            "volume": float(candle.get("volume") or 0),
-                        }
-                    )
+            candles = _feature_candles_at(
+                hub.store.candles(symbol, interval), opened, interval
+            )
             expiry = f"{interval}:{int(trade.get('horizon') or 1)}"
             direction = trade.get("direction") or "COMPRA"
             ctx = describe(candles, symbol=symbol, expiry=expiry, method="auto", direction=direction, stats=stats)
@@ -349,8 +555,52 @@ class Evolution:
             if exit_close is None:
                 exit_close = trade.get("entry_close")
             reason = ctx["pattern"]
+            loss_diagnosis = None
+            directional_validation = None
+            if result == "LOSS":
+                candles_1m = _feature_candles_at(
+                    hub.store.candles(symbol, "1m"), opened, "1m"
+                )
+                candles_15m = _feature_candles_at(
+                    hub.store.candles(symbol, "15m"), opened, "15m"
+                )
+                entry_price = float(trade["entry_close"])
+                exit_price = float(exit_close)
+                expected_result = (
+                    "EMPATE" if exit_price == entry_price
+                    else "WIN" if (direction == "COMPRA" and exit_price > entry_price)
+                    or (direction == "VENDA" and exit_price < entry_price)
+                    else "LOSS"
+                )
+                directional_validation = {
+                    "stored_result": result,
+                    "price_derived_result": expected_result,
+                    "consistent": expected_result == result,
+                }
+                # Freshness is not persisted in the historical auto ledger. None means
+                # unknown; never label a historical loss as stale without entry evidence.
+                recorded_fresh = trade.get("feed_fresh")
+                freshness = None if recorded_fresh is None else bool(recorded_fresh)
+                loss_diagnosis = diagnose_loss(
+                    direction=direction,
+                    fresh=freshness,
+                    closes_15m=[float(c["close"]) for c in candles_15m],
+                    closes_1m=[float(c["close"]) for c in candles_1m],
+                    entry_ms=opened,
+                    candles_1m=candles_1m,
+                )
+                if not directional_validation["consistent"]:
+                    loss_diagnosis = {
+                        "rule_key": "classificacao_direcional",
+                        "name": "Inconsistência na classificação direcional",
+                        "rule_text": "revalidar direção, preço de entrada e preço de vencimento antes de aprender com a perda",
+                        "what_happened": "resultado armazenado diverge do movimento real do preço",
+                    }
+                reason = f"{ctx['pattern']} · diagnóstico: {loss_diagnosis['name']}"
+                if freshness is None:
+                    reason += " · frescor do feed não registrado no instante da entrada"
             if result == "LOSS" and ctx["tools_used"]:
-                reason = f"{ctx['pattern']} · atribuída a {', '.join(ctx['tools_used'])}"
+                reason += f" · ferramentas: {', '.join(ctx['tools_used'])}"
             sample = {
                 "trade_key": key,
                 "session_id": trade.get("session_id"),
@@ -371,6 +621,12 @@ class Evolution:
                     "tools": ctx["tools"],
                     "n": len(candles),
                     "close": float(trade["entry_close"]),
+                    "loss_diagnosis": loss_diagnosis,
+                    "directional_validation": directional_validation,
+                    "feed_freshness": (
+                        "NAO_REGISTRADA" if trade.get("feed_fresh") is None
+                        else "FRESCO" if bool(trade.get("feed_fresh")) else "ATRASADO"
+                    ) if result == "LOSS" else None,
                 },
                 "entry_close": float(trade["entry_close"]),
                 "exit_close": float(exit_close),
@@ -387,60 +643,84 @@ class Evolution:
         for rule in self.store.evolution_rules():
             if rule.get("status") != "EM TESTE":
                 continue
-            later = [
-                trade for trade in settled
-                if trade.get("result") in ("WIN", "LOSS", "EMPATE")
-                and int(trade.get("closed_at_ms") or 0) > int(rule.get("proposed_at_ms") or 0)
-                and int(trade["id"]) != int(rule.get("trade_id") or 0)
-            ]
+            proposed_at_ms = int(rule.get("proposed_at_ms") or 0)
+            rule_symbol = str(rule.get("symbol") or "").strip()
+            rule_expiry = str(rule.get("expiry") or "").strip()
             deltas = []
             blocked_losses = 0
             blocked_wins = 0
-            for trade in later:
-                symbol = trade["symbol"]
-                closes_1m = [float(c.close) for c in hub._frames(symbol, "1m")]
-                closes_15m = [float(c.close) for c in hub._frames(symbol, "15m")]
-                fresh = True
-                blocked = rule_blocks(
+            for trade in settled:
+                if trade.get("result") not in ("WIN", "LOSS", "EMPATE"):
+                    continue
+                opened_at_ms = int(trade.get("opened_at_ms") or 0)
+                # A observação precisa começar depois da proposta; fechar depois não basta.
+                if opened_at_ms <= proposed_at_ms or opened_at_ms <= 0:
+                    continue
+                if int(trade.get("id") or 0) == int(rule.get("trade_id") or 0):
+                    continue
+                symbol = str(trade.get("symbol") or "")
+                if rule_symbol and symbol != rule_symbol:
+                    continue
+                interval = str(trade.get("interval") or "1m")
+                horizon = int(trade.get("horizon") or 1)
+                trade_expiry = f"{interval}:{horizon}"
+                if rule_expiry:
+                    if ":" in rule_expiry:
+                        if rule_expiry != trade_expiry:
+                            continue
+                    elif rule_expiry != interval:
+                        continue
+                # Freshness histórica não é persistida no ledger atual; não inventar esse dado.
+                if rule["rule_key"] == "feed_atrasado":
+                    continue
+                candles_1m = _feature_candles_at(
+                    hub.store.candles(symbol, "1m"), opened_at_ms, "1m"
+                )
+                candles_15m = _feature_candles_at(
+                    hub.store.candles(symbol, "15m"), opened_at_ms, "15m"
+                )
+                closes_1m = [float(c["close"]) for c in candles_1m]
+                closes_15m = [float(c["close"]) for c in candles_15m]
+                blocked = _evaluate_rule(
                     rule["rule_key"],
                     trade.get("direction") or "",
                     closes_15m,
                     closes_1m,
-                    fresh,
-                    int(trade.get("opened_at_ms") or now_ms),
+                    None,
+                    opened_at_ms,
+                    candles_1m,
                 )
-                if not blocked:
-                    deltas.append(0.0)
+                # None significa que a hipótese não era mensurável nessa operação.
+                if blocked is None:
                     continue
-                if trade["result"] == "LOSS":
+                if blocked and trade["result"] == "LOSS":
                     blocked_losses += 1
                     deltas.append(1.0)
-                elif trade["result"] == "WIN":
+                elif blocked and trade["result"] == "WIN":
                     blocked_wins += 1
                     deltas.append(-ASSUMED_PAYOUT_RATE)
                 else:
                     deltas.append(0.0)
-            self._apply_gate(rule, deltas, blocked_losses, blocked_wins, now_ms)
+            self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
 
-    def review_with_deltas(self, rule_id: int, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> str:
-        rule = next(row for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
-        self._apply_gate(rule, deltas, blocked_losses, blocked_wins, now_ms)
-        return next(row["status"] for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
-
-    def _apply_gate(self, rule: dict, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> None:
+    def _record_shadow_only(
+        self,
+        rule: dict,
+        deltas: list[float],
+        blocked_losses: int,
+        blocked_wins: int,
+    ) -> None:
+        """Registra evidência sem aprovar regra, trocar versão ou ativar filtro."""
         approved, lower, reason = promotion_gate(deltas)
-        if len(deltas) < MIN_SHADOW:
-            self.store.update_evolution_rule(
-                int(rule["id"]),
-                {"shadow_n": len(deltas), "blocked_losses": blocked_losses, "blocked_wins": blocked_wins, "reason": reason},
-            )
-            return
-        status = "APROVADO" if approved else "REJEITADO"
+        if approved:
+            reason = "SHADOW_ONLY — evidência positiva observada; promoção/ativação desabilitada"
+        elif not deltas:
+            reason = "SHADOW_ONLY — nenhuma observação avaliável; regra permanece em teste"
+        else:
+            reason = f"SHADOW_ONLY — {reason}"
         self.store.update_evolution_rule(
             int(rule["id"]),
             {
-                "status": status,
-                "decided_at_ms": now_ms,
                 "shadow_n": len(deltas),
                 "blocked_losses": blocked_losses,
                 "blocked_wins": blocked_wins,
@@ -448,29 +728,23 @@ class Evolution:
                 "reason": reason,
             },
         )
-        if approved:
-            self._promote(rule, reason, now_ms)
-        else:
-            self.store.add_evolution_event(
-                {"at_ms": now_ms, "kind": "REJEICAO", "version": self.active_version()["version"], "detail": f"{rule['rule_key']}: {reason}"}
-            )
 
-    def _promote(self, rule: dict, reason: str, now_ms: int) -> None:
-        current = self.active_version()
-        version = f"{rule['rule_key']}-{now_ms}"
-        self.store.set_evolution_status(current["version"], "SUPERSEDED")
-        summary = f"Ativou '{rule['name']}': {rule['rule_text']}"
-        self.store.add_evolution_version(
-            {
-                "version": version,
-                "parent_version": current["version"],
-                "created_at_ms": now_ms,
-                "status": "ACTIVE",
-                "change_summary": summary,
-                "reason": reason,
-            }
-        )
-        self.store.add_evolution_event({"at_ms": now_ms, "kind": "PROMOCAO", "version": version, "detail": summary})
+    def review_with_deltas(self, rule_id: int, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> str:
+        """Compatibilidade de teste/serviço: registra shadow sem transição de estado."""
+        rule = next(row for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
+        self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
+        return next(row["status"] for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
+
+    def _apply_gate(
+        self,
+        rule: dict,
+        deltas: list[float],
+        blocked_losses: int,
+        blocked_wins: int,
+        now_ms: int,
+    ) -> None:
+        """Compatibilidade interna: o gate só registra shadow, nunca muda status."""
+        self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
 
     def consider_retrain(self, hub, now_ms: int) -> dict:
         """Olha só o diário forward. Não reajusta o estudo congelado nem a fatia de confirmação."""

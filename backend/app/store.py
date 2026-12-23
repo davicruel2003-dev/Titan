@@ -178,6 +178,7 @@ class Store:
               entry_close REAL NOT NULL,
               interval TEXT NOT NULL,
               signal_source TEXT NOT NULL,
+              feed_fresh INTEGER,
               exit_close REAL
             );
             CREATE TABLE IF NOT EXISTS auto_decisions (
@@ -292,6 +293,15 @@ class Store:
         self._conn.commit()
         self._session_columns()
         self._decision_columns()
+        self._auto_trade_columns()
+
+    def _auto_trade_columns(self) -> None:
+        """Preserva a evidência de frescor do feed no instante de entrada."""
+        with self._lock:
+            columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(auto_trades)")}
+            if "feed_fresh" not in columns:
+                self._conn.execute("ALTER TABLE auto_trades ADD COLUMN feed_fresh INTEGER")
+            self._conn.commit()
 
     def _decision_columns(self) -> None:
         """Migra o rótulo direcional sem alterar o resultado de movimento já armazenado."""
@@ -497,13 +507,13 @@ class Store:
         close_at_horizon: float,
         resolved_at_ms: int,
         directional_result: str | None = None,
-    ) -> None:
+    ) -> bool:
         with self._lock:
             row = self._conn.execute("SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)).fetchone()
             if row is None:
                 raise SafetyError("decisão inexistente")
             before = (row["features_json"], row["votes_json"])
-            self._conn.execute(
+            cur = self._conn.execute(
                 """UPDATE decisions
                    SET outcome=?, directional_result=?, resolved_at_ms=?, close_at_horizon=?
                    WHERE id=? AND outcome='pending'""",
@@ -515,6 +525,7 @@ class Store:
             if (after["features_json"], after["votes_json"]) != before:
                 raise SafetyError("resolução alterou dados da decisão")
             self._conn.commit()
+            return cur.rowcount == 1
 
     def recent_decisions(self, limit: int = 50) -> list[dict]:
         with self._lock:
@@ -889,14 +900,15 @@ class Store:
             cur = self._conn.execute(
                 """INSERT INTO auto_trades (
                     symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
-                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id, feed_fresh
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     trade["symbol"], trade["direction"], trade["stake"], trade["label"],
                     1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
                     trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
                     trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
                     trade["interval"], trade["signal_source"], session_id,
+                    None if trade.get("feed_fresh") is None else (1 if bool(trade.get("feed_fresh")) else 0),
                 ),
             )
             self._conn.commit()

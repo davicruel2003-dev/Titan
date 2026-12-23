@@ -102,7 +102,7 @@ def _record_directional_learning_sample(store, row: dict, directional_result: st
             "trade_key": f"decision:{int(row['id'])}",
             "recorded_at_ms": recorded_at_ms,
             "symbol": row["symbol"],
-            "expiry": str(row.get("interval") or "1m"),
+            "expiry": f"{str(row.get('interval') or '1m')}:{max(1, int(row.get('horizon') or 1))}",
             "method": "decision_label_v1",
             "direction": signal,
             "result": {"ACERTO": "WIN", "ERRO": "LOSS", "EMPATE": "TIE"}[directional_result],
@@ -194,10 +194,13 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         else:
             market_outcome = "nao_avaliavel"
         directional_result = classify_directional_result(signal, market_outcome)
-        store.resolve_decision(
+        # Só registrar rótulo/amostra se esta chamada venceu a liquidação atômica.
+        # Isso impede duplicidade caso dois processadores observem a mesma decisão pendente.
+        if not store.resolve_decision(
             int(row["id"]), market_outcome, exit_close, due_at_ms,
             directional_result=directional_result,
-        )
+        ):
+            continue
         learning_row = dict(row)
         learning_row["close_at_horizon"] = exit_close
         learning_row["resolved_at_ms"] = due_at_ms
@@ -447,7 +450,21 @@ class Hub:
                         "data_quality": quality,
                         "justification": decision["justification"],
                         "model_version": self.artifact.get("protocol_sha256"),
-                        "features": {"close": frames[-1].close, "n": len(frames)},
+                        "features": {
+                            "schema": "decision_snapshot_v1",
+                            "close": frames[-1].close,
+                            "n": len(frames),
+                            "candles": [item.to_dict() for item in frames[-60:]],
+                            # Parâmetros congelados usados pelo comitê nesta decisão.
+                            "asset_spec_snapshot": spec,
+                            "quality_snapshot": {
+                                "score": quality,
+                                "feed_connected": bool(fresh),
+                                "feed_event_fresh": bool(feed_event_is_fresh),
+                                "frames_current": bool(frames_are_current),
+                                "frames_contiguous": bool(frames_are_contiguous),
+                            },
+                        },
                         "votes": decision["votes"],
                         "provenance": "LIVE_WS",
                         "close_at_decision": frames[-1].close,

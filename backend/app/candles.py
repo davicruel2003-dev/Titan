@@ -65,6 +65,10 @@ def check_integrity(candle: Candle, *, now_ms: int | None = None) -> Candle:
     else:
         if candle.open_time_ms % bar != 0:
             issues.append("timestamp fora da grade")
+        # Preserve an upstream incomplete flag: a later integrity pass must not
+        # silently promote a forming/partial candle to a closed candle.
+        if not candle.complete:
+            issues.append("candle incompleto")
         if now_ms is not None and candle.open_time_ms + bar > now_ms:
             issues.append("candle incompleto")
     prices = (candle.open, candle.high, candle.low, candle.close)

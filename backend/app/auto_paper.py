@@ -447,6 +447,7 @@ class AutoPaper:
                 "entry_close": float(entry_close),
                 "interval": interval,
                 "signal_source": origin,
+                "feed_fresh": bool(fresh),
             }
         )
         account["stake"] = FIXED_STAKE

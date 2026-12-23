@@ -64,21 +64,21 @@ def test_fetch_window_fails_instead_of_skipping_after_retry_exhaustion(monkeypat
     assert calls == 3
 
 
-def test_requested_history_days_defaults_to_60(monkeypatch):
+def test_requested_history_days_defaults_to_30(monkeypatch):
     monkeypatch.delenv("TITAN_RESEARCH_DAYS", raising=False)
-    assert download.requested_history_days() == 60
+    assert download.requested_history_days() == 30
 
 
-@pytest.mark.parametrize("days", ["40", "60", "90"])
+@pytest.mark.parametrize("days", ["30", "40", "60", "90"])
 def test_requested_history_days_accepts_only_supported_windows(monkeypatch, days):
     monkeypatch.setenv("TITAN_RESEARCH_DAYS", days)
     assert download.requested_history_days() == int(days)
 
 
-@pytest.mark.parametrize("days", ["30", "120", "invalid", ""])
+@pytest.mark.parametrize("days", ["120", "invalid", ""])
 def test_requested_history_days_rejects_unsupported_windows(monkeypatch, days):
     monkeypatch.setenv("TITAN_RESEARCH_DAYS", days)
-    with pytest.raises(ValueError, match="40, 60 ou 90"):
+    with pytest.raises(ValueError, match="30, 40, 60 ou 90"):
         download.requested_history_days()
 
 
@@ -90,6 +90,22 @@ def test_history_coverage_rejects_truncated_source(ratio):
     with pytest.raises(ValueError, match="histórico truncado|cobertura histórica insuficiente"):
         download.validate_history_coverage([start, last], start, end)
 
+
+
+def test_history_window_ends_at_last_closed_minute():
+    now = 1_000_000_000_000 + 37_000
+    start, end = download.history_window(now, 30)
+
+    assert end == (now // 60_000) * 60_000
+    assert end <= now < end + 60_000
+    assert start == end - 30 * 86_400_000
+    assert start % 60_000 == 0
+    assert end % 60_000 == 0
+
+
+def test_history_window_rejects_unsupported_days():
+    with pytest.raises(ValueError, match="30, 40, 60 ou 90"):
+        download.history_window(1_000_000_000_000, 31)
 
 def test_history_coverage_accepts_requested_window():
     start = (1_000_000 // 60_000) * 60_000

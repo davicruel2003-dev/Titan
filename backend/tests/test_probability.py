@@ -156,7 +156,7 @@ def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
     times = np.arange(n, dtype=np.int64) * 60_000
     close = np.arange(n, dtype=float) + 100.0
     monkeypatch.setattr(model, "causal_matrix", lambda *args: np.zeros((n, len(model.NAMES))))
-    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon: np.resize(np.array([0.0, 1.0]), n))
+    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon, *args: np.resize(np.array([0.0, 1.0]), n))
     monkeypatch.setattr(model, "split_bounds", lambda values: (0, 230 * 60_000, 240 * 60_000, int(values[-1])))
     folds = [
         {"train": (0, 80 * 60_000), "val_cal": (80 * 60_000, 100 * 60_000),
@@ -268,3 +268,50 @@ def test_neural_architecture_search_purges_labels_before_validation(monkeypatch)
     for train_idx in captured:
         assert len(train_idx) > 0
         assert np.all(times[train_idx] + horizon_ms < validation_start)
+
+
+def test_research_features_and_labels_reset_at_missing_bar():
+    n = 100
+    times = np.arange(n, dtype=np.int64) * 60_000 + 1_700_000_000_000
+    times[40:] += 60_000
+    close = 100.0 + np.arange(n, dtype=float) * 0.1
+    open_ = close - 0.02
+    high = close + 0.05
+    low = open_ - 0.05
+    volume = np.ones(n, dtype=float)
+
+    matrix = causal_matrix(times, open_, high, low, close, volume, 60_000)
+    # O primeiro candle após o gap inicia um novo segmento; indicadores não atravessam o gap.
+    assert np.isnan(matrix[40, 0])
+    assert np.isnan(matrix[40, 4])
+    assert np.isfinite(matrix[60, 4])
+
+    labels = vertical_labels(close, 1, times, 60_000)
+    assert np.isnan(labels[39])  # O vencimento atravessaria o minuto ausente.
+    assert np.isfinite(labels[38])
+
+    labels_h3 = vertical_labels(close, 3, times, 60_000)
+    assert np.isnan(labels_h3[37])
+    assert np.isfinite(labels_h3[36])
+
+
+def test_research_committee_restarts_indicators_after_missing_bar():
+    from app.committee import classical_votes_contiguous
+
+    n = 80
+    times = np.arange(n, dtype=np.int64) * 60_000
+    times[40:] += 60_000
+    close = 100.0 + np.arange(n, dtype=float) * 0.1
+    open_ = close - 0.02
+    high = close + 0.05
+    low = open_ - 0.05
+
+    votes = classical_votes_contiguous(times, open_, high, low, close, 60_000)
+    trend = votes["tendencia"][0]
+    momentum = votes["momentum"][0]
+    assert trend[39] == 1
+    assert trend[40] == 0
+    assert trend[49] == 1
+    assert momentum[40] == 0
+    assert momentum[49] == 0
+    assert momentum[50] == 1
