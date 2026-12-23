@@ -414,9 +414,12 @@ def _empty(interval: str, reason: str) -> dict:
 def latest_probability(times, open_, high, low, close, volume, method: str = "platt") -> float:
     if len(close) < 80:
         return 0.5
-    matrix = causal_matrix(times, open_, high, low, close, volume)
+    deltas = np.diff(np.asarray(times, dtype=np.int64))
+    positive = deltas[deltas > 0]
+    interval_ms = int(np.median(positive)) if len(positive) else None
+    matrix = causal_matrix(times, open_, high, low, close, volume, interval_ms)
     X = matrix[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON, times)
+    y = vertical_labels(close, HORIZON, times, interval_ms)
     return calibrated_at(X, y, len(close) - 1, method)
 
 
