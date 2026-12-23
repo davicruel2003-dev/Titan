@@ -81,7 +81,24 @@ def _rolling_min(x: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
-def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
+def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray, expected_interval_ms: int | None = None) -> np.ndarray:
+    """Features causais; quando informado, reinicia indicadores em toda quebra temporal."""
+    if expected_interval_ms is not None:
+        times = np.asarray(open_time_ms, dtype=np.int64)
+        n = len(times)
+        if any(len(values) != n for values in (open_, high, low, close, volume)):
+            raise ValueError("OHLCV e timestamps devem ter o mesmo tamanho")
+        out = np.full((n, len(NAMES)), np.nan, dtype=float)
+        if n == 0:
+            return out
+        starts = [0] + (np.flatnonzero(np.diff(times) != int(expected_interval_ms)) + 1).tolist()
+        ends = starts[1:] + [n]
+        for start, end in zip(starts, ends):
+            out[start:end] = causal_matrix(
+                times[start:end], np.asarray(open_)[start:end], np.asarray(high)[start:end],
+                np.asarray(low)[start:end], np.asarray(close)[start:end], np.asarray(volume)[start:end],
+            )
+        return out
     close = np.asarray(close, dtype=float)
     high = np.asarray(high, dtype=float)
     low = np.asarray(low, dtype=float)
@@ -166,8 +183,8 @@ def chart_channels(matrix: np.ndarray) -> np.ndarray:
     return matrix[:, cols]
 
 
-def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
-    """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
+def vertical_labels(close: np.ndarray, horizon: int, open_time_ms: np.ndarray | None = None, expected_interval_ms: int | None = None) -> np.ndarray:
+    """Barreira vertical; invalida rótulos que atravessam lacunas na sequência temporal."""
     close = np.asarray(close, dtype=float)
     y = np.full(len(close), np.nan)
     if horizon <= 0 or len(close) <= horizon:
@@ -175,7 +192,23 @@ def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
     future = close[horizon:]
     base = close[:-horizon]
     diff = future - base
-    y[:-horizon] = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    labels = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    if open_time_ms is not None:
+        times = np.asarray(open_time_ms, dtype=np.int64)
+        if len(times) != len(close):
+            raise ValueError("timestamps e closes devem ter o mesmo tamanho")
+        if expected_interval_ms is None:
+            deltas = np.diff(times)
+            positive = deltas[deltas > 0]
+            if len(positive) == 0:
+                return y
+            expected_interval_ms = int(np.median(positive))
+        contiguous = np.ones(len(close) - horizon, dtype=bool)
+        deltas = np.diff(times)
+        for offset in range(horizon):
+            contiguous &= deltas[offset : offset + len(contiguous)] == int(expected_interval_ms)
+        labels[~contiguous] = np.nan
+    y[:-horizon] = labels
     return y
 
 
