@@ -293,3 +293,25 @@ def test_research_features_and_labels_reset_at_missing_bar():
     labels_h3 = vertical_labels(close, 3, times, 60_000)
     assert np.isnan(labels_h3[37])
     assert np.isfinite(labels_h3[36])
+
+
+def test_research_committee_restarts_indicators_after_missing_bar():
+    from app.committee import classical_votes_contiguous
+
+    n = 80
+    times = np.arange(n, dtype=np.int64) * 60_000
+    times[40:] += 60_000
+    close = 100.0 + np.arange(n, dtype=float) * 0.1
+    open_ = close - 0.02
+    high = close + 0.05
+    low = open_ - 0.05
+
+    votes = classical_votes_contiguous(times, open_, high, low, close, 60_000)
+    trend = votes["tendencia"][0]
+    momentum = votes["momentum"][0]
+    assert trend[39] == 1
+    assert trend[40] == 0
+    assert trend[49] == 1
+    assert momentum[40] == 0
+    assert momentum[49] == 0
+    assert momentum[50] == 1
