@@ -401,3 +401,27 @@ def test_shadow_review_records_evidence_without_promoting_rule(tmp_path):
     assert evo.active_version()["version"] == base_version
     assert not any(event["kind"] == "PROMOCAO" for event in store.evolution_events())
 
+def test_legacy_apply_gate_is_shadow_only_and_never_promotes(tmp_path):
+    store = Store(tmp_path / "shadow-gate-guard.db")
+    evo = Evolution(store)
+    version = evo.active_version()["version"]
+    rule_id = store.add_evolution_rule({
+        "rule_key": "contra_15m",
+        "name": "Contra 15m",
+        "cause": "teste",
+        "rule_text": "não operar contra 15m",
+        "status": "EM TESTE",
+        "proposed_at_ms": 1,
+        "symbol": "EURUSD",
+        "expiry": "1m:1",
+        "trade_id": None,
+    })
+    rule = next(row for row in store.evolution_rules() if row["id"] == rule_id)
+    evo._apply_gate(rule, [1.0] * 120, 120, 0, 9_999)
+    reviewed = next(row for row in store.evolution_rules() if row["id"] == rule_id)
+    assert reviewed["status"] == "EM TESTE"
+    assert reviewed["shadow_n"] == 120
+    assert "SHADOW_ONLY" in reviewed["reason"]
+    assert evo.active_version()["version"] == version
+    assert not any(event["kind"] == "PROMOCAO" for event in store.evolution_events())
+
