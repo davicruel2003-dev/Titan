@@ -286,9 +286,9 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float | np.ndarray) 
 
 
 def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval: str) -> dict:
-    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    Xfull = causal_matrix(times, open_, high, low, close, volume, INTERVAL_MS[interval])
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = vertical_labels(close, HORIZON, times, INTERVAL_MS[interval])
     if len(close) < 200:
         return _empty(interval, "série curta")
     t0, dev_end, _confirm_end, t_last = split_bounds(times)
@@ -416,7 +416,7 @@ def latest_probability(times, open_, high, low, close, volume, method: str = "pl
         return 0.5
     matrix = causal_matrix(times, open_, high, low, close, volume)
     X = matrix[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = vertical_labels(close, HORIZON, times)
     return calibrated_at(X, y, len(close) - 1, method)
 
 
@@ -432,9 +432,9 @@ def _acted_side(p_up: float, tau: float) -> str:
 
 def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str) -> list[dict]:
     """Decisões fora da amostra, cada uma contra o fechamento real. Não preenche buracos."""
-    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    Xfull = causal_matrix(times, open_, high, low, close, volume, INTERVAL_MS[interval])
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = vertical_labels(close, HORIZON, times, INTERVAL_MS[interval])
     if len(close) < 200:
         return []
     t0, dev_end, _confirm_end, _t_last = split_bounds(times)
