@@ -430,9 +430,11 @@ class Evolution:
                 continue
             rule_symbol = str(rule.get("symbol") or "").strip()
             rule_expiry = str(rule.get("expiry") or "").strip()
-            if rule_symbol and symbol and rule_symbol != symbol:
+            if rule_symbol and rule_symbol != str(symbol or "").strip():
                 continue
-            if rule_expiry and expiry:
+            if rule_expiry:
+                if not expiry:
+                    continue
                 if ":" in rule_expiry:
                     if rule_expiry != expiry:
                         continue
