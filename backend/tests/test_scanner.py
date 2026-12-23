@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.auto_paper import UNCERTIFIED_LABEL
 from app.candles import Candle
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
-from app.scanner import PAUSE_MS, pause_until, trend_alignment
+from app.scanner import PAUSE_MS, _tick_evolution_safely, pause_until, trend_alignment
 from app.service import Hub
 from app.store import Store
 
@@ -235,3 +235,16 @@ def test_scanner_endpoints_require_auth_and_csv_is_append_only(tmp_path, monkeyp
         assert "/api/heartbeat" in script
         assert "SUPOSITO" not in script
         assert "PAYOUT SUPOSTO 80%" in script
+
+
+
+def test_shadow_tick_failure_is_logged_and_does_not_escape(caplog):
+    class BrokenEvolution:
+        def tick(self, hub, now_ms):
+            raise RuntimeError("shadow database unavailable")
+
+    with caplog.at_level("ERROR"):
+        _tick_evolution_safely(BrokenEvolution(), object(), 123_000)
+
+    assert "Falha no ciclo de evolução shadow" in caplog.text
+    assert "shadow database unavailable" in caplog.text
