@@ -665,50 +665,16 @@ class Evolution:
         self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
         return next(row["status"] for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
 
-    def _apply_gate(self, rule: dict, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> None:
-        approved, lower, reason = promotion_gate(deltas)
-        if len(deltas) < MIN_SHADOW:
-            self.store.update_evolution_rule(
-                int(rule["id"]),
-                {"shadow_n": len(deltas), "blocked_losses": blocked_losses, "blocked_wins": blocked_wins, "reason": reason},
-            )
-            return
-        status = "APROVADO" if approved else "REJEITADO"
-        self.store.update_evolution_rule(
-            int(rule["id"]),
-            {
-                "status": status,
-                "decided_at_ms": now_ms,
-                "shadow_n": len(deltas),
-                "blocked_losses": blocked_losses,
-                "blocked_wins": blocked_wins,
-                "ev_lower_bound": lower,
-                "reason": reason,
-            },
-        )
-        if approved:
-            self._promote(rule, reason, now_ms)
-        else:
-            self.store.add_evolution_event(
-                {"at_ms": now_ms, "kind": "REJEICAO", "version": self.active_version()["version"], "detail": f"{rule['rule_key']}: {reason}"}
-            )
-
-    def _promote(self, rule: dict, reason: str, now_ms: int) -> None:
-        current = self.active_version()
-        version = f"{rule['rule_key']}-{now_ms}"
-        self.store.set_evolution_status(current["version"], "SUPERSEDED")
-        summary = f"Ativou '{rule['name']}': {rule['rule_text']}"
-        self.store.add_evolution_version(
-            {
-                "version": version,
-                "parent_version": current["version"],
-                "created_at_ms": now_ms,
-                "status": "ACTIVE",
-                "change_summary": summary,
-                "reason": reason,
-            }
-        )
-        self.store.add_evolution_event({"at_ms": now_ms, "kind": "PROMOCAO", "version": version, "detail": summary})
+    def _apply_gate(
+        self,
+        rule: dict,
+        deltas: list[float],
+        blocked_losses: int,
+        blocked_wins: int,
+        now_ms: int,
+    ) -> None:
+        """Compatibilidade interna: o gate só registra shadow, nunca muda status."""
+        self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
 
     def consider_retrain(self, hub, now_ms: int) -> dict:
         """Olha só o diário forward. Não reajusta o estudo congelado nem a fatia de confirmação."""
