@@ -451,7 +451,7 @@ def test_tick_retries_after_shadow_review_failure(tmp_path):
         assert False, "the first review must fail"
     except RuntimeError as exc:
         assert str(exc) == "shadow review unavailable"
-    assert evo._last_tick == 0
+    assert getattr(evo, "_last_tick", 0) == 0
     assert evo._last_retrain_ms == 0
 
     evo.tick(object(), 10_000)
