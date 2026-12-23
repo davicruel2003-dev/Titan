@@ -102,6 +102,37 @@ def classical_votes(open_: np.ndarray, high: np.ndarray, low: np.ndarray, close:
     }
 
 
+def classical_votes_contiguous(
+    open_time_ms: np.ndarray,
+    open_: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    expected_interval_ms: int,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Votos de pesquisa reiniciados em cada segmento temporal contínuo."""
+    times = np.asarray(open_time_ms, dtype=np.int64)
+    arrays = [np.asarray(values) for values in (open_, high, low, close)]
+    if any(len(values) != len(times) for values in arrays):
+        raise ValueError("OHLC e timestamps devem ter o mesmo tamanho")
+    names = ("tendencia", "candle", "momentum", "volatilidade", "suporte_resistencia", "pullback")
+    output = {
+        name: (np.zeros(len(times), dtype=float), np.full(len(times), 0.5, dtype=float))
+        for name in names
+    }
+    if len(times) == 0:
+        return output
+    starts = [0] + (np.flatnonzero(np.diff(times) != int(expected_interval_ms)) + 1).tolist()
+    ends = starts[1:] + [len(times)]
+    for start, end in zip(starts, ends):
+        segment = classical_votes(*(values[start:end] for values in arrays))
+        for name in names:
+            direction, probability = segment[name]
+            output[name][0][start:end] = direction
+            output[name][1][start:end] = probability
+    return output
+
+
 def stack_votes(votes: dict[str, tuple[np.ndarray, np.ndarray]], names: list[str]) -> tuple[np.ndarray, np.ndarray]:
     dirs = np.vstack([votes[name][0] for name in names])
     probs = np.vstack([votes[name][1] for name in names])
