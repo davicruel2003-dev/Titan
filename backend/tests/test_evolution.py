@@ -146,9 +146,18 @@ def test_rule_blocks_detects_false_breakout_using_entry_time_candles():
     from app.evolution import rule_blocks
 
     candles = [
-        {"high": 100.0, "low": 90.0, "close": 95.0}
-        for _ in range(20)
-    ] + [{"high": 101.0, "low": 94.0, "close": 99.0}]
+        {
+            "open_time_ms": 1_700_000_000_000 + index * 60_000,
+            "open": 95.0, "high": 100.0, "low": 90.0, "close": 95.0,
+            "complete": True, "integrity_ok": True,
+        }
+        for index in range(20)
+    ] + [{
+        "open_time_ms": 1_700_000_000_000 + 20 * 60_000,
+        "open": 95.0, "high": 101.0, "low": 94.0, "close": 99.0,
+        "complete": True, "integrity_ok": True,
+    }]
+    closes_1m = [95.0] * 20 + [99.0]
     assert rule_blocks("falso_rompimento", "COMPRA", [], [], True, 1_700_000_000_000, candles)
 
 
@@ -347,21 +356,42 @@ def test_approved_rule_blocking_receives_candles_and_respects_scope(tmp_path):
         for _ in range(20)
     ] + [{"high": 101.0, "low": 94.0, "close": 99.0}]
     assert evo.blocks(
-        "COMPRA", [], [], True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
         candles_1m=candles, symbol="EURUSD", expiry="1m:1",
     ) == "bloquear falso rompimento"
     assert evo.blocks(
-        "COMPRA", [], [], True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
         candles_1m=candles, symbol="GBPUSD", expiry="1m:1",
     ) is None
     assert evo.blocks(
-        "COMPRA", [], [], True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
         candles_1m=candles, symbol="EURUSD", expiry="1m:3",
     ) is None
     assert evo.blocks(
-        "COMPRA", [], [], True, 1_700_000_000_000,
+        "COMPRA", [], closes_1m, True, 1_700_000_000_000,
         candles_1m=candles, symbol="EURUSD",
     ) is None
+
+def test_approved_rule_fails_closed_when_required_candles_are_missing(tmp_path):
+    store = Store(tmp_path / "approved-insufficient.db")
+    evo = Evolution(store)
+    store.add_evolution_rule({
+        "rule_key": "falso_rompimento",
+        "name": "Falso rompimento",
+        "cause": "auditoria",
+        "rule_text": "bloquear falso rompimento",
+        "status": "APROVADO",
+        "proposed_at_ms": 1,
+        "symbol": "EURUSD",
+        "expiry": "1m:1",
+        "trade_id": None,
+    })
+    result = evo.blocks(
+        "COMPRA", [], [], True, 1_700_000_000_000,
+        candles_1m=[], symbol="EURUSD", expiry="1m:1",
+    )
+    assert result is not None
+    assert result.startswith("EVOLUTION_DATA_INSUFFICIENT")
 
 def test_shadow_review_records_evidence_without_promoting_rule(tmp_path):
     from app.protocol import INTERVAL_MS
