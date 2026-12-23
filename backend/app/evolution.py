@@ -176,19 +176,36 @@ def diagnose_loss(*, direction: str, fresh: bool | None, closes_15m: list[float]
     }
 
 
-def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1m: list[float], fresh: bool, entry_ms: int, candles_1m: list[dict] | None = None) -> bool:
+def _evaluate_rule(
+    rule_key: str,
+    direction: str,
+    closes_15m: list[float],
+    closes_1m: list[float],
+    fresh: bool | None,
+    entry_ms: int,
+    candles_1m: list[dict] | None = None,
+) -> bool | None:
+    """Retorna None quando a regra não pode ser avaliada com evidência suficiente."""
+    candles_1m = candles_1m or []
     if rule_key == "contra_15m":
-        return trend_sign(closes_15m) == (-1 if direction == "COMPRA" else 1)
+        trend = trend_sign(closes_15m)
+        if len(closes_15m) < 21 or trend == 0:
+            return None
+        return trend == (-1 if direction == "COMPRA" else 1)
     if rule_key == "feed_atrasado":
-        return not fresh
+        return None if fresh is None else not fresh
     if rule_key == "liquidez":
+        if int(entry_ms or 0) <= 0:
+            return None
         return 0 <= _hour(entry_ms) < 6
     if rule_key == "rsi_extremo":
         rsi = _rsi_last(closes_1m)
         if rsi is None:
-            return False
+            return None
         return (direction == "COMPRA" and rsi >= 70) or (direction == "VENDA" and rsi <= 30)
     if rule_key == "sequencia":
+        if len(closes_1m) < 7:
+            return None
         side = 1 if direction == "COMPRA" else -1
         streak = 0
         for i in range(len(closes_1m) - 1, 0, -1):
@@ -200,16 +217,19 @@ def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1
     if rule_key == "lateral":
         window = closes_1m[-20:]
         if len(window) < 20 or not window[-1]:
-            return False
+            return None
         return (max(window) - min(window)) / float(window[-1]) < 0.0015
     if rule_key == "regime":
+        if len(closes_1m) < 21 or len(closes_15m) < 21:
+            return None
         left = trend_sign(closes_1m)
         right = trend_sign(closes_15m)
-        return bool(left and right and left != right)
-    candles_1m = candles_1m or []
+        if not left or not right:
+            return None
+        return left != right
     if rule_key == "falso_rompimento":
         if len(candles_1m) < 21:
-            return False
+            return None
         prior = candles_1m[-21:-1]
         last = candles_1m[-1]
         prior_high = max(float(c.get("high", c.get("close"))) for c in prior)
@@ -223,11 +243,27 @@ def rule_blocks(rule_key: str, direction: str, closes_15m: list[float], closes_1
     if rule_key == "vol_spike":
         ranges = _ranges(candles_1m[-21:])
         if len(ranges) < 21:
-            return False
+            return None
         median = sorted(ranges[:-1])[len(ranges[:-1]) // 2]
-        return median > 0 and ranges[-1] > 2.5 * median
-    return False
+        if median <= 0:
+            return None
+        return ranges[-1] > 2.5 * median
+    return None
 
+
+def rule_blocks(
+    rule_key: str,
+    direction: str,
+    closes_15m: list[float],
+    closes_1m: list[float],
+    fresh: bool | None,
+    entry_ms: int,
+    candles_1m: list[dict] | None = None,
+) -> bool:
+    """Interface compatível: dados insuficientes nunca são tratados como bloqueio."""
+    return _evaluate_rule(
+        rule_key, direction, closes_15m, closes_1m, fresh, entry_ms, candles_1m
+    ) is True
 
 def improvement_lower_bound(deltas: list[float], seed: int = 0) -> float | None:
     if not deltas:
@@ -378,11 +414,34 @@ class Evolution:
     def active_version(self) -> dict:
         return self.ensure_base()
 
-    def blocks(self, direction: str, closes_15m: list[float], closes_1m: list[float], fresh: bool, entry_ms: int) -> str | None:
+    def blocks(
+        self,
+        direction: str,
+        closes_15m: list[float],
+        closes_1m: list[float],
+        fresh: bool | None,
+        entry_ms: int,
+        candles_1m: list[dict] | None = None,
+        symbol: str | None = None,
+        expiry: str | None = None,
+    ) -> str | None:
         for rule in self.store.evolution_rules():
             if rule.get("status") != "APROVADO":
                 continue
-            if rule_blocks(rule["rule_key"], direction, closes_15m, closes_1m, fresh, entry_ms):
+            rule_symbol = str(rule.get("symbol") or "").strip()
+            rule_expiry = str(rule.get("expiry") or "").strip()
+            if rule_symbol and symbol and rule_symbol != symbol:
+                continue
+            if rule_expiry and expiry:
+                if ":" in rule_expiry:
+                    if rule_expiry != expiry:
+                        continue
+                elif rule_expiry != expiry.split(":", 1)[0]:
+                    continue
+            if rule_blocks(
+                rule["rule_key"], direction, closes_15m, closes_1m,
+                fresh, entry_ms, candles_1m,
+            ):
                 return rule["rule_text"]
         return None
 
@@ -512,20 +571,33 @@ class Evolution:
         for rule in self.store.evolution_rules():
             if rule.get("status") != "EM TESTE":
                 continue
-            later = [
-                trade for trade in settled
-                if trade.get("result") in ("WIN", "LOSS", "EMPATE")
-                and int(trade.get("closed_at_ms") or 0) > int(rule.get("proposed_at_ms") or 0)
-                and int(trade["id"]) != int(rule.get("trade_id") or 0)
-            ]
+            proposed_at_ms = int(rule.get("proposed_at_ms") or 0)
+            rule_symbol = str(rule.get("symbol") or "").strip()
+            rule_expiry = str(rule.get("expiry") or "").strip()
             deltas = []
             blocked_losses = 0
             blocked_wins = 0
-            for trade in later:
-                symbol = trade["symbol"]
-                opened_at_ms = int(trade.get("opened_at_ms") or 0)
-                if opened_at_ms <= 0:
+            for trade in settled:
+                if trade.get("result") not in ("WIN", "LOSS", "EMPATE"):
                     continue
+                opened_at_ms = int(trade.get("opened_at_ms") or 0)
+                # A observação precisa começar depois da proposta; fechar depois não basta.
+                if opened_at_ms <= proposed_at_ms or opened_at_ms <= 0:
+                    continue
+                if int(trade.get("id") or 0) == int(rule.get("trade_id") or 0):
+                    continue
+                symbol = str(trade.get("symbol") or "")
+                if rule_symbol and symbol != rule_symbol:
+                    continue
+                interval = str(trade.get("interval") or "1m")
+                horizon = int(trade.get("horizon") or 1)
+                trade_expiry = f"{interval}:{horizon}"
+                if rule_expiry:
+                    if ":" in rule_expiry:
+                        if rule_expiry != trade_expiry:
+                            continue
+                    elif rule_expiry != interval:
+                        continue
                 # Freshness histórica não é persistida no ledger atual; não inventar esse dado.
                 if rule["rule_key"] == "feed_atrasado":
                     continue
@@ -537,22 +609,22 @@ class Evolution:
                 )
                 closes_1m = [float(c["close"]) for c in candles_1m]
                 closes_15m = [float(c["close"]) for c in candles_15m]
-                blocked = rule_blocks(
+                blocked = _evaluate_rule(
                     rule["rule_key"],
                     trade.get("direction") or "",
                     closes_15m,
                     closes_1m,
-                    True,
+                    None,
                     opened_at_ms,
                     candles_1m,
                 )
-                if not blocked:
-                    deltas.append(0.0)
+                # None significa que a hipótese não era mensurável nessa operação.
+                if blocked is None:
                     continue
-                if trade["result"] == "LOSS":
+                if blocked and trade["result"] == "LOSS":
                     blocked_losses += 1
                     deltas.append(1.0)
-                elif trade["result"] == "WIN":
+                elif blocked and trade["result"] == "WIN":
                     blocked_wins += 1
                     deltas.append(-ASSUMED_PAYOUT_RATE)
                 else:
