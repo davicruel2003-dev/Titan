@@ -190,7 +190,7 @@ async def download(days: int | None = None) -> Path:
             ratio = validate_history_coverage(timestamps, start, end)
             item["valid"] = True
             item["validated_coverage"] = round(ratio, 6)
-            print(f"cobertura {symbol}={ratio:.1%}", flush=True)
+            print(f"cobertura {symbol}={ratio:.4%}", flush=True)
         except ValueError as exc:
             item["error"] = str(exc)
             coverage_errors.append(f"{symbol}: {exc}")
