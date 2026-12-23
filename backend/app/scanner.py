@@ -572,9 +572,69 @@ class Scanner:
                 horizon=1,
                 trade_id=None,
             )
+        open_interval = (sniper_selected_expiry or "5m") if is_sniper else (expiry or "1m")
+        if (
+            enabled
+            and direction
+            and state not in ("OPERANDO", "PAUSADO", "FECHADO")
+            and entry_is_fresh
+            and entry_price is not None
+        ):
+            evolution = getattr(hub, "evolution", None)
+            if evolution is not None:
+                frames_1m = (item.get("frames_by_tf") or {}).get("1m") or []
+                frames_15m = (item.get("frames_by_tf") or {}).get("15m") or []
+                try:
+                    evolution_veto = evolution.blocks(
+                        direction=direction,
+                        closes_15m=[float(frame.close) for frame in frames_15m],
+                        closes_1m=[float(frame.close) for frame in frames_1m],
+                        fresh=bool(fresh) if fresh is not None else None,
+                        entry_ms=int(entry_close_at_ms),
+                        candles_1m=[frame.to_dict() for frame in frames_1m],
+                        candles_15m=[frame.to_dict() for frame in frames_15m],
+                        symbol=symbol,
+                        expiry=open_interval,
+                    )
+                except Exception:
+                    logger.exception("Falha ao avaliar regra evolutiva aprovada; entrada paper vetada")
+                    evolution_veto = "EVOLUTION_FAIL_CLOSED: não foi possível validar as regras aprovadas"
+                if evolution_veto:
+                    reason = str(evolution_veto)
+                    direction = None
+                    state = "ESPERANDO"
+                    action = "SKIP"
+                    hub.store.audit(
+                        "auto_skip",
+                        {
+                            "symbol": symbol,
+                            "reason": reason,
+                            "veto_stage": "VETOED_EVOLUTION",
+                            "entry_at_ms": int(entry_close_at_ms),
+                            "interval": open_interval,
+                            "paper_only": True,
+                            "real_orders": REAL_ORDERS,
+                        },
+                    )
+                    record_filter_observation(
+                        hub.store,
+                        decided_at_ms=int(now_ms),
+                        symbol=symbol,
+                        timeframe=open_interval,
+                        direction=decision.get("verdict"),
+                        stage="VETOED_EVOLUTION",
+                        veto_reason=reason,
+                        meta_label_score=meta_gate.get("meta_label_score"),
+                        mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                        regime_state=meta_gate.get("regime_state"),
+                        cert_positive=cert_lock.get("certified_positive"),
+                        cert_expectancy=cert_lock.get("backtest_expectancy"),
+                        entry_close=entry_price,
+                        horizon=1,
+                        trade_id=None,
+                    )
         if enabled and direction and state not in ("OPERANDO", "PAUSADO", "FECHADO") and price is not None and fresh:
             cand_dir = direction
-            open_interval = (sniper_selected_expiry or "5m") if is_sniper else (expiry or "1m")
             if not entry_is_fresh or entry_price is None:
                 opened = {"opened": False, "reason": "candle M1 fechado de entrada ausente ou atrasado"}
             else:
