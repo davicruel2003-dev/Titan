@@ -30,7 +30,7 @@ def requested_history_days() -> int:
     except ValueError as exc:
         raise ValueError("TITAN_RESEARCH_DAYS deve ser 30, 40, 60 ou 90") from exc
     if days not in ALLOWED_HISTORY_DAYS:
-        raise ValueError("TITAN_RESEARCH_DAYS deve ser 40, 60 ou 90")
+        raise ValueError("TITAN_RESEARCH_DAYS deve ser 30, 40, 60 ou 90")
     return days
 
 
