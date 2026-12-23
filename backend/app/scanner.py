@@ -594,7 +594,7 @@ class Scanner:
                         candles_1m=[frame.to_dict() for frame in frames_1m],
                         candles_15m=[frame.to_dict() for frame in frames_15m],
                         symbol=symbol,
-                        expiry=open_interval,
+                        expiry=f"{open_interval}:1",
                     )
                 except Exception:
                     logger.exception("Falha ao avaliar regra evolutiva aprovada; entrada paper vetada")
