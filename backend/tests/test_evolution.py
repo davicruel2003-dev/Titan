@@ -425,3 +425,65 @@ def test_legacy_apply_gate_is_shadow_only_and_never_promotes(tmp_path):
     assert evo.active_version()["version"] == version
     assert not any(event["kind"] == "PROMOCAO" for event in store.evolution_events())
 
+
+
+
+def test_tick_retries_after_shadow_review_failure(tmp_path):
+    store = Store(tmp_path / "tick-retry-review.db")
+    evo = Evolution(store)
+    calls = {"review": 0, "retrain": 0}
+    evo.ensure_base = lambda: None
+    evo.ingest_settled = lambda hub, now_ms: 0
+
+    def review(hub, now_ms):
+        calls["review"] += 1
+        if calls["review"] == 1:
+            raise RuntimeError("shadow review unavailable")
+
+    def retrain(hub, now_ms):
+        calls["retrain"] += 1
+        return {"promoted": False}
+
+    evo._review_rules = review
+    evo.consider_retrain = retrain
+    try:
+        evo.tick(object(), 10_000)
+        assert False, "the first review must fail"
+    except RuntimeError as exc:
+        assert str(exc) == "shadow review unavailable"
+    assert evo._last_tick == 0
+    assert evo._last_retrain_ms == 0
+
+    evo.tick(object(), 10_000)
+    assert calls == {"review": 2, "retrain": 1}
+    assert evo._last_tick == 10_000
+    assert evo._last_retrain_ms == 10_000
+
+
+def test_tick_retries_retrain_after_failure(tmp_path):
+    store = Store(tmp_path / "tick-retry-retrain.db")
+    evo = Evolution(store)
+    calls = {"retrain": 0}
+    evo.ensure_base = lambda: None
+    evo.ingest_settled = lambda hub, now_ms: 0
+    evo._review_rules = lambda hub, now_ms: None
+
+    def retrain(hub, now_ms):
+        calls["retrain"] += 1
+        if calls["retrain"] == 1:
+            raise RuntimeError("retrain unavailable")
+        return {"promoted": False}
+
+    evo.consider_retrain = retrain
+    try:
+        evo.tick(object(), 20_000)
+        assert False, "the first retrain must fail"
+    except RuntimeError as exc:
+        assert str(exc) == "retrain unavailable"
+    assert evo._last_tick == 0
+    assert evo._last_retrain_ms == 0
+
+    evo.tick(object(), 20_000)
+    assert calls["retrain"] == 2
+    assert evo._last_tick == 20_000
+    assert evo._last_retrain_ms == 20_000
