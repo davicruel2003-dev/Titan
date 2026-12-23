@@ -631,7 +631,33 @@ class Evolution:
                     deltas.append(-ASSUMED_PAYOUT_RATE)
                 else:
                     deltas.append(0.0)
-            self._apply_gate(rule, deltas, blocked_losses, blocked_wins, now_ms)
+            self._record_shadow_only(rule, deltas, blocked_losses, blocked_wins)
+
+    def _record_shadow_only(
+        self,
+        rule: dict,
+        deltas: list[float],
+        blocked_losses: int,
+        blocked_wins: int,
+    ) -> None:
+        """Registra evidência sem aprovar regra, trocar versão ou ativar filtro."""
+        approved, lower, reason = promotion_gate(deltas)
+        if approved:
+            reason = "SHADOW_ONLY — evidência positiva observada; promoção/ativação desabilitada"
+        elif not deltas:
+            reason = "SHADOW_ONLY — nenhuma observação avaliável; regra permanece em teste"
+        else:
+            reason = f"SHADOW_ONLY — {reason}"
+        self.store.update_evolution_rule(
+            int(rule["id"]),
+            {
+                "shadow_n": len(deltas),
+                "blocked_losses": blocked_losses,
+                "blocked_wins": blocked_wins,
+                "ev_lower_bound": lower,
+                "reason": reason,
+            },
+        )
 
     def review_with_deltas(self, rule_id: int, deltas: list[float], blocked_losses: int, blocked_wins: int, now_ms: int) -> str:
         rule = next(row for row in self.store.evolution_rules() if int(row["id"]) == int(rule_id))
