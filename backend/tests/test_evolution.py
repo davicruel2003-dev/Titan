@@ -361,3 +361,41 @@ def test_approved_rule_blocking_receives_candles_and_respects_scope(tmp_path):
         candles_1m=candles, symbol="EURUSD",
     ) is None
 
+def test_shadow_review_records_evidence_without_promoting_rule(tmp_path):
+    from app.protocol import INTERVAL_MS
+
+    store = Store(tmp_path / "shadow-no-promotion.db")
+    evo = Evolution(store)
+    base_version = evo.active_version()["version"]
+    opened = ((1_700_000_000_000 // INTERVAL_MS["15m"]) + 1) * INTERVAL_MS["15m"]
+    rule_id = store.add_evolution_rule({
+        "rule_key": "contra_15m",
+        "name": "Contra 15m",
+        "cause": "auditoria",
+        "rule_text": "não operar contra 15m",
+        "status": "EM TESTE",
+        "proposed_at_ms": opened - 60_000,
+        "symbol": "EURUSD",
+        "expiry": "1m:1",
+        "trade_id": None,
+    })
+    trades = [
+        {
+            "id": index + 1, "symbol": "EURUSD", "interval": "1m", "horizon": 1,
+            "opened_at_ms": opened, "closed_at_ms": opened + 60_000 + index,
+            "direction": "VENDA", "result": "LOSS",
+        }
+        for index in range(100)
+    ]
+    candles = {
+        ("EURUSD", "15m"): _closed_candles("15m", opened, rising=True),
+        ("EURUSD", "1m"): _closed_candles("1m", opened, rising=True),
+    }
+    evo._review_rules(_review_hub(trades, candles), opened + 120_000)
+    rule = next(row for row in store.evolution_rules() if row["id"] == rule_id)
+    assert rule["shadow_n"] == 100
+    assert rule["status"] == "EM TESTE"
+    assert "SHADOW_ONLY" in rule["reason"]
+    assert evo.active_version()["version"] == base_version
+    assert not any(event["kind"] == "PROMOCAO" for event in store.evolution_events())
+
