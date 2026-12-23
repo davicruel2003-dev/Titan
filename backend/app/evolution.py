@@ -424,7 +424,52 @@ class Evolution:
         candles_1m: list[dict] | None = None,
         symbol: str | None = None,
         expiry: str | None = None,
+        candles_15m: list[dict] | None = None,
     ) -> str | None:
+        """Aplica somente regras APROVADO e falha fechado quando falta evidência."""
+        def continuous(rows: list[dict] | None, interval_ms: int, minimum: int) -> bool:
+            if minimum <= 0:
+                return True
+            if not isinstance(rows, list) or len(rows) < minimum:
+                return False
+            tail = rows[-minimum:]
+            stamps = []
+            for candle in tail:
+                if not isinstance(candle, dict):
+                    return False
+                if candle.get("complete") is False or candle.get("integrity_ok") is False:
+                    return False
+                stamp = candle.get("open_time_ms")
+                if stamp is None:
+                    return False
+                try:
+                    stamps.append(int(stamp))
+                    values = [
+                        float(candle.get("open", candle.get("close"))),
+                        float(candle.get("high", candle.get("close"))),
+                        float(candle.get("low", candle.get("close"))),
+                        float(candle.get("close")),
+                    ]
+                except (TypeError, ValueError):
+                    return False
+                if not all(np.isfinite(value) for value in values):
+                    return False
+            return all(
+                stamps[index] - stamps[index - 1] == interval_ms
+                for index in range(1, len(stamps))
+            )
+
+        requirements = {
+            "contra_15m": (0, 21),
+            "feed_atrasado": (0, 0),
+            "liquidez": (0, 0),
+            "rsi_extremo": (15, 0),
+            "sequencia": (7, 0),
+            "lateral": (20, 0),
+            "regime": (21, 21),
+            "falso_rompimento": (21, 0),
+            "vol_spike": (21, 0),
+        }
         for rule in self.store.evolution_rules():
             if rule.get("status") != "APROVADO":
                 continue
@@ -440,11 +485,27 @@ class Evolution:
                         continue
                 elif rule_expiry != expiry.split(":", 1)[0]:
                     continue
+            key = str(rule.get("rule_key") or "")
+            if key not in requirements:
+                return f"EVOLUTION_FAIL_CLOSED: regra aprovada desconhecida ({key or 'sem chave'})"
+            need_1m, need_15m = requirements[key]
+            if need_1m and (
+                len(closes_1m) < need_1m
+                or not continuous(candles_1m, 60_000, need_1m)
+            ):
+                return f"EVOLUTION_DATA_INSUFFICIENT: histórico M1 incompleto para {rule.get('name') or key}"
+            if need_15m and (
+                len(closes_15m) < need_15m
+                or not continuous(candles_15m, INTERVAL_MS["15m"], need_15m)
+            ):
+                return f"EVOLUTION_DATA_INSUFFICIENT: histórico M15 incompleto para {rule.get('name') or key}"
+            if key == "feed_atrasado" and fresh is None:
+                return f"EVOLUTION_DATA_INSUFFICIENT: frescor do feed desconhecido para {rule.get('name') or key}"
             if rule_blocks(
-                rule["rule_key"], direction, closes_15m, closes_1m,
+                key, direction, closes_15m, closes_1m,
                 fresh, entry_ms, candles_1m,
             ):
-                return rule["rule_text"]
+                return str(rule.get("rule_text") or f"Regra evolutiva aprovada: {key}")
         return None
 
     def tick(self, hub, now_ms: int) -> None:
