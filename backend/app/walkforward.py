@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .committee import chair_arrays, choose_tau, score_signals, weights_from_hits
-from .protocol import DAY_MS, INTERVAL_MS, PROTOCOL
+from .protocol import DAY_MS, INTERVAL_MS, PROTOCOL, window_days
 
 
 def split_bounds(times: np.ndarray) -> tuple[int, int, int, int]:
@@ -21,8 +21,8 @@ def make_folds(t0: int, dev_end: int, interval: str) -> tuple[list[dict], int]:
     search_end = t0 + int(PROTOCOL["search_fraction_of_dev"] * (dev_end - t0))
     train = int(PROTOCOL["train_days"]) * DAY_MS
     val_cal = int(PROTOCOL["val_cal_days"]) * DAY_MS
-    val_tau = int(PROTOCOL["val_tau_days"]) * DAY_MS
-    test = int(PROTOCOL["test_days"]) * DAY_MS
+    val_tau = window_days(interval, "val_tau_days") * DAY_MS
+    test = window_days(interval, "test_days") * DAY_MS
     step = int(PROTOCOL["step_days"]) * DAY_MS
     cursor = search_end + val_cal + val_tau
     folds = []
@@ -103,7 +103,7 @@ def walk_forward(dirs: np.ndarray, probs: np.ndarray, y: np.ndarray, times: np.n
 def freeze_on_prefix(dirs, probs, y, times, end_ms: int, interval: str, horizon: int) -> dict:
     """Pesos e limiar só com dados anteriores a end_ms."""
     bar = INTERVAL_MS[interval]
-    val_tau_start = end_ms - int(PROTOCOL["val_tau_days"]) * DAY_MS
+    val_tau_start = end_ms - window_days(interval, "val_tau_days") * DAY_MS
     val_cal_start = val_tau_start - int(PROTOCOL["val_cal_days"]) * DAY_MS
     val_cal = purged_mask(times, val_cal_start, val_tau_start, horizon, bar, val_tau_start) & np.isfinite(y) & (times < end_ms)
     val_tau = purged_mask(times, val_tau_start, end_ms, horizon, bar, end_ms) & np.isfinite(y)
