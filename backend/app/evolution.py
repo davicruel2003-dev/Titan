@@ -427,7 +427,12 @@ class Evolution:
         candles_15m: list[dict] | None = None,
     ) -> str | None:
         """Aplica somente regras APROVADO e falha fechado quando falta evidência."""
-        def continuous(rows: list[dict] | None, interval_ms: int, minimum: int) -> bool:
+        def continuous(
+            rows: list[dict] | None,
+            interval_ms: int,
+            minimum: int,
+            as_of_ms: int,
+        ) -> bool:
             if minimum <= 0:
                 return True
             if not isinstance(rows, list) or len(rows) < minimum:
@@ -437,13 +442,14 @@ class Evolution:
             for candle in tail:
                 if not isinstance(candle, dict):
                     return False
-                if candle.get("complete") is False or candle.get("integrity_ok") is False:
+                if candle.get("complete") is not True or candle.get("integrity_ok") is not True:
                     return False
                 stamp = candle.get("open_time_ms")
                 if stamp is None:
                     return False
                 try:
-                    stamps.append(int(stamp))
+                    stamp = int(stamp)
+                    stamps.append(stamp)
                     values = [
                         float(candle.get("open", candle.get("close"))),
                         float(candle.get("high", candle.get("close"))),
@@ -451,6 +457,8 @@ class Evolution:
                         float(candle.get("close")),
                     ]
                 except (TypeError, ValueError):
+                    return False
+                if stamp % interval_ms or stamp + interval_ms > int(as_of_ms):
                     return False
                 if not all(np.isfinite(value) for value in values):
                     return False
@@ -491,12 +499,12 @@ class Evolution:
             need_1m, need_15m = requirements[key]
             if need_1m and (
                 len(closes_1m) < need_1m
-                or not continuous(candles_1m, 60_000, need_1m)
+                or not continuous(candles_1m, 60_000, need_1m, int(entry_ms))
             ):
                 return f"EVOLUTION_DATA_INSUFFICIENT: histórico M1 incompleto para {rule.get('name') or key}"
             if need_15m and (
                 len(closes_15m) < need_15m
-                or not continuous(candles_15m, INTERVAL_MS["15m"], need_15m)
+                or not continuous(candles_15m, INTERVAL_MS["15m"], need_15m, int(entry_ms))
             ):
                 return f"EVOLUTION_DATA_INSUFFICIENT: histórico M15 incompleto para {rule.get('name') or key}"
             if key == "feed_atrasado" and fresh is None:
