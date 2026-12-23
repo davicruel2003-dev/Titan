@@ -67,8 +67,10 @@ def test_unproven_rule_is_not_activated(tmp_path):
     assert evo.review_with_deltas(rule_id, [1.0] * 99, 99, 0, 2_000) == "EM TESTE"
     assert evo.active_version()["version"] == version
     assert evo.blocks("COMPRA", list(range(100, 140)), list(range(100, 140)), True, 2_000) is None
-    assert evo.review_with_deltas(rule_id, [-0.8] * 100, 0, 100, 3_000) == "REJEITADO"
+    assert evo.review_with_deltas(rule_id, [-0.8] * 100, 0, 100, 3_000) == "EM TESTE"
     assert evo.active_version()["version"] == version
+    reviewed = next(rule for rule in store.evolution_rules() if rule["id"] == rule_id)
+    assert "SHADOW_ONLY" in reviewed["reason"]
     assert all(rule["status"] != "APROVADO" for rule in store.evolution_rules())
 
 
