@@ -20,6 +20,8 @@ PROTOCOL = {
     "val_cal_days": 1,
     "val_tau_days": 1,
     "test_days": 1,
+    # Janelas maiores apenas para 1h: 24 barras/dia não comportam 15 sinais com cobertura <=40%.
+    "timeframe_windows": {"1h": {"val_tau_days": 2, "test_days": 2}},
     "step_days": 2,
     "min_signals_fold": 15,
     "min_folds": 3,
@@ -71,6 +73,12 @@ NEURAL_GRID = (
 INTERVAL_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
 BARS_PER_DAY = {"1m": 1440, "5m": 288, "15m": 96, "30m": 48, "1h": 24}
 DAY_MS = 86_400_000
+
+
+def window_days(interval: str, window: str) -> int:
+    """Duração por timeframe; mantém o padrão global quando não há override."""
+    overrides = PROTOCOL.get("timeframe_windows", {}).get(interval, {})
+    return int(overrides.get(window, PROTOCOL[window]))
 
 
 def protocol_sha256() -> str:
