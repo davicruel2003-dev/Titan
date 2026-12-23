@@ -352,9 +352,18 @@ def test_approved_rule_blocking_receives_candles_and_respects_scope(tmp_path):
         "trade_id": None,
     })
     candles = [
-        {"high": 100.0, "low": 90.0, "close": 95.0}
-        for _ in range(20)
-    ] + [{"high": 101.0, "low": 94.0, "close": 99.0}]
+        {
+            "open_time_ms": 1_700_000_000_000 + index * 60_000,
+            "open": 95.0, "high": 100.0, "low": 90.0, "close": 95.0,
+            "complete": True, "integrity_ok": True,
+        }
+        for index in range(20)
+    ] + [{
+        "open_time_ms": 1_700_000_000_000 + 20 * 60_000,
+        "open": 95.0, "high": 101.0, "low": 94.0, "close": 99.0,
+        "complete": True, "integrity_ok": True,
+    }]
+    closes_1m = [95.0] * 20 + [99.0]
     assert evo.blocks(
         "COMPRA", [], closes_1m, True, 1_700_000_000_000,
         candles_1m=candles, symbol="EURUSD", expiry="1m:1",
