@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from app.certify import approve_asset, asset_certificate
-from app.committee import CLASSICAL, classical_votes, stack_votes
+from app.committee import CLASSICAL, classical_votes_contiguous, stack_votes
 from app.features import causal_matrix, chart_channels, vertical_labels, winsorize_apply, winsorize_fit
 from app.mlcore import brier, fit_gbm, predict_gbm, train_neural, predict_neural
 from app.planner import pearson
@@ -198,7 +198,7 @@ def main() -> None:
                 r = np.full(len(rc), np.nan)
                 r[1:] = rc[1:] / rc[:-1] - 1.0
                 returns_5m[symbol] = r
-            votes = classical_votes(ro, rh, rl, rc)
+            votes = classical_votes_contiguous(rt, ro, rh, rl, rc, INTERVAL_MS[interval])
             x = causal_matrix(rt, ro, rh, rl, rc, rv, INTERVAL_MS[interval])
             channels = chart_channels(x)
             for horizon in PROTOCOL["horizons"]:
