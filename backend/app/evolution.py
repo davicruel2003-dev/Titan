@@ -451,14 +451,15 @@ class Evolution:
         now_ms = int(now_ms)
         if getattr(self, "_last_tick", 0) and now_ms - self._last_tick < 30_000:
             return
-        self._last_tick = now_ms
         self.ensure_base()
         self.ingest_settled(hub, now_ms)
         self._review_rules(hub, int(now_ms))
-        if self._last_retrain_ms and int(now_ms) - self._last_retrain_ms < RETRAIN_MS:
-            return
-        self._last_retrain_ms = int(now_ms)
-        self.consider_retrain(hub, int(now_ms))
+        if not self._last_retrain_ms or int(now_ms) - self._last_retrain_ms >= RETRAIN_MS:
+            self.consider_retrain(hub, int(now_ms))
+            # Só marca a tentativa após retorno bem-sucedido; exceções podem ser repetidas.
+            self._last_retrain_ms = int(now_ms)
+        # Só marca o ciclo como concluído depois de todas as etapas sem exceção.
+        self._last_tick = now_ms
 
     def ingest_settled(self, hub, now_ms: int) -> int:
         """Cada WIN e cada LOSS vira amostra com feições e ferramentas. Uma perda não vira regra."""
