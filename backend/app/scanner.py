@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 from .auto_paper import (
@@ -25,6 +26,16 @@ from .meta_labeling import (
 )
 from .probability import expected_value
 from .safety import ASSETS, REAL_ORDERS
+
+logger = logging.getLogger(__name__)
+
+
+def _tick_evolution_safely(evolution, hub, now_ms: int) -> None:
+    try:
+        evolution.tick(hub, int(now_ms))
+    except Exception:
+        logger.exception("Falha no ciclo de evolução shadow; varredura principal continuará")
+
 
 PAUSE_LOSSES = 3
 SNIPER_PAUSE_LOSSES = 1
@@ -313,10 +324,7 @@ class Scanner:
         }
         evo = getattr(hub, "evolution", None)
         if evo is not None:
-            try:
-                evo.tick(hub, int(now_ms))
-            except Exception:
-                pass
+            _tick_evolution_safely(evo, hub, int(now_ms))
         self._last_ms = int(now_ms)
         return self.last
 
