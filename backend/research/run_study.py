@@ -175,8 +175,8 @@ def main() -> None:
     if "BTCUSDT.OTC_t" in npz.files:
         bt, bo, bh, bl, bc, bv = (npz[f"BTCUSDT.OTC_{k}"] for k in "tohlcv")
         rt, ro, rh, rl, rc, rv = resample(bt, bo, bh, bl, bc, bv, "5m")
-        y = vertical_labels(rc, int(PROTOCOL["neural_search_horizon"]))
-        matrix = causal_matrix(rt, ro, rh, rl, rc, rv)
+        y = vertical_labels(rc, int(PROTOCOL["neural_search_horizon"]), rt, INTERVAL_MS["5m"])
+        matrix = causal_matrix(rt, ro, rh, rl, rc, rv, INTERVAL_MS["5m"])
         neural_search = search_architectures(chart_channels(matrix), y, rt)
         winner = neural_search.get("winner")
 
@@ -199,10 +199,10 @@ def main() -> None:
                 r[1:] = rc[1:] / rc[:-1] - 1.0
                 returns_5m[symbol] = r
             votes = classical_votes(ro, rh, rl, rc)
-            x = causal_matrix(rt, ro, rh, rl, rc, rv)
+            x = causal_matrix(rt, ro, rh, rl, rc, rv, INTERVAL_MS[interval])
             channels = chart_channels(x)
             for horizon in PROTOCOL["horizons"]:
-                y = vertical_labels(rc, horizon)
+                y = vertical_labels(rc, horizon, rt, INTERVAL_MS[interval])
                 names = list(CLASSICAL)
                 dirs, probs = stack_votes(votes, names)
                 base = walk_forward(dirs, probs, y, rt, interval, horizon)
