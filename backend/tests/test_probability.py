@@ -156,7 +156,7 @@ def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
     times = np.arange(n, dtype=np.int64) * 60_000
     close = np.arange(n, dtype=float) + 100.0
     monkeypatch.setattr(model, "causal_matrix", lambda *args: np.zeros((n, len(model.NAMES))))
-    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon: np.resize(np.array([0.0, 1.0]), n))
+    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon, *args: np.resize(np.array([0.0, 1.0]), n))
     monkeypatch.setattr(model, "split_bounds", lambda values: (0, 230 * 60_000, 240 * 60_000, int(values[-1])))
     folds = [
         {"train": (0, 80 * 60_000), "val_cal": (80 * 60_000, 100 * 60_000),
