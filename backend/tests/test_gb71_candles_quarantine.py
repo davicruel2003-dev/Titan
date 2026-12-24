@@ -8,7 +8,7 @@ import time
 from fastapi.testclient import TestClient
 
 from app import bucket_quarantine as bq
-from app.candles import Candle, aggregate, has_live_contiguous_tail
+from app.candles import Candle, MinuteBuilder, aggregate, has_live_contiguous_tail
 from app.filter_monitor import build_filter_monitor_report
 from app.main import build_app
 from app.store import Store
@@ -264,3 +264,25 @@ def test_aggregate_marks_mixed_provenance_and_refuses_live_tail():
     assert len(result) == 1
     assert result[0].source == "MIXED"
     assert not has_live_contiguous_tail(result, "5m", 1)
+
+
+
+def test_minute_builder_rejects_exact_duplicate_and_invalid_micro():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    micro = {
+        "time_ms": 1_700_000_100_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.5, "volume": 2.0,
+    }
+    builder.update(micro, 1_700_000_101_000)
+    assert builder.last_update_accepted is True
+    assert builder.current["volume"] == 2.0
+
+    builder.update(dict(micro), 1_700_000_102_000)
+    assert builder.last_update_accepted is False
+    assert builder.current["volume"] == 2.0
+
+    invalid = dict(micro, time_ms=micro["time_ms"] + 1, high=98.0)
+    builder.update(invalid, 1_700_000_103_000)
+    assert builder.last_update_accepted is False
+    assert builder.current["volume"] == 2.0
