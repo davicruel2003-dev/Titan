@@ -140,7 +140,7 @@ def test_stake_stays_fixed_after_loss(tmp_path):
         entry_close=80.0,
         now_ms=1_700_000_180_000,
         has_live_probability=True,
-        candle_open_time_ms=1_700_000_120_000,
+        candle_open_time_ms=1_700_000_100_000,
     )
     assert won["settled"][0]["result"] == "WIN"
     assert won["settled"][0]["pnl"] == 0.8
