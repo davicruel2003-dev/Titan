@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -869,7 +870,11 @@ class Store:
                     bankroll_cap,
                 )
                 if session_id is None:
-                    session_id = self.current_session_id()
+                    session_row = self._conn.execute(
+                        """SELECT id FROM paper_sessions
+                           WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"""
+                    ).fetchone()
+                    session_id = None if session_row is None else int(session_row["id"])
                 if session_id is None:
                     duplicate = self._conn.execute(
                         "SELECT 1 FROM auto_trades WHERE symbol=? AND status='OPEN' AND result IS NULL LIMIT 1",
