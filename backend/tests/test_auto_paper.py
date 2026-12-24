@@ -546,3 +546,41 @@ def test_concurrent_auto_entries_cannot_exceed_portfolio_cap(tmp_path):
     assert len(store_a.open_auto_trades()) == 1
     store_a.close()
     store_b.close()
+
+
+def test_concurrent_settlement_across_connections_is_idempotent(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = tmp_path / "concurrent-settlement.db"
+    store_a, auto = _book(tmp_path)
+    # Reopen a second independent SQLite connection to the same database.
+    store_b = Store(db_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
+    trade_id = opened["opened"]["trade_id"]
+
+    def settle(store):
+        return store.settle_auto_trade_atomic(
+            trade_id,
+            exit_close=110.0,
+            closed_at_ms=opened_at + 60_000,
+            fixed_stake=1.0,
+            payout_rate=0.8,
+            audit_payload={"symbol": "BTCUSDT.OTC"},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(settle, (store_a, store_b)))
+
+    assert sum(result is not None for result in results) == 1
+    account = store_a.auto_account()
+    assert account["balance"] == 20.8
+    assert account["wins"] == 1
+    assert account["losses"] == 0
+    assert len(store_a.recent_audit("auto_settle")) == 1
+    settled = next(row for row in store_a.auto_trades(100) if row["id"] == trade_id)
+    assert settled["status"] == "SETTLED"
+    assert settled["result"] == "WIN"
+    store_a.close()
+    store_b.close()
