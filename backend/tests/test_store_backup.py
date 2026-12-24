@@ -45,3 +45,59 @@ def test_backup_to_rejects_live_database_path(tmp_path):
     finally:
         store.close()
 
+
+
+def test_authenticated_sqlite_backup_download(tmp_path, monkeypatch):
+    import hashlib
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+    from app.main import build_app
+
+    monkeypatch.setenv("APP_PASSWORD", "backup-download-secret")
+    source = Store(tmp_path / "source.db")
+    candle = check_integrity(
+        Candle(
+            "BTCUSDT.OTC", "1m", 1_700_000_040_000,
+            100.0, 101.0, 99.0, 100.5, 12.0,
+            "REST_HISTORICAL", 1_700_000_100_000,
+        )
+    )
+    assert source.insert_candle(candle)
+    source.audit("backup_download_test", {"marker": "downloaded"})
+    app = build_app(source)
+
+    try:
+        with TestClient(app) as client:
+            denied = client.get("/api/backup/sqlite")
+            assert denied.status_code == 401
+
+            token = __import__("base64").b64encode(
+                b"owner:backup-download-secret"
+            ).decode("ascii")
+            response = client.get(
+                "/api/backup/sqlite",
+                headers={"Authorization": f"Basic {token}"},
+            )
+            assert response.status_code == 200
+            assert response.headers["x-titan-backup-integrity"] == "ok"
+            assert response.headers["x-titan-backup-sha256"] == hashlib.sha256(
+                response.content
+            ).hexdigest()
+            assert response.headers["cache-control"] == "no-store"
+
+            restored_path = tmp_path / "downloaded.sqlite3"
+            restored_path.write_bytes(response.content)
+            restored = sqlite3.connect(restored_path)
+            try:
+                assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                assert restored.execute(
+                    "SELECT COUNT(*) FROM candles WHERE symbol='BTCUSDT.OTC'"
+                ).fetchone()[0] == 1
+                assert restored.execute(
+                    "SELECT COUNT(*) FROM audit WHERE kind='backup_download_test'"
+                ).fetchone()[0] == 1
+            finally:
+                restored.close()
+    finally:
+        source.close()
