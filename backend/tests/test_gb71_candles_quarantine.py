@@ -8,7 +8,7 @@ import time
 from fastapi.testclient import TestClient
 
 from app import bucket_quarantine as bq
-from app.candles import Candle
+from app.candles import Candle, aggregate, has_live_contiguous_tail
 from app.filter_monitor import build_filter_monitor_report
 from app.main import build_app
 from app.store import Store
@@ -246,3 +246,21 @@ def test_minute_builder_rejects_out_of_order_ticks():
     builder.update({"time_ms": 1_700_000_099_000, "open": 100.5, "high": 130.0,
                     "low": 70.0, "close": 80.0, "volume": 999.0}, 1_700_000_100_200)
     assert builder.snapshot_forming() == current
+
+
+
+def test_aggregate_marks_mixed_provenance_and_refuses_live_tail():
+    start = 1_700_000_040_000
+    candles = [
+        Candle(
+            symbol="BTCUSDT.OTC", interval="1m", open_time_ms=start + i * MIN,
+            open=100.0, high=101.0, low=99.0, close=100.5, volume=1.0,
+            source="LIVE_WS" if i < 4 else "REST_HISTORICAL",
+            received_at_ms=start + (i + 1) * MIN, complete=True, integrity_ok=True,
+        )
+        for i in range(5)
+    ]
+    result = aggregate(candles, "5m")
+    assert len(result) == 1
+    assert result[0].source == "MIXED"
+    assert not has_live_contiguous_tail(result, "5m", 1)
