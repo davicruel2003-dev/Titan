@@ -787,8 +787,16 @@ function minuteOpen(bucket, tick) {
 }
 
 function applyDirectTick(tick) {
+  if (!tick || ![tick.time, tick.open, tick.high, tick.low, tick.close].every(Number.isFinite)) return;
+  if (tick.time <= 0 || tick.open <= 0 || tick.high <= 0 || tick.low <= 0 || tick.close <= 0) return;
+  if (tick.high < Math.max(tick.open, tick.close, tick.low) || tick.low > Math.min(tick.open, tick.close, tick.high)) return;
+  state.lastTickEventMs = state.lastTickEventMs || {};
+  const lastEvent = state.lastTickEventMs[state.symbol];
+  if (Number.isFinite(lastEvent) && tick.time < lastEvent) return;
   const bucket = Math.floor(tick.time / 60000) * 60000;
   const prev = state.forming && state.forming.symbol === state.symbol ? state.forming : null;
+  if (prev && bucket < prev.open_time_ms) return;
+  state.lastTickEventMs[state.symbol] = tick.time;
   let bar;
   let fresh = false;
   if (prev && prev.open_time_ms === bucket) {
@@ -886,6 +894,7 @@ function onTick(msg) {
     close: Number(msg.forming.close),
   };
   const prev = state.forming;
+  if (prev && prev.symbol === msg.symbol && forming.open_time_ms < prev.open_time_ms) return;
   if (prev && prev.symbol === msg.symbol && forming.open_time_ms > prev.open_time_ms) {
     upsertM1(prev);
     state.seriesStamp = "";
