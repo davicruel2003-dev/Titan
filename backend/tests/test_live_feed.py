@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 
 from app.main import build_app
 from app.store import Store
+from app.candles import MinuteBuilder
+from app.xglobal import parse_ws_message
 
 
 def test_ws_forwards_each_price_tick(tmp_path, monkeypatch):
@@ -88,3 +90,54 @@ def test_chart_uses_xglobal_clock_and_direct_feed(tmp_path, monkeypatch):
     ease = script.split("function easeTo", 1)[1].split("function paintChartTick", 1)[0]
     assert "setData" not in ease
     assert "liveSeries.update" in script
+
+
+def test_ws_missing_volume_remains_unknown_and_is_not_built_into_candle():
+    import json
+
+    parsed = parse_ws_message(json.dumps({
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "crypto",
+            "time": 1_700_000_040_000,
+            "openPrice": 100,
+            "highPrice": 101,
+            "lowPrice": 99,
+            "closePrice": 100.5,
+        },
+    }))
+    assert parsed["kind"] == "price"
+    assert parsed["volume"] is None
+    assert parsed["volume_present"] is False
+
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    accepted = builder.update(parsed, 1_700_000_040_100)
+    assert accepted == []
+    assert builder.last_update_accepted is False
+    assert builder.current is None
+
+
+def test_ws_present_zero_volume_is_distinct_from_missing_volume():
+    import json
+
+    parsed = parse_ws_message(json.dumps({
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "crypto",
+            "time": 1_700_000_040_000,
+            "openPrice": 100,
+            "highPrice": 101,
+            "lowPrice": 99,
+            "closePrice": 100.5,
+            "volume": 0,
+        },
+    }))
+    assert parsed["volume"] == 0.0
+    assert parsed["volume_present"] is True
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    builder.update(parsed, 1_700_000_040_100)
+    assert builder.last_update_accepted is True
