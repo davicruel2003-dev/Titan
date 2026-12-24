@@ -138,6 +138,7 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
         suggestion="COMPRA",
         fresh=True,
         source="LIVE_WS",
+        integrity_ok=True,
         entry_close=100.0,
         now_ms=1_700_000_000_000,
         market_closed=True,
@@ -154,6 +155,7 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
             suggestion="COMPRA",
             fresh=True,
             source="LIVE_WS",
+            integrity_ok=True,
             entry_close=100.0 + idx,
             now_ms=1_700_000_000_000,
         )
@@ -173,6 +175,7 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
             suggestion="COMPRA",
             fresh=True,
             source="LIVE_WS",
+            integrity_ok=True,
             entry_close=100.0 + idx,
             now_ms=1_700_000_000_000,
         )
