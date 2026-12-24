@@ -583,3 +583,23 @@ def test_concurrent_settlement_across_connections_is_idempotent(tmp_path):
     assert settled["result"] == "WIN"
     store_a.close()
     store_b.close()
+
+
+def test_session_reset_cancels_open_auto_trade_and_persists_off(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_040_000)
+    assert opened["opened"]["opened"] is True
+    trade_id = opened["opened"]["trade_id"]
+
+    reset = store.reset_simulation()
+
+    assert reset["archived_session_id"] is not None
+    assert store.auto_enabled() is False
+    assert store.open_auto_trades() == []
+    trade = next(row for row in store.auto_trades(100) if row["id"] == trade_id)
+    assert trade["status"] == "CANCELED"
+    assert trade["result"] == "CANCELED"
+    assert store.auto_account()["balance"] == 20.0
+    assert store._operar_flag().read_text(encoding="utf-8") == "0"
+    assert len(store.recent_audit("auto_cancel_on_session_reset")) == 1
