@@ -305,13 +305,13 @@ def test_auto_settlement_requires_exact_candle_and_is_idempotent(tmp_path):
 
     # Candle anterior ao vencimento e candle posterior não podem liquidar a operação.
     assert auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
-                            candle_open_time_ms=opened_at - 60_000) == []
+                            candle_open_time_ms=opened_at - 60_000, integrity_ok=True) == []
     assert auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 120_000, "1m",
-                            candle_open_time_ms=opened_at + 60_000) == []
+                            candle_open_time_ms=opened_at + 60_000, integrity_ok=True) == []
     assert store.auto_account()["balance"] == 20.0
 
     settled = auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
-                               candle_open_time_ms=opened_at)
+                               candle_open_time_ms=opened_at, integrity_ok=True)
     assert len(settled) == 1
     assert settled[0]["trade_id"] == trade_id
     assert settled[0]["result"] == "WIN"
@@ -319,7 +319,7 @@ def test_auto_settlement_requires_exact_candle_and_is_idempotent(tmp_path):
 
     # Repetir o mesmo evento não duplica saldo, contadores ou auditoria.
     assert auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
-                            candle_open_time_ms=opened_at) == []
+                            candle_open_time_ms=opened_at, integrity_ok=True) == []
     assert store.auto_account()["balance"] == 20.8
     assert store.auto_account()["wins"] == 1
     assert len(store.recent_audit("auto_settle")) == 1
@@ -351,3 +351,18 @@ def test_invalid_live_price_and_non_live_source_are_rejected(tmp_path):
     rest = _open(auto, source="REST_HISTORICAL", entry_close=100.0, now_ms=1_700_000_040_000)
     assert rest["opened"]["opened"] is False
     assert store.open_auto_trades() == []
+
+
+def test_auto_settlement_defaults_to_fail_closed_integrity(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
+    assert opened["opened"]["opened"] is True
+    # Omitting the integrity flag must never authorize a settlement.
+    assert auto._settle_due(
+        "BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
+        candle_open_time_ms=opened_at,
+    ) == []
+    assert store.open_auto_trades()
+    assert store.auto_account()["balance"] == 20.0
