@@ -250,7 +250,7 @@ def test_minute_builder_rejects_out_of_order_ticks():
 
 
 def test_aggregate_marks_mixed_provenance_and_refuses_live_tail():
-    start = 1_700_000_040_000
+    start = 1_700_000_100_000
     candles = [
         Candle(
             symbol="BTCUSDT.OTC", interval="1m", open_time_ms=start + i * MIN,
