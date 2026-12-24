@@ -876,25 +876,29 @@ function connectPriceFeed() {
 function onTick(msg) {
   if (!msg || msg.type !== "tick" || !msg.symbol) return;
   if (directFeedOpen()) return;
-  state.lastTickAt[msg.symbol] = Date.now();
   if (Number.isFinite(msg.received_at_ms)) {
     const relay = Date.now() - msg.received_at_ms;
     if (relay >= 0 && relay < 5000) state.relayMs = relay;
   }
   if (msg.symbol !== state.symbol || !msg.forming || !msg.forming.open_time_ms) {
+    state.lastTickAt[msg.symbol] = Date.now();
     paintLiveBadge();
     return;
   }
   const forming = {
     symbol: msg.symbol,
-    open_time_ms: msg.forming.open_time_ms,
+    open_time_ms: Number(msg.forming.open_time_ms),
     open: Number(msg.forming.open),
     high: Number(msg.forming.high),
     low: Number(msg.forming.low),
     close: Number(msg.forming.close),
   };
+  if (![forming.open_time_ms, forming.open, forming.high, forming.low, forming.close].every(Number.isFinite)) return;
+  if (forming.open_time_ms <= 0 || [forming.open, forming.high, forming.low, forming.close].some((price) => price <= 0)) return;
+  if (forming.high < Math.max(forming.open, forming.close, forming.low) || forming.low > Math.min(forming.open, forming.close, forming.high)) return;
   const prev = state.forming;
   if (prev && prev.symbol === msg.symbol && forming.open_time_ms < prev.open_time_ms) return;
+  state.lastTickAt[msg.symbol] = Date.now();
   if (prev && prev.symbol === msg.symbol && forming.open_time_ms > prev.open_time_ms) {
     upsertM1(prev);
     state.seriesStamp = "";
