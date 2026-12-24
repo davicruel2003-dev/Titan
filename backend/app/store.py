@@ -797,11 +797,8 @@ class Store:
         return canceled
 
     def set_auto_enabled(self, enabled: bool) -> None:
-        self.ensure_auto()
-        with self._lock:
-            self._conn.execute("UPDATE auto_mode SET enabled=? WHERE id=1", (1 if enabled else 0,))
-            self._conn.commit()
-        self._remember_operar(bool(enabled))
+        """Compatibilidade: usa a mesma transação segura de desligamento/cancelamento."""
+        self.set_auto_enabled_and_cancel(bool(enabled))
 
     def auto_portfolio_mode(self) -> str:
         self.ensure_auto()
