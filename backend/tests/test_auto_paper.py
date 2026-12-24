@@ -551,10 +551,9 @@ def test_concurrent_auto_entries_cannot_exceed_portfolio_cap(tmp_path):
 def test_concurrent_settlement_across_connections_is_idempotent(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
-    db_path = tmp_path / "concurrent-settlement.db"
     store_a, auto = _book(tmp_path)
     # Reopen a second independent SQLite connection to the same database.
-    store_b = Store(db_path)
+    store_b = Store(store_a.path)
     auto.set_enabled(True)
     opened_at = 1_700_000_040_000
     opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
