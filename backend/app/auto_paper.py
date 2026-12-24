@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from .protocol import INTERVAL_MS
 from .safety import (
     ASSETS,
@@ -232,10 +234,11 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
+        candle_open_time_ms: int | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
-        settled = self._settle_due(symbol, entry_close, now_ms, interval)
+        settled = self._settle_due(symbol, entry_close, now_ms, interval, candle_open_time_ms=candle_open_time_ms)
         opened = self._maybe_open(
             symbol=symbol,
             certified_signal=certified_signal,
@@ -366,7 +369,14 @@ class AutoPaper:
                     },
                 )
                 return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER", "sniper_gate": sniper_gate}
-        if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
+        if (
+            not fresh
+            or not complete
+            or source != "LIVE_WS"
+            or entry_close is None
+            or not math.isfinite(float(entry_close))
+            or float(entry_close) <= 0
+        ):
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
         if not certified and not has_live_probability:
@@ -452,73 +462,63 @@ class AutoPaper:
         )
         return {"opened": True, "trade_id": trade_id, "label": label, "stake": FIXED_STAKE, "direction": direction}
 
-    def _settle_due(self, symbol: str, exit_close: float | None, now_ms: int, interval: str) -> list[dict]:
-        if not self.store.auto_enabled() or exit_close is None:
+    def _settle_due(
+        self,
+        symbol: str,
+        exit_close: float | None,
+        now_ms: int,
+        interval: str,
+        *,
+        candle_open_time_ms: int | None = None,
+    ) -> list[dict]:
+        """Liquida apenas com o candle M1 que fecha exatamente no vencimento."""
+        if not self.store.auto_enabled() or exit_close is None or candle_open_time_ms is None:
             return []
-        bar = INTERVAL_MS.get(interval, 60_000)
+        try:
+            exit_price = float(exit_close)
+            candle_open = int(candle_open_time_ms)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if not math.isfinite(exit_price) or exit_price <= 0 or interval != "1m":
+            return []
+        candle_close_at_ms = candle_open + INTERVAL_MS["1m"]
+        if int(now_ms) < candle_close_at_ms:
+            return []
         done = []
         for trade in self.store.open_auto_trades():
             if trade["symbol"] != symbol:
                 continue
-            trade_bar = INTERVAL_MS.get(trade.get("interval") or interval, bar)
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * trade_bar
-            if now_ms < due:
+            trade_interval = str(trade.get("interval") or "1m")
+            trade_bar = INTERVAL_MS.get(trade_interval)
+            if trade_bar is None:
                 continue
-            done.append(self._settle_one(trade, float(exit_close), now_ms))
+            opened_at_ms = int(trade["opened_at_ms"])
+            due_at_ms = (opened_at_ms // trade_bar) * trade_bar + int(trade["horizon"]) * trade_bar
+            if candle_close_at_ms != due_at_ms:
+                continue
+            settled = self._settle_one(trade, exit_price, candle_close_at_ms)
+            if settled is not None:
+                done.append(settled)
         return done
 
-    def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict:
-        account = self.store.auto_account()
-        previous_stake = float(account["stake"])
-        entry = float(trade["entry_close"])
-        stake = FIXED_STAKE
-        if abs(float(trade["stake"]) - FIXED_STAKE) > 1e-6:
-            raise RuntimeError("stake do paper automático não é a stake fixa")
-        if exit_close == entry:
-            result, pnl, was_loss = "EMPATE", 0.0, False
-        else:
-            won = (trade["direction"] == "COMPRA" and exit_close > entry) or (trade["direction"] == "VENDA" and exit_close < entry)
-            if won:
-                result, pnl, was_loss = "WIN", stake * ASSUMED_PAYOUT_RATE, False
-            else:
-                result, pnl, was_loss = "LOSS", -stake, True
-        next_stake = assert_no_stake_increase_after_loss(previous_stake if previous_stake > 0 else FIXED_STAKE, FIXED_STAKE, was_loss)
-        if abs(next_stake - FIXED_STAKE) > 1e-9:
-            raise RuntimeError("martingale recusado no paper automático")
-        account["balance"] = float(account["balance"]) + pnl
-        account["peak"] = max(float(account["peak"]), float(account["balance"]))
-        account["stake"] = FIXED_STAKE
-        if result == "WIN":
-            account["wins"] = int(account["wins"]) + 1
-        elif result == "LOSS":
-            account["losses"] = int(account["losses"]) + 1
-        else:
-            account["ties"] = int(account["ties"]) + 1
-        if float(account["balance"]) + 1e-9 < FIXED_STAKE:
-            account["status"] = "PAUSA_CAPITAL"
-        elif account["status"] == "PAUSA_CAPITAL" and float(account["balance"]) + 1e-9 >= FIXED_STAKE:
-            account["status"] = "ATIVA"
-        self.store.save_auto_account(account)
-        self.store.settle_auto_trade(int(trade["id"]), result, pnl, float(account["balance"]), now_ms, float(exit_close))
-        self.store.audit(
-            "auto_settle",
-            {
-                "trade_id": trade["id"],
+    def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict | None:
+        if not math.isfinite(float(exit_close)) or float(exit_close) <= 0:
+            return None
+        result = self.store.settle_auto_trade_atomic(
+            int(trade["id"]),
+            exit_close=float(exit_close),
+            closed_at_ms=int(now_ms),
+            fixed_stake=FIXED_STAKE,
+            payout_rate=ASSUMED_PAYOUT_RATE,
+            audit_payload={
                 "symbol": trade["symbol"],
-                "result": result,
-                "pnl": pnl,
                 "stake": FIXED_STAKE,
                 "label": trade["label"],
                 "payout_label": ASSUMED_PAYOUT_LABEL,
                 "payout_autenticado": PAYOUT_LABEL,
-                "paper_only": True,
             },
         )
-        return {
-            "trade_id": trade["id"],
-            "result": result,
-            "pnl": pnl,
-            "balance": account["balance"],
-            "label": trade["label"],
-            "payout_label": ASSUMED_PAYOUT_LABEL,
-        }
+        if result is None:
+            return None
+        result["payout_label"] = ASSUMED_PAYOUT_LABEL
+        return result
