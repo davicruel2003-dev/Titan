@@ -13,6 +13,7 @@ from .auto_paper import (
     UNCERTIFIED_LABEL,
 )
 from .chart_tools import usefulness
+from .candles import has_live_contiguous_tail
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
 from .filter_monitor import record_filter_observation, settle_due_filter_observations
@@ -389,6 +390,12 @@ class Scanner:
         candle_age_ms = (
             int(now_ms) - latest_close_at_ms if latest_close_at_ms is not None else None
         )
+        # A cauda M1 recente não basta: os timeframes usados no consenso também
+        # precisam ser contínuos e integralmente LIVE_WS, sem histórico/mistura.
+        live_mtf_ok = all(
+            has_live_contiguous_tail(frames_by_tf.get(tf) or [], tf, 21)
+            for tf in ("1m", "5m", "15m")
+        )
         live_candle_ok = bool(
             latest_m1 is not None
             and latest_m1.source == "LIVE_WS"
@@ -396,6 +403,7 @@ class Scanner:
             and latest_m1.integrity_ok
             and candle_age_ms is not None
             and -5_000 <= candle_age_ms <= 120_000
+            and live_mtf_ok
         )
         fresh = (
             symbol in hub.last_rx
