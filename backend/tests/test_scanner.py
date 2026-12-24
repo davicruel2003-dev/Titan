@@ -272,3 +272,21 @@ def test_scanner_blocks_historical_or_mixed_mtf_tail_even_with_live_latest_m1(tm
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "ESPERANDO"
     assert btc["reason"] == "feed atrasado"
+
+
+
+def test_hub_does_not_refresh_feed_or_volume_diagnostics_for_duplicate_tick(tmp_path):
+    hub = Hub(Store(tmp_path / "duplicate.db"))
+    symbol = "BTCUSDT.OTC"
+    micro = {
+        "symbol": symbol,
+        "time_ms": 1_700_000_100_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.5, "volume": 2.0, "volume_present": True,
+    }
+    hub.on_price(micro, 1_700_000_101_000)
+    first_rx = hub.last_rx[symbol]
+    first_count = hub.volume_diagnostics[symbol].snapshot()["sample_count"]
+    hub.on_price(dict(micro), 1_700_000_102_000)
+    assert hub.last_rx[symbol] == first_rx
+    assert hub.volume_diagnostics[symbol].snapshot()["sample_count"] == first_count
