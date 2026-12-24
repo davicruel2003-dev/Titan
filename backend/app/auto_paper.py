@@ -433,12 +433,11 @@ class AutoPaper:
                 "entry_close": float(entry_close),
                 "interval": interval,
                 "signal_source": origin,
-            }
+            },
+            max_assets_allowed=cap,
         )
         if trade_id is None:
-            return {"opened": False, "reason": "modo automático desligado"}
-        account["stake"] = FIXED_STAKE
-        self.store.save_auto_account(account)
+            return {"opened": False, "reason": "entrada recusada por revalidação atômica (modo, saldo, ativo ou limite)"}
         if abs(float(self.store.account()["balance"]) - paper_before) > 1e-9:
             raise RuntimeError("paper automático alterou o saldo do paper certificado")
         if abs(float(self.store.experimental_account()["balance"]) - experimental_before) > 1e-9:
