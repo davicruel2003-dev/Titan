@@ -8,9 +8,9 @@ def test_backup_to_is_consistent_and_restorable(tmp_path):
     source = Store(tmp_path / "live" / "titan.db")
     candle = check_integrity(
         Candle(
-            "BTCUSDT.OTC", "1m", 1_700_000_000_000,
+            "BTCUSDT.OTC", "1m", 1_700_000_040_000,
             100.0, 101.0, 99.0, 100.5, 12.0,
-            "REST_HISTORICAL", 1_700_000_060_000,
+            "REST_HISTORICAL", 1_700_000_100_000,
         )
     )
     assert source.insert_candle(candle)
