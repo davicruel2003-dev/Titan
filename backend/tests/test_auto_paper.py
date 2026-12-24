@@ -413,3 +413,37 @@ def test_store_refuses_auto_trade_insert_when_off(tmp_path):
     assert trade_id is None
     assert store.open_auto_trades() == []
     assert store.auto_account()["balance"] == 20.0
+
+
+def test_auto_trade_insert_enforces_symbol_and_portfolio_limits_atomically(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+
+    def payload(symbol):
+        return {
+            "symbol": symbol,
+            "direction": "COMPRA",
+            "stake": 1.0,
+            "label": UNCERTIFIED_LABEL,
+            "certified": False,
+            "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+            "payout_rate": 0.8,
+            "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+            "opened_at_ms": 1_700_000_040_000,
+            "horizon": 1,
+            "entry_close": 100.0,
+            "interval": "1m",
+            "signal_source": "suggestion",
+        }
+
+    first = store.add_auto_trade(payload("BTCUSDT.OTC"), max_assets_allowed=1)
+    duplicate = store.add_auto_trade(payload("BTCUSDT.OTC"), max_assets_allowed=1)
+    different_asset_over_cap = store.add_auto_trade(payload("ETHUSDT.OTC"), max_assets_allowed=1)
+
+    assert first is not None
+    assert duplicate is None
+    assert different_asset_over_cap is None
+    assert len(store.open_auto_trades()) == 1
+    assert store.open_auto_trades()[0]["symbol"] == "BTCUSDT.OTC"
+    assert store.auto_account()["stake"] == 1.0
+    assert store.auto_account()["balance"] == 20.0
