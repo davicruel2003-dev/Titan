@@ -180,17 +180,27 @@ class MinuteBuilder:
         self.current: dict | None = None
         self.gaps: list[int] = []
         self._discard_bucket: int | None = None
+        self._last_event_time_ms: int | None = None
+        self._last_bucket_ms: int | None = None
 
     def discard_forming_after_disconnect(self) -> None:
         """Descarta a barra parcial e impede completá-la com dados pós-reconexão."""
         if self.current is not None:
             self._discard_bucket = int(self.current["open_time_ms"])
+            self._last_bucket_ms = self._discard_bucket if self._last_bucket_ms is None else max(self._last_bucket_ms, self._discard_bucket)
             self.gaps.append(self._discard_bucket)
             self.current = None
 
     def update(self, micro: dict, received_at_ms: int) -> list[Candle]:
-        bucket = (int(micro["time_ms"]) // 60_000) * 60_000
+        event_time_ms = int(micro["time_ms"])
+        bucket = (event_time_ms // 60_000) * 60_000
         closed: list[Candle] = []
+        # Watermarks persistem mesmo quando current é encerrado ou descartado.
+        # Eventos antigos não podem reabrir um minuto anterior nem reescrever OHLCV.
+        if self._last_event_time_ms is not None and event_time_ms < self._last_event_time_ms:
+            return closed
+        if self._last_bucket_ms is not None and bucket < self._last_bucket_ms:
+            return closed
         if self._discard_bucket is not None:
             if bucket <= self._discard_bucket:
                 return closed
@@ -229,6 +239,8 @@ class MinuteBuilder:
             cur["low"] = min(cur["low"], float(micro["low"]))
             cur["close"] = float(micro["close"])
             cur["volume"] += float(micro["volume"])
+        self._last_event_time_ms = event_time_ms
+        self._last_bucket_ms = bucket if self._last_bucket_ms is None else max(self._last_bucket_ms, bucket)
         return closed
 
     def _finish(self, received_at_ms: int) -> Candle:
