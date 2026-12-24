@@ -209,6 +209,8 @@ class MinuteBuilder:
             high_px = float(micro["high"])
             low_px = float(micro["low"])
             close_px = float(micro["close"])
+            if micro.get("volume_present", True) is False or micro.get("volume") is None:
+                return []
             volume = float(micro["volume"])
         except (KeyError, TypeError, ValueError, OverflowError):
             return []
