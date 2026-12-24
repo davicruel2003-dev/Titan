@@ -583,7 +583,6 @@ class Scanner:
                 certified=False,
                 suggestion=cand_dir,
                 fresh=True,
-                source="LIVE_WS",
                 entry_close=price,
                 now_ms=int(now_ms),
                 interval=open_interval,
