@@ -107,7 +107,7 @@ def test_aguardar_hold_and_stale_are_skipped(tmp_path):
 def test_stake_stays_fixed_after_loss(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
-    _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
+    _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_040_000)
     settled = auto.on_candle(
         symbol="BTCUSDT.OTC",
         certified_signal="AGUARDAR",
@@ -116,8 +116,9 @@ def test_stake_stays_fixed_after_loss(tmp_path):
         fresh=True,
         source="LIVE_WS",
         entry_close=90.0,
-        now_ms=1_700_000_060_000,
+        now_ms=1_700_000_100_000,
         has_live_probability=True,
+        candle_open_time_ms=1_700_000_040_000,
     )
     assert settled["settled"][0]["result"] == "LOSS"
     assert settled["settled"][0]["pnl"] == -1.0
@@ -139,6 +140,7 @@ def test_stake_stays_fixed_after_loss(tmp_path):
         entry_close=80.0,
         now_ms=1_700_000_180_000,
         has_live_probability=True,
+        candle_open_time_ms=1_700_000_120_000,
     )
     assert won["settled"][0]["result"] == "WIN"
     assert won["settled"][0]["pnl"] == 0.8
@@ -207,8 +209,9 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
         fresh=True,
         source="LIVE_WS",
         entry_close=110.0,
-        now_ms=1_700_000_060_000,
+        now_ms=1_700_000_100_000,
         has_live_probability=True,
+        candle_open_time_ms=1_700_000_040_000,
     )
     assert len(win["settled"]) == 1
     assert win["settled"][0]["result"] == "WIN"
@@ -277,3 +280,50 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
     assert res_still_off["settled"] == []
     assert res_still_off["opened"]["opened"] is False
     assert store.auto_account() == snap_before
+
+
+def test_auto_settlement_requires_exact_candle_and_is_idempotent(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
+    trade_id = opened["opened"]["trade_id"]
+
+    # Candle anterior ao vencimento e candle posterior não podem liquidar a operação.
+    assert auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
+                            candle_open_time_ms=opened_at - 60_000) == []
+    assert auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 120_000, "1m",
+                            candle_open_time_ms=opened_at + 60_000) == []
+    assert store.auto_account()["balance"] == 20.0
+
+    settled = auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
+                               candle_open_time_ms=opened_at)
+    assert len(settled) == 1
+    assert settled[0]["trade_id"] == trade_id
+    assert settled[0]["result"] == "WIN"
+    assert store.auto_account()["balance"] == 20.8
+
+    # Repetir o mesmo evento não duplica saldo, contadores ou auditoria.
+    assert auto._settle_due("BTCUSDT.OTC", 110.0, opened_at + 60_000, "1m",
+                            candle_open_time_ms=opened_at) == []
+    assert store.auto_account()["balance"] == 20.8
+    assert store.auto_account()["wins"] == 1
+    assert len(store.recent_audit("auto_settle")) == 1
+
+
+def test_cancelled_auto_trades_are_retained_but_not_learned(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened = _open(auto, suggestion="COMPRA", now_ms=1_700_000_040_000)
+    trade_id = opened["opened"]["trade_id"]
+
+    auto.set_enabled(False)
+
+    rows = store.auto_trades(100)
+    canceled = next(row for row in rows if row["id"] == trade_id)
+    assert canceled["status"] == "CANCELED"
+    assert canceled["result"] == "CANCELED"
+    assert canceled["pnl"] == 0.0
+    assert store.open_auto_trades() == []
+    assert all(row["id"] != trade_id for row in store.settled_auto_trades())
+    assert store.auto_account()["balance"] == 20.0
