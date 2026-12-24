@@ -840,8 +840,6 @@ class Store:
         """Insere operação se AUTO estiver ON, com limite de carteira atômico."""
         self.ensure_auto()
         session_id = trade.get("session_id")
-        if session_id is None:
-            session_id = self.current_session_id()
         symbol = str(trade["symbol"])
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -856,9 +854,22 @@ class Store:
                     "SELECT balance FROM auto_account WHERE id=1"
                 ).fetchone()
                 stake = float(trade["stake"])
-                if account is None or float(account["balance"]) + 1e-9 < stake:
+                if account is None or not math.isfinite(stake) or stake <= 0:
                     self._conn.rollback()
                     return None
+                current_balance = float(account["balance"])
+                if not math.isfinite(current_balance) or current_balance + 1e-9 < stake:
+                    self._conn.rollback()
+                    return None
+                # O limite recebido é um teto de modo calculado pelo chamador.
+                # Recalcula a capacidade da banca usando o saldo protegido pelo lock.
+                bankroll_cap = min(10, int(current_balance // (stake * 5.0)))
+                effective_cap = min(
+                    max(0, int(max_assets_allowed)) if max_assets_allowed is not None else 10,
+                    bankroll_cap,
+                )
+                if session_id is None:
+                    session_id = self.current_session_id()
                 if session_id is None:
                     duplicate = self._conn.execute(
                         "SELECT 1 FROM auto_trades WHERE symbol=? AND status='OPEN' AND result IS NULL LIMIT 1",
@@ -881,7 +892,7 @@ class Store:
                 if duplicate is not None:
                     self._conn.rollback()
                     return None
-                if max_assets_allowed is not None and int(active["n"]) >= max(0, int(max_assets_allowed)):
+                if int(active["n"]) >= effective_cap:
                     self._conn.rollback()
                     return None
                 cur = self._conn.execute(
