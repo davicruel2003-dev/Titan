@@ -508,3 +508,41 @@ def test_auto_trade_uses_transactional_portfolio_mode_not_stale_caller_cap(tmp_p
     assert first is not None
     assert second is None
     assert len(store.open_auto_trades()) == 1
+
+
+def test_concurrent_auto_entries_cannot_exceed_portfolio_cap(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = tmp_path / "concurrent-auto.db"
+    store_a = Store(db_path)
+    store_b = Store(db_path)
+    AutoPaper(store_a).set_enabled(True)
+    payloads = []
+    for symbol in ("BTCUSDT.OTC", "ETHUSDT.OTC"):
+        payloads.append({
+            "symbol": symbol,
+            "direction": "COMPRA",
+            "stake": 1.0,
+            "label": UNCERTIFIED_LABEL,
+            "certified": False,
+            "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+            "payout_rate": 0.8,
+            "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+            "opened_at_ms": 1_700_000_040_000,
+            "horizon": 1,
+            "entry_close": 100.0,
+            "interval": "1m",
+            "signal_source": "suggestion",
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(store_a.add_auto_trade, payloads[0], max_assets_allowed=1),
+            pool.submit(store_b.add_auto_trade, payloads[1], max_assets_allowed=1),
+        ]
+        results = [future.result(timeout=10) for future in futures]
+
+    assert sum(result is not None for result in results) == 1
+    assert len(store_a.open_auto_trades()) == 1
+    store_a.close()
+    store_b.close()
