@@ -1,3 +1,4 @@
+// TITAN frontend — syntax validation target
 const ASSETS = ["ADAUSDT.OTC","BTCUSDT.OTC","ETHUSDT.OTC","SOLUSDT.OTC","XRPUSDT.OTC","EURUSD.OTC","GBPUSD.OTC","EURGBP.OTC","USDJPY.OTC","GOOGLUSDT.OTC"];
 const MODES = { Cauteloso: 0.60, Equilibrado: 0.55, Ousado: 0.52 };
 const state = {
