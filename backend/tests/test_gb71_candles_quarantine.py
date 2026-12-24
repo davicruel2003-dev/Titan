@@ -225,3 +225,24 @@ def test_scanner_ranking_puts_clean_assets_above_vetoed_and_closed():
         for bad in ("ETHUSDT.OTC", "EURUSD.OTC", "XRPUSDT.OTC", "SOLUSDT.OTC"):
             assert order.index(clean) < order.index(bad), order
     assert order[-1] == "SOLUSDT.OTC", order
+
+
+def test_minute_builder_rejects_out_of_order_ticks():
+    from app.candles import MinuteBuilder
+
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    builder.update({"time_ms": 1_700_000_040_000, "open": 100.0, "high": 101.0,
+                    "low": 99.0, "close": 100.5, "volume": 1.0}, 1_700_000_040_100)
+    snapshot = dict(builder.snapshot_forming())
+    # Timestamp regressivo dentro do minuto não altera OHLCV.
+    builder.update({"time_ms": 1_700_000_039_999, "open": 100.0, "high": 120.0,
+                    "low": 80.0, "close": 90.0, "volume": 999.0}, 1_700_000_040_200)
+    assert builder.snapshot_forming() == snapshot
+
+    # Depois que o minuto avança, um evento do minuto anterior também é rejeitado.
+    builder.update({"time_ms": 1_700_000_100_000, "open": 100.5, "high": 102.0,
+                    "low": 100.0, "close": 101.0, "volume": 1.0}, 1_700_000_100_100)
+    current = dict(builder.snapshot_forming())
+    builder.update({"time_ms": 1_700_000_099_000, "open": 100.5, "high": 130.0,
+                    "low": 70.0, "close": 80.0, "volume": 999.0}, 1_700_000_100_200)
+    assert builder.snapshot_forming() == current
