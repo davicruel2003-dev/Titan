@@ -379,11 +379,29 @@ class Scanner:
             if interval == "1m" and frames:
                 price = float(frames[-1].close)
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
-        if forming and forming.get("close"):
-            price = float(forming["close"])
+        # Entradas usam o último M1 fechado e íntegro; candle em formação é contexto, não preço de entrada.
         if price is not None:
             settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
-        fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+        latest_m1 = (frames_by_tf.get("1m") or [])[-1] if frames_by_tf.get("1m") else None
+        latest_close_at_ms = (
+            int(latest_m1.open_time_ms) + 60_000 if latest_m1 is not None else None
+        )
+        candle_age_ms = (
+            int(now_ms) - latest_close_at_ms if latest_close_at_ms is not None else None
+        )
+        live_candle_ok = bool(
+            latest_m1 is not None
+            and latest_m1.source == "LIVE_WS"
+            and latest_m1.complete
+            and latest_m1.integrity_ok
+            and candle_age_ms is not None
+            and -5_000 <= candle_age_ms <= 120_000
+        )
+        fresh = (
+            symbol in hub.last_rx
+            and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+            and live_candle_ok
+        )
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
         row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
@@ -459,6 +477,8 @@ class Scanner:
             "threshold": threshold,
             "price": price,
             "fresh": fresh,
+            "live_candle_ok": live_candle_ok,
+            "live_candle_source": latest_m1.source if latest_m1 is not None else "MISSING",
             "paused": paused,
             "has_open": has_open,
             "market_closed": bool(market_closed),
@@ -568,9 +588,11 @@ class Scanner:
                 now_ms=int(now_ms),
                 interval=open_interval,
                 horizon=1,
-                complete=True,
+                complete=bool(item.get("live_candle_ok")),
+                integrity_ok=bool(item.get("live_candle_ok")),
                 has_live_probability=True,
                 market_closed=market_closed,
+                source=str(item.get("live_candle_source") or "MISSING"),
                 meta_gate=meta_gate,
                 cert_lock=cert_lock,
                 sniper_gate=sniper_gate,
