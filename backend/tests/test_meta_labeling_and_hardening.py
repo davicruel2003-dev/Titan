@@ -35,7 +35,7 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15, now_ms: int | None = None, latest_source: str = "REST_HISTORICAL") -> list[Candle]:
+def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15, now_ms: int | None = None, latest_source: str = "REST_HISTORICAL", all_live: bool = False) -> list[Candle]:
     if now_ms is None:
         start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
     else:
@@ -56,7 +56,7 @@ def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", ste
                 low=lo,
                 close=c,
                 volume=10.0,
-                source=latest_source if i == len(closes) - 1 else "REST_HISTORICAL",
+                source="LIVE_WS" if all_live else (latest_source if i == len(closes) - 1 else "REST_HISTORICAL"),
                 received_at_ms=start + (i + 1) * step_ms,
             )
         )
@@ -187,7 +187,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(400)], now_ms=now, latest_source="LIVE_WS"):
+        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(400)], now_ms=now, all_live=True):
             hub.store.insert_candle(c)
         hub.last_rx[sym] = now
 
