@@ -100,7 +100,7 @@ def test_ws_missing_volume_remains_unknown_and_is_not_built_into_candle():
         "payload": {
             "pair": "BTCUSDT.OTC",
             "slot": "mybroker-8",
-            "type": "crypto",
+            "type": "otc",
             "time": 1_700_000_040_000,
             "openPrice": 100,
             "highPrice": 101,
@@ -127,7 +127,7 @@ def test_ws_present_zero_volume_is_distinct_from_missing_volume():
         "payload": {
             "pair": "BTCUSDT.OTC",
             "slot": "mybroker-8",
-            "type": "crypto",
+            "type": "otc",
             "time": 1_700_000_040_000,
             "openPrice": 100,
             "highPrice": 101,
