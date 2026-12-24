@@ -447,3 +447,36 @@ def test_auto_trade_insert_enforces_symbol_and_portfolio_limits_atomically(tmp_p
     assert store.open_auto_trades()[0]["symbol"] == "BTCUSDT.OTC"
     assert store.auto_account()["stake"] == 1.0
     assert store.auto_account()["balance"] == 20.0
+
+
+def test_auto_trade_rechecks_bankroll_cap_inside_transaction(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    trade = {
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+        "opened_at_ms": 1_700_000_040_000,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "1m",
+        "signal_source": "suggestion",
+    }
+    first = store.add_auto_trade(trade, max_assets_allowed=10)
+    assert first is not None
+
+    account = store.auto_account()
+    account["balance"] = 4.99
+    store.save_auto_account(account)
+
+    second = dict(trade, symbol="ETHUSDT.OTC", opened_at_ms=1_700_000_100_000)
+    rejected = store.add_auto_trade(second, max_assets_allowed=10)
+
+    assert rejected is None
+    assert len(store.open_auto_trades()) == 1
+    assert store.auto_account()["balance"] == 4.99
