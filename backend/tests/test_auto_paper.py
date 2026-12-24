@@ -390,3 +390,26 @@ def test_atomic_store_refuses_settlement_after_auto_is_off(tmp_path):
     assert store.auto_account()["balance"] == 20.0
     assert len(store.recent_audit("auto_settle")) == 0
     assert len(store.recent_audit("auto_cancel_on_off")) == 1
+
+
+def test_store_refuses_auto_trade_insert_when_off(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(False)
+    trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+        "opened_at_ms": 1_700_000_040_000,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "1m",
+        "signal_source": "suggestion",
+    })
+    assert trade_id is None
+    assert store.open_auto_trades() == []
+    assert store.auto_account()["balance"] == 20.0
