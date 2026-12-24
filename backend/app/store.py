@@ -846,7 +846,7 @@ class Store:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 mode = self._conn.execute(
-                    "SELECT enabled FROM auto_mode WHERE id=1"
+                    "SELECT enabled, portfolio_mode FROM auto_mode WHERE id=1"
                 ).fetchone()
                 if mode is None or not bool(int(mode["enabled"])):
                     self._conn.rollback()
@@ -865,9 +865,14 @@ class Store:
                 # O limite recebido é um teto de modo calculado pelo chamador.
                 # Recalcula a capacidade da banca usando o saldo protegido pelo lock.
                 bankroll_cap = min(10, int(current_balance // (stake * 5.0)))
+                portfolio_mode = str(mode["portfolio_mode"] or "10_ATIVOS").strip().upper()
+                mode_cap = 1 if portfolio_mode == "SNIPER" else (
+                    3 if portfolio_mode == "3_ATIVOS" else 10
+                )
                 effective_cap = min(
-                    max(0, int(max_assets_allowed)) if max_assets_allowed is not None else 10,
+                    mode_cap,
                     bankroll_cap,
+                    max(0, int(max_assets_allowed)) if max_assets_allowed is not None else 10,
                 )
                 if session_id is None:
                     session_row = self._conn.execute(
