@@ -345,7 +345,7 @@ class Store:
             snapshot = sqlite3.connect(f"file:{snapshot_path}?mode=ro", uri=True, check_same_thread=False)
             snapshot.row_factory = sqlite3.Row
 
-            yield '{"schema_version":1,"tables":{'
+            yield '{"schema_version":2,"tables":{'
             for index, table in enumerate(tables):
                 if index:
                     yield ","
