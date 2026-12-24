@@ -144,20 +144,7 @@ class AutoPaper:
 
     def set_enabled(self, enabled: bool) -> dict:
         flag = bool(enabled)
-        self.store.set_auto_enabled(flag)
-        canceled = []
-        if not flag:
-            canceled = self.store.cancel_open_auto_trades()
-            if canceled:
-                self.store.audit(
-                    "auto_cancel_on_off",
-                    {
-                        "canceled_count": len(canceled),
-                        "canceled_ids": [int(t["id"]) for t in canceled],
-                        "symbols": [t["symbol"] for t in canceled],
-                        "paper_only": True,
-                    },
-                )
+        canceled = self.store.set_auto_enabled_and_cancel(flag)
         self.store.audit(
             "auto_mode",
             {
