@@ -187,7 +187,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)], now_ms=now, latest_source="LIVE_WS"):
+        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(400)], now_ms=now, latest_source="LIVE_WS"):
             hub.store.insert_candle(c)
         hub.last_rx[sym] = now
 
@@ -406,7 +406,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
 from app.meta_labeling import detect_stretched_volatility, evaluate_impulse_timing
 
 
-def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000):
+def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000, all_live=False):
     start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
     return [
         Candle(
@@ -418,7 +418,7 @@ def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000):
             low=lo,
             close=c,
             volume=10.0,
-            source="REST_HISTORICAL",
+            source="LIVE_WS" if all_live else "REST_HISTORICAL",
             received_at_ms=start + (i + 1) * step_ms,
         )
         for i, (o, h, lo, c) in enumerate(bars)
@@ -490,10 +490,10 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub = Hub(Store(tmp_path / "vol.db"))
     hub.auto.set_enabled(True)
     sym = "BTCUSDT.OTC"
-    calm = _calm_bars(60)
+    calm = _calm_bars(400)
     prev_close = calm[-1][3]
     spike = calm + [(prev_close, prev_close + 4.0, prev_close - 0.1, prev_close + 3.8)]
-    spike_candles = _ohlc_candles(sym, spike)
+    spike_candles = _ohlc_candles(sym, spike, all_live=True)
     last = spike_candles[-1]
     spike_candles[-1] = Candle(
         symbol=last.symbol, interval=last.interval, open_time_ms=last.open_time_ms,
