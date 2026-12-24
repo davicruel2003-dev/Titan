@@ -137,7 +137,11 @@ def test_scanner_blocks_latest_candle_marked_integrity_invalid(tmp_path):
     _rising(hub.store, "BTCUSDT.OTC", now_ms=now, latest_integrity_ok=False)
     hub.auto.set_enabled(True)
     hub.last_rx["BTCUSDT.OTC"] = now
-    report = hub.scanner.scan(hub, now, force=True)
+    # O último evento inválido é descartado pelo Store; o último candle íntegro
+    # passa a estar além da janela máxima de 120s no momento da varredura.
+    scan_at = now + 120_001
+    hub.last_rx["BTCUSDT.OTC"] = scan_at
+    report = hub.scanner.scan(hub, scan_at, force=True)
     assert hub.store.open_auto_trades() == []
     btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
     assert btc["state"] == "ESPERANDO"
