@@ -369,14 +369,11 @@ class AutoPaper:
                     },
                 )
                 return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER", "sniper_gate": sniper_gate}
-        if (
-            not fresh
-            or not complete
-            or source != "LIVE_WS"
-            or entry_close is None
-            or not math.isfinite(float(entry_close))
-            or float(entry_close) <= 0
-        ):
+        try:
+            valid_entry_price = entry_close is not None and math.isfinite(float(entry_close)) and float(entry_close) > 0
+        except (TypeError, ValueError, OverflowError):
+            valid_entry_price = False
+        if not fresh or not complete or source != "LIVE_WS" or not valid_entry_price:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
         if not certified and not has_live_probability:
@@ -504,6 +501,19 @@ class AutoPaper:
     def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict | None:
         if not math.isfinite(float(exit_close)) or float(exit_close) <= 0:
             return None
+        account = self.store.auto_account()
+        previous_stake = float(account["stake"])
+        entry = float(trade["entry_close"])
+        was_loss = (trade["direction"] == "COMPRA" and exit_close < entry) or (
+            trade["direction"] == "VENDA" and exit_close > entry
+        )
+        next_stake = assert_no_stake_increase_after_loss(
+            previous_stake if previous_stake > 0 else FIXED_STAKE,
+            FIXED_STAKE,
+            was_loss,
+        )
+        if abs(next_stake - FIXED_STAKE) > 1e-9:
+            raise RuntimeError("martingale recusado no paper automático")
         result = self.store.settle_auto_trade_atomic(
             int(trade["id"]),
             exit_close=float(exit_close),
