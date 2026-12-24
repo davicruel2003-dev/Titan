@@ -105,6 +105,15 @@ def test_aguardar_hold_and_stale_are_skipped(tmp_path):
     assert "AGUARDAR" in skips
 
 
+def test_invalid_integrity_flag_blocks_paper_entry(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened = _open(auto, suggestion="COMPRA", integrity_ok=False)
+    assert opened["opened"]["opened"] is False
+    assert opened["opened"]["reason"] == "dados atrasados ou indisponíveis"
+    assert store.open_auto_trades() == []
+
+
 def test_stake_stays_fixed_after_loss(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
