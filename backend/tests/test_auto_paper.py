@@ -366,3 +366,27 @@ def test_auto_settlement_defaults_to_fail_closed_integrity(tmp_path):
     ) == []
     assert store.open_auto_trades()
     assert store.auto_account()["balance"] == 20.0
+
+
+def test_atomic_store_refuses_settlement_after_auto_is_off(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened = _open(auto, suggestion="COMPRA", now_ms=1_700_000_040_000)
+    trade_id = opened["opened"]["trade_id"]
+    auto.set_enabled(False)
+
+    # Defense-in-depth: direct store calls cannot settle after OFF.
+    result = store.settle_auto_trade_atomic(
+        trade_id,
+        exit_close=110.0,
+        closed_at_ms=1_700_000_100_000,
+        fixed_stake=1.0,
+        payout_rate=0.8,
+        audit_payload={"symbol": "BTCUSDT.OTC"},
+    )
+    assert result is None
+    row = next(t for t in store.auto_trades(100) if t["id"] == trade_id)
+    assert row["status"] == "CANCELED"
+    assert store.auto_account()["balance"] == 20.0
+    assert len(store.recent_audit("auto_settle")) == 0
+    assert len(store.recent_audit("auto_cancel_on_off")) == 1
