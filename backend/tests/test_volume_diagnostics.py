@@ -121,6 +121,8 @@ def test_hub_sends_missing_volume_to_diagnostics_without_changing_tick():
             self.values.append(volume)
 
     class FakeBuilder:
+        last_update_accepted = True
+
         def update(self, micro, received_at_ms):
             return []
 
