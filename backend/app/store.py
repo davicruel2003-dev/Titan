@@ -176,7 +176,8 @@ class Store:
               entry_close REAL NOT NULL,
               interval TEXT NOT NULL,
               signal_source TEXT NOT NULL,
-              exit_close REAL
+              exit_close REAL,
+              status TEXT NOT NULL DEFAULT 'OPEN'
             );
             CREATE TABLE IF NOT EXISTS auto_decisions (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -295,6 +296,10 @@ class Store:
             columns = {info["name"] for info in self._conn.execute(f"PRAGMA table_info({table})")}
             if "session_id" not in columns:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN session_id INTEGER")
+        columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(auto_trades)")}
+        if "status" not in columns:
+            self._conn.execute("ALTER TABLE auto_trades ADD COLUMN status TEXT NOT NULL DEFAULT 'OPEN'")
+        self._conn.execute("UPDATE auto_trades SET status=CASE WHEN result IS NULL THEN 'OPEN' ELSE 'SETTLED' END WHERE status='OPEN' AND result IS NOT NULL")
         self._conn.commit()
 
 
@@ -813,10 +818,10 @@ class Store:
         session_id = self.current_session_id()
         with self._lock:
             if session_id is None:
-                rows = self._conn.execute("SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id").fetchall()
+                rows = self._conn.execute("SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id").fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT * FROM auto_trades WHERE result IS NULL AND session_id=? ORDER BY id",
+                    "SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL AND session_id=? ORDER BY id",
                     (session_id,),
                 ).fetchall()
         return [dict(row) for row in rows]
@@ -830,30 +835,100 @@ class Store:
         return [dict(row) for row in rows]
 
     def cancel_open_auto_trades(self) -> list[dict]:
+        """Marca operações abertas como canceladas sem apagar seu histórico."""
         self.ensure_auto()
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id"
+            ).fetchall()
             canceled = [dict(row) for row in rows]
             if canceled:
-                self._conn.execute("DELETE FROM auto_trades WHERE result IS NULL")
+                now_ms = int(time.time() * 1000)
+                balance = float(self._conn.execute("SELECT balance FROM auto_account WHERE id=1").fetchone()[0])
+                self._conn.execute(
+                    """UPDATE auto_trades
+                       SET status='CANCELED', result='CANCELED', pnl=0.0,
+                           balance_after=?, closed_at_ms=?
+                       WHERE status='OPEN' AND result IS NULL""",
+                    (balance, now_ms),
+                )
                 self._conn.commit()
         return canceled
 
-    def settle_auto_trade(
+    def settle_auto_trade_atomic(
         self,
         trade_id: int,
-        result: str,
-        pnl: float | None,
-        balance_after: float,
+        *,
+        exit_close: float,
         closed_at_ms: int,
-        exit_close: float | None = None,
-    ) -> None:
+        fixed_stake: float,
+        payout_rate: float,
+        audit_payload: dict,
+    ) -> dict | None:
+        """Liquida trade, atualiza banca e grava auditoria numa única transação.
+
+        A condição status='OPEN' e result IS NULL torna a operação idempotente:
+        uma segunda chamada para o mesmo trade não altera banca nem contadores.
+        """
+        self.ensure_auto()
         with self._lock:
-            self._conn.execute(
-                "UPDATE auto_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=? WHERE id=?",
-                (result, pnl, balance_after, closed_at_ms, exit_close, trade_id),
-            )
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM auto_trades WHERE id=? AND status='OPEN' AND result IS NULL",
+                    (int(trade_id),),
+                ).fetchone()
+                if row is None:
+                    self._conn.rollback()
+                    return None
+                trade = dict(row)
+                stake = float(fixed_stake)
+                if abs(float(trade["stake"]) - stake) > 1e-6:
+                    raise RuntimeError("stake do paper automático não é a stake fixa")
+                entry = float(trade["entry_close"])
+                exit_price = float(exit_close)
+                if exit_price == entry:
+                    result, pnl = "EMPATE", 0.0
+                else:
+                    won = (trade["direction"] == "COMPRA" and exit_price > entry) or (
+                        trade["direction"] == "VENDA" and exit_price < entry
+                    )
+                    result, pnl = ("WIN", stake * float(payout_rate)) if won else ("LOSS", -stake)
+                account = self._conn.execute("SELECT * FROM auto_account WHERE id=1").fetchone()
+                if account is None:
+                    raise RuntimeError("conta PAPER automática inexistente")
+                balance = float(account["balance"]) + pnl
+                wins = int(account["wins"]) + (1 if result == "WIN" else 0)
+                losses = int(account["losses"]) + (1 if result == "LOSS" else 0)
+                ties = int(account["ties"]) + (1 if result == "EMPATE" else 0)
+                status = "PAUSA_CAPITAL" if balance + 1e-9 < stake else (
+                    "ATIVA" if account["status"] == "PAUSA_CAPITAL" else account["status"]
+                )
+                cur = self._conn.execute(
+                    """UPDATE auto_trades
+                       SET status='SETTLED', result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=?
+                       WHERE id=? AND status='OPEN' AND result IS NULL""",
+                    (result, pnl, balance, int(closed_at_ms), exit_price, int(trade_id)),
+                )
+                if cur.rowcount != 1:
+                    self._conn.rollback()
+                    return None
+                self._conn.execute(
+                    """UPDATE auto_account SET balance=?, peak=?, stake=?, wins=?, losses=?, ties=?, status=?
+                       WHERE id=1""",
+                    (balance, max(float(account["peak"]), balance), stake, wins, losses, ties, status),
+                )
+                payload = dict(audit_payload)
+                payload.update({"trade_id": int(trade_id), "result": result, "pnl": pnl, "paper_only": True})
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(closed_at_ms), "auto_settle", json.dumps(payload, ensure_ascii=False, default=str)),
+                )
+                self._conn.commit()
+                return {"trade_id": int(trade_id), "result": result, "pnl": pnl, "balance": balance, "label": trade["label"]}
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def add_auto_decision(self, row: dict) -> int:
         with self._lock:
@@ -1015,7 +1090,7 @@ class Store:
         self.ensure_auto()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM auto_trades WHERE result IS NOT NULL ORDER BY closed_at_ms, id"
+                "SELECT * FROM auto_trades WHERE status='SETTLED' AND result IN ('WIN','LOSS','EMPATE') ORDER BY closed_at_ms, id"
             ).fetchall()
         return [dict(row) for row in rows]
 
