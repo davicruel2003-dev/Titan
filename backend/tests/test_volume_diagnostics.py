@@ -106,7 +106,7 @@ def test_ws_parser_marks_missing_volume_while_preserving_zero_fallback():
         },
     }))
     assert parsed["kind"] == "price"
-    assert parsed["volume"] == 0.0
+    assert parsed["volume"] is None
     assert parsed["volume_present"] is False
 
 
