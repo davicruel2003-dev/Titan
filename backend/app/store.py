@@ -870,7 +870,7 @@ class Store:
             self._conn.execute(
                 """UPDATE auto_trades
                    SET status='SETTLED', result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=?
-                   WHERE id=? AND status='OPEN'""",
+                   WHERE id=? AND (status='OPEN' OR (status='SETTLED' AND exit_close IS NULL))""",
                 (result, pnl, balance_after, int(closed_at_ms), exit_close, int(trade_id)),
             )
             self._conn.commit()
