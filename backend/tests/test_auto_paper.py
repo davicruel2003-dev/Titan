@@ -128,6 +128,7 @@ def test_stake_stays_fixed_after_loss(tmp_path):
         entry_close=90.0,
         now_ms=1_700_000_100_000,
         has_live_probability=True,
+        integrity_ok=True,
         candle_open_time_ms=1_700_000_040_000,
     )
     assert settled["settled"][0]["result"] == "LOSS"
@@ -150,6 +151,7 @@ def test_stake_stays_fixed_after_loss(tmp_path):
         entry_close=80.0,
         now_ms=1_700_000_180_000,
         has_live_probability=True,
+        integrity_ok=True,
         candle_open_time_ms=1_700_000_100_000,
     )
     assert won["settled"][0]["result"] == "WIN"
@@ -221,6 +223,7 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
         entry_close=110.0,
         now_ms=1_700_000_100_000,
         has_live_probability=True,
+        integrity_ok=True,
         candle_open_time_ms=1_700_000_040_000,
     )
     assert len(win["settled"]) == 1
@@ -262,6 +265,7 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
             entry_close=price,
             now_ms=1_700_000_180_000 + i * 60_000,
             has_live_probability=True,
+            integrity_ok=True,
         )
         assert res["settled"] == []
         assert res["opened"]["opened"] is False
