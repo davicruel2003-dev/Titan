@@ -1436,3 +1436,42 @@ class Store:
                 (int(limit),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def backup_to(self, destination: str | Path) -> dict:
+        """Cria snapshot consistente do SQLite, incluindo transações em WAL.
+
+        O backup é escrito em arquivo temporário no mesmo diretório e só é
+        publicado após passar em integrity_check. Não altera o banco ativo.
+        """
+        import hashlib
+
+        target = Path(destination).expanduser().resolve()
+        source = self.path.expanduser().resolve()
+        if target == source:
+            raise ValueError("O destino do backup não pode ser o banco ativo.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with self._lock:
+                with sqlite3.connect(temporary) as backup_conn:
+                    self._conn.backup(backup_conn)
+                    check = backup_conn.execute("PRAGMA integrity_check").fetchone()
+                    integrity = check[0] if check else "no_result"
+                    if integrity != "ok":
+                        raise sqlite3.DatabaseError(f"Backup SQLite inválido: {integrity}")
+            digest = hashlib.sha256()
+            with temporary.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            os.replace(temporary, target)
+            return {
+                "path": str(target),
+                "size_bytes": target.stat().st_size,
+                "sha256": digest.hexdigest(),
+                "integrity": integrity,
+            }
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
