@@ -190,6 +190,8 @@ class MinuteBuilder:
         self._discard_bucket: int | None = None
         self._last_event_time_ms: int | None = None
         self._last_bucket_ms: int | None = None
+        self._last_event_fingerprint: tuple | None = None
+        self.last_update_accepted = False
 
     def discard_forming_after_disconnect(self) -> None:
         """Descarta a barra parcial e impede completá-la com dados pós-reconexão."""
@@ -200,7 +202,23 @@ class MinuteBuilder:
             self.current = None
 
     def update(self, micro: dict, received_at_ms: int) -> list[Candle]:
-        event_time_ms = int(micro["time_ms"])
+        self.last_update_accepted = False
+        try:
+            event_time_ms = int(micro["time_ms"])
+            open_px = float(micro["open"])
+            high_px = float(micro["high"])
+            low_px = float(micro["low"])
+            close_px = float(micro["close"])
+            volume = float(micro["volume"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return []
+        if event_time_ms < 0 or not all(math.isfinite(v) and v > 0 for v in (open_px, high_px, low_px, close_px)):
+            return []
+        if high_px < max(open_px, close_px) or low_px > min(open_px, close_px) or high_px < low_px:
+            return []
+        if not math.isfinite(volume) or volume < 0:
+            return []
+        fingerprint = (event_time_ms, open_px, high_px, low_px, close_px, volume)
         bucket = (event_time_ms // 60_000) * 60_000
         closed: list[Candle] = []
         # Watermarks persistem mesmo quando current é encerrado ou descartado.
@@ -208,6 +226,9 @@ class MinuteBuilder:
         if self._last_event_time_ms is not None and event_time_ms < self._last_event_time_ms:
             return closed
         if self._last_bucket_ms is not None and bucket < self._last_bucket_ms:
+            return closed
+        # Reentrega idêntica do mesmo evento não pode somar volume nem alterar OHLC.
+        if fingerprint == self._last_event_fingerprint:
             return closed
         if self._discard_bucket is not None:
             if bucket <= self._discard_bucket:
@@ -235,18 +256,20 @@ class MinuteBuilder:
         if self.current is None or self.current["open_time_ms"] != bucket:
             self.current = {
                 "open_time_ms": bucket,
-                "open": float(micro["open"]),
-                "high": float(micro["high"]),
-                "low": float(micro["low"]),
-                "close": float(micro["close"]),
-                "volume": float(micro["volume"]),
+                "open": open_px,
+                "high": high_px,
+                "low": low_px,
+                "close": close_px,
+                "volume": volume,
             }
         else:
             cur = self.current
-            cur["high"] = max(cur["high"], float(micro["high"]))
-            cur["low"] = min(cur["low"], float(micro["low"]))
-            cur["close"] = float(micro["close"])
-            cur["volume"] += float(micro["volume"])
+            cur["high"] = max(cur["high"], high_px)
+            cur["low"] = min(cur["low"], low_px)
+            cur["close"] = close_px
+            cur["volume"] += volume
+        self._last_event_fingerprint = fingerprint
+        self.last_update_accepted = True
         self._last_event_time_ms = event_time_ms
         self._last_bucket_ms = bucket if self._last_bucket_ms is None else max(self._last_bucket_ms, bucket)
         return closed
