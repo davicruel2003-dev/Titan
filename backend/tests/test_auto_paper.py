@@ -327,3 +327,13 @@ def test_cancelled_auto_trades_are_retained_but_not_learned(tmp_path):
     assert store.open_auto_trades() == []
     assert all(row["id"] != trade_id for row in store.settled_auto_trades())
     assert store.auto_account()["balance"] == 20.0
+
+
+def test_invalid_live_price_and_non_live_source_are_rejected(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    invalid = _open(auto, entry_close=float("nan"), now_ms=1_700_000_040_000)
+    assert invalid["opened"]["opened"] is False
+    rest = _open(auto, source="REST_HISTORICAL", entry_close=100.0, now_ms=1_700_000_040_000)
+    assert rest["opened"]["opened"] is False
+    assert store.open_auto_trades() == []
