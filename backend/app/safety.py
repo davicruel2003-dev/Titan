@@ -21,7 +21,7 @@ AGGREGATOR_HOST = "symbol-prices-aggregator.mybrokerdev.com"
 WS_URL = "wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8"
 SLOT = "mybroker-8"
 MARKET = "otc"
-CANDLE_SOURCES = frozenset({"LIVE_WS", "REST_HISTORICAL"})
+CANDLE_SOURCES = frozenset({"LIVE_WS", "REST_HISTORICAL", "MIXED"})
 
 ASSETS = (
     "ADAUSDT.OTC",
