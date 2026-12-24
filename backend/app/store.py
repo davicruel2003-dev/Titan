@@ -800,14 +800,15 @@ class Store:
             cur = self._conn.execute(
                 """INSERT INTO auto_trades (
                     symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
-                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id, status
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     trade["symbol"], trade["direction"], trade["stake"], trade["label"],
                     1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
                     trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
                     trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
                     trade["interval"], trade["signal_source"], session_id,
+                    "SETTLED" if trade.get("result") in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if trade.get("result") == "CANCELED" else "OPEN"),
                 ),
             )
             self._conn.commit()
@@ -854,6 +855,25 @@ class Store:
                 )
                 self._conn.commit()
         return canceled
+
+    def settle_auto_trade(
+        self,
+        trade_id: int,
+        result: str,
+        pnl: float | None,
+        balance_after: float,
+        closed_at_ms: int,
+        exit_close: float | None = None,
+    ) -> None:
+        """Compatibilidade para replay histórico; não liquida operações automáticas ativas."""
+        with self._lock:
+            self._conn.execute(
+                """UPDATE auto_trades
+                   SET status='SETTLED', result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=?
+                   WHERE id=? AND status='OPEN'""",
+                (result, pnl, balance_after, int(closed_at_ms), exit_close, int(trade_id)),
+            )
+            self._conn.commit()
 
     def settle_auto_trade_atomic(
         self,
