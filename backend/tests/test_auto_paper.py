@@ -44,6 +44,7 @@ def _open(auto, **overrides):
         horizon=1,
         complete=True,
         has_live_probability=True,
+        integrity_ok=True,
     )
     payload.update(overrides)
     return auto.on_candle(**payload)
