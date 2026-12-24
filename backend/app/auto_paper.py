@@ -435,6 +435,8 @@ class AutoPaper:
                 "signal_source": origin,
             }
         )
+        if trade_id is None:
+            return {"opened": False, "reason": "modo automático desligado"}
         account["stake"] = FIXED_STAKE
         self.store.save_auto_account(account)
         if abs(float(self.store.account()["balance"]) - paper_before) > 1e-9:
