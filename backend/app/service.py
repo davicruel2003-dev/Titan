@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .auto_paper import AutoPaper
-from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
+from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, has_live_contiguous_tail, session_day
 from .engine import decide
 from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
@@ -286,7 +286,8 @@ class Hub:
             feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
             frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
             frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
-            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh:
+            frames_are_live = has_live_contiguous_tail(frames, interval, 30)
+            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and frames_are_live and feed_event_is_fresh:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
