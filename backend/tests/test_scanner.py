@@ -19,10 +19,11 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _rising(store, symbol, n=120, now_ms=None):
+def _rising(store, symbol, n=120, now_ms=None, latest_source="LIVE_WS", latest_integrity_ok=True):
     if now_ms is None:
         now_ms = 1_700_000_000_000
-    start = int(now_ms) - n * 60_000
+    now_ms = int(now_ms) - (int(now_ms) % 60_000)
+    start = now_ms - n * 60_000
     for i in range(n):
         close = 100 + i * 0.4
         store.insert_candle(
@@ -35,8 +36,9 @@ def _rising(store, symbol, n=120, now_ms=None):
                 low=close - 0.3,
                 close=close,
                 volume=1,
-                source="LIVE_WS" if i == n - 1 else "REST_HISTORICAL",
+                source=latest_source if i == n - 1 else "REST_HISTORICAL",
                 received_at_ms=start + (i + 1) * 60_000,
+                integrity_ok=latest_integrity_ok if i == n - 1 else True,
             )
         )
 
@@ -114,6 +116,32 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     assert REAL_ORDERS == 0
     assert PAPER_ONLY == "ACTIVE"
     assert LIVE_EXECUTION == "DISABLED"
+
+
+def test_scanner_blocks_rest_historical_tail_even_when_socket_is_recent(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now, latest_source="REST_HISTORICAL")
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    report = hub.scanner.scan(hub, now, force=True)
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "feed atrasado"
+
+
+def test_scanner_blocks_latest_candle_marked_integrity_invalid(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now, latest_integrity_ok=False)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    report = hub.scanner.scan(hub, now, force=True)
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "feed atrasado"
 
 
 def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
