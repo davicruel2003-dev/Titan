@@ -532,6 +532,24 @@ class Store:
                         "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (0, NULL, 20)"
                     )
                     current_id = int(cur.lastrowid)
+            # Encerrar o AUTO antes de trocar a sessão: nenhuma operação aberta
+            # pode ficar escondida na sessão arquivada nem liquidar contra o novo saldo.
+            auto_open = self._conn.execute(
+                "SELECT id FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id"
+            ).fetchall()
+            auto_canceled_count = len(auto_open)
+            if auto_canceled_count:
+                auto_balance = float(self._conn.execute(
+                    "SELECT balance FROM auto_account WHERE id=1"
+                ).fetchone()[0])
+                self._conn.execute(
+                    """UPDATE auto_trades
+                       SET status='CANCELED', result='CANCELED', pnl=0.0,
+                           balance_after=?, closed_at_ms=?
+                       WHERE status='OPEN' AND result IS NULL""",
+                    (auto_balance, int(now_ms)),
+                )
+            self._conn.execute("UPDATE auto_mode SET enabled=0 WHERE id=1")
             archived_id = None
             if current_id is not None:
                 self._conn.execute("UPDATE paper_sessions SET archived_at_ms=? WHERE id=?", (int(now_ms), current_id))
@@ -555,8 +573,22 @@ class Store:
             self._conn.execute(
                 "UPDATE auto_account SET balance=20, peak=20, stake=1, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
             )
+            self._conn.execute(
+                "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                (int(now_ms), "auto_cancel_on_session_reset", json.dumps({
+                    "canceled_open_trades": auto_canceled_count,
+                    "auto_enabled_after_reset": False,
+                    "archived_session_id": archived_id,
+                    "new_session_id": new_id,
+                }, ensure_ascii=False)),
+            )
+            self._conn.execute(
+                "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                (int(now_ms), "paper_session", json.dumps({
+                    "session_id": new_id, "archived_session_id": archived_id, "deleted": False,
+                }, ensure_ascii=False)),
+            )
             self._conn.commit()
-        self.audit("paper_session", {"session_id": new_id, "archived_session_id": archived_id, "deleted": False})
         return {
             "session_id": new_id,
             "archived_session_id": archived_id,
