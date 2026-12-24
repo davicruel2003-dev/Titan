@@ -80,6 +80,8 @@ def test_right_password_is_200(tmp_path, monkeypatch):
         page = client.get("/", headers=_basic("owner", PASSWORD))
         assert page.status_code == 200
         assert "TITAN VISION AI" in page.text
+        assert 'href="/api/backup/sqlite"' in page.text
+        assert "Baixar backup SQLite" in page.text
         safety = client.get("/api/safety", headers=_basic("titan", PASSWORD))
         assert safety.status_code == 200
         body = safety.json()

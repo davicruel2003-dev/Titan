@@ -1219,6 +1219,7 @@ function operarTemplate() {
     <section class="acc ${state.configOpen ? "open" : ""}" id="config">
       <button type="button" id="config-toggle">Configurações <span class="muted">entrada ${money(0.4)} · meta 120 · expira ${state.horizon}</span></button>
       <div class="body">
+        <div class="field"><span>BACKUP DO BANCO</span><a class="btn ghost" id="download-sqlite-backup" href="/api/backup/sqlite">Baixar backup SQLite</a><div class="muted">Baixa uma cópia consistente do banco, incluindo candles, operações e auditoria. Guarde o arquivo fora deste servidor.</div></div>
         <div class="field"><span>ENTRADA</span><b>US$ 0,40 fixos</b><div class="muted">Stake do paper experimental. Não muda com o modo.</div></div>
         <div class="field"><span>META</span><b>US$ 120</b><div class="muted">US$ 1.000 bloqueada.</div></div>
         <div class="field"><span>STOP LOSS (paper)</span><b>pausa por drawdown e perda diária</b><div class="muted">Limites do simulador. Não aumenta a mão.</div></div>
