@@ -305,7 +305,7 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
         assert "attachment" in response.headers["content-disposition"]
         payload = json.loads(gzip.decompress(response.content))
 
-        assert payload["schema_version"] == 1
+        assert payload["schema_version"] == 2
         assert payload["tables"]["candles"]["row_count"] == 1
         assert payload["tables"]["candles"]["rows"][0]["symbol"] == "BTCUSDT.OTC"
         assert payload["tables"]["decisions"]["row_count"] == 1
@@ -328,7 +328,7 @@ def test_diagnostic_export_snapshot_does_not_block_writes(tmp_path):
 
     export = store.iter_diagnostic_export()
     first_chunk = next(export)
-    assert first_chunk.startswith('{"schema_version":1')
+    assert first_chunk.startswith('{"schema_version":2')
 
     # A gravação precisa terminar enquanto o exportador ainda está aberto.
     with ThreadPoolExecutor(max_workers=1) as pool:
