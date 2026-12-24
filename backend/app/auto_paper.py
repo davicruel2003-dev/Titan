@@ -235,10 +235,20 @@ class AutoPaper:
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
         candle_open_time_ms: int | None = None,
+        integrity_ok: bool = True,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
-        settled = self._settle_due(symbol, entry_close, now_ms, interval, candle_open_time_ms=candle_open_time_ms)
+        settled = self._settle_due(
+            symbol,
+            entry_close,
+            now_ms,
+            interval,
+            candle_open_time_ms=candle_open_time_ms,
+            candle_source=source,
+            complete=complete,
+            integrity_ok=integrity_ok,
+        )
         opened = self._maybe_open(
             symbol=symbol,
             certified_signal=certified_signal,
@@ -467,9 +477,19 @@ class AutoPaper:
         interval: str,
         *,
         candle_open_time_ms: int | None = None,
+        candle_source: str = "LIVE_WS",
+        complete: bool = True,
+        integrity_ok: bool = True,
     ) -> list[dict]:
-        """Liquida apenas com o candle M1 que fecha exatamente no vencimento."""
-        if not self.store.auto_enabled() or exit_close is None or candle_open_time_ms is None:
+        """Liquida apenas com o candle M1 íntegro que fecha exatamente no vencimento."""
+        if (
+            not self.store.auto_enabled()
+            or exit_close is None
+            or candle_open_time_ms is None
+            or candle_source != "LIVE_WS"
+            or not complete
+            or not integrity_ok
+        ):
             return []
         try:
             exit_price = float(exit_close)
@@ -479,7 +499,8 @@ class AutoPaper:
         if not math.isfinite(exit_price) or exit_price <= 0 or interval != "1m":
             return []
         candle_close_at_ms = candle_open + INTERVAL_MS["1m"]
-        if int(now_ms) < candle_close_at_ms:
+        feed_lag_ms = int(now_ms) - candle_close_at_ms
+        if feed_lag_ms < -5_000 or feed_lag_ms > 120_000:
             return []
         done = []
         for trade in self.store.open_auto_trades():
