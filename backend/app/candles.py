@@ -128,6 +128,13 @@ def has_contiguous_tail(candles: list[Candle], interval: str, count: int) -> boo
     return all(item.interval == interval and item.complete and item.integrity_ok for item in tail)
 
 
+def has_live_contiguous_tail(candles: list[Candle], interval: str, count: int) -> bool:
+    """Exige cauda temporal contínua composta exclusivamente por candles LIVE_WS."""
+    if not has_contiguous_tail(candles, interval, count):
+        return False
+    return all(c.source == "LIVE_WS" for c in candles[-count:])
+
+
 def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     """Agrega M1 fechados e íntegros. Baldes incompletos são descartados."""
     if target not in INTERVAL_MS:
@@ -152,7 +159,8 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
             continue
         group.sort(key=lambda c: c.open_time_ms)
         sources = {c.source for c in group}
-        source = "LIVE_WS" if sources == {"LIVE_WS"} else "REST_HISTORICAL"
+        source = ("LIVE_WS" if sources == {"LIVE_WS"} else
+                  "REST_HISTORICAL" if sources == {"REST_HISTORICAL"} else "MIXED")
         merged = Candle(
             symbol=group[0].symbol,
             interval=target,
