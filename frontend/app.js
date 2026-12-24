@@ -939,6 +939,10 @@ function paintLiveBadge() {
   }
 }
 
+function isSettledTrade(trade) {
+  return Boolean(trade && ["WIN", "LOSS", "EMPATE"].includes(trade.result));
+}
+
 function weekBars(trades) {
   const days = [];
   for (let i = 6; i >= 0; i--) {
@@ -946,7 +950,7 @@ function weekBars(trades) {
     days.push({ key: spKey(ms), letter: letter(ms), wins: 0, n: 0 });
   }
   (trades || []).forEach((trade) => {
-    if (!trade.closed_at_ms || !trade.result) return;
+    if (!trade.closed_at_ms || !isSettledTrade(trade)) return;
     const key = spKey(trade.closed_at_ms);
     const day = days.find((item) => item.key === key);
     if (!day) return;
@@ -957,7 +961,7 @@ function weekBars(trades) {
 }
 
 function statsOf(trades) {
-  const closed = (trades || []).filter((trade) => trade.result);
+  const closed = (trades || []).filter(isSettledTrade);
   const wins = closed.filter((trade) => trade.result === "WIN").length;
   const pnl = closed.reduce((sum, trade) => sum + (Number(trade.pnl) || 0), 0);
   return { n: closed.length, wins, pnl, rate: closed.length ? wins / closed.length : 0 };
@@ -1769,7 +1773,7 @@ function paintEquityCard() {
   set("equity-pnl", sign(pnl) + deskMoney(Math.abs(pnl)), pnl > 0 ? "up" : pnl < 0 ? "down" : "neutral");
   set("equity-roi", sign(roi) + Math.abs(roi).toFixed(2) + "%", roi > 0 ? "up" : roi < 0 ? "down" : "neutral");
   const settled = (auto.trades || [])
-    .filter((trade) => trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
+    .filter((trade) => isSettledTrade(trade) && trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
     .slice()
     .sort((a, b) => (Number(a.closed_at_ms) - Number(b.closed_at_ms)) || (Number(a.id) - Number(b.id)));
   const points = [{ val: EQUITY_BASE, tag: "S", kind: "start" }];
@@ -1919,7 +1923,7 @@ function paintPositionsAndTrades() {
     const recent = (auto.trades || []).slice(0, 8);
     tradesHost.innerHTML = recent.length ? recent.map((t) => {
       const cls = t.result === "WIN" ? "up" : t.result === "LOSS" ? "down" : "k";
-      const pnlVal = t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl)));
+      const pnlVal = t.result === "CANCELED" ? "CANCELADA" : (t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl))));
       const tm = (t.closed_at_ms || t.opened_at_ms)
         ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(t.closed_at_ms || t.opened_at_ms))
         : "—";
