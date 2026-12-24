@@ -353,6 +353,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
         horizon=1,
         complete=True,
         has_live_probability=True,
+        candle_open_time_ms=(start // 60_000) * 60_000,
     )
     # Agora perda diária é 5% (> 3% stop diário) -> _auto_consider NÃO pode abrir nada!
     for candle in _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)]):
@@ -376,7 +377,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
     trigger_candle = Candle(
         symbol="BTCUSDT.OTC",
         interval="1m",
-        open_time_ms=start + 60_000,
+        open_time_ms=((start + 60_000) // 60_000) * 60_000,
         open=131.5,
         high=132.2,
         low=131.4,
