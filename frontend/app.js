@@ -940,6 +940,7 @@ function paintLiveBadge() {
   }
 }
 
+// Cancelamentos permanecem no histórico, mas não contam como operações liquidadas.
 function isSettledTrade(trade) {
   return Boolean(trade && ["WIN", "LOSS", "EMPATE"].includes(trade.result));
 }
