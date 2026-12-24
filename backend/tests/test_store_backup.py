@@ -6,6 +6,8 @@ from app.store import Store
 
 def test_backup_to_is_consistent_and_restorable(tmp_path):
     source = Store(tmp_path / "live" / "titan.db")
+    # Garante que o backup capture também páginas ainda mantidas no WAL.
+    assert source._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
     candle = check_integrity(
         Candle(
             "BTCUSDT.OTC", "1m", 1_700_000_040_000,
