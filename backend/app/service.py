@@ -414,6 +414,9 @@ class Hub:
             candle.received_at_ms,
             "1m",
             candle_open_time_ms=candle.open_time_ms,
+            candle_source=candle.source,
+            complete=candle.complete,
+            integrity_ok=candle.integrity_ok,
         )
         try:
             self.scanner.scan(self, candle.received_at_ms, force=True)
