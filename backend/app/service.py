@@ -190,7 +190,18 @@ class Hub:
 
     def on_price(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
+        builder = self.builders[symbol]
+        closed = builder.update(micro, received_at_ms)
+        # Somente eventos aceitos pelo validador renovam frescor, diagnósticos
+        # e interface. Ticks inválidos, duplicados ou fora de ordem não contam.
+        if not builder.last_update_accepted:
+            return
         self.last_rx[symbol] = received_at_ms
+        self.volume_diagnostics[symbol].observe(
+            int(micro["time_ms"]),
+            micro.get("volume") if micro.get("volume_present", True) else None,
+            int(received_at_ms)
+        )
         audit_clock = getattr(self, "_feed_audit_at", None)
         if audit_clock is None:
             audit_clock = self._feed_audit_at = {}
@@ -208,16 +219,10 @@ class Hub:
                         "tick_time_ms": int(micro["time_ms"]),
                         "stored_m1_count": count,
                         "stored_m1_tip_ms": tip,
-                        "builder_gap_count": len(self.builders[symbol].gaps),
+                        "builder_gap_count": len(builder.gaps),
                     },
                 )
             audit_clock[symbol] = now_mono
-        self.volume_diagnostics[symbol].observe(
-            int(micro["time_ms"]),
-            micro.get("volume") if micro.get("volume_present", True) else None,
-            int(received_at_ms)
-        )
-        closed = self.builders[symbol].update(micro, received_at_ms)
         self._emit_tick(micro, received_at_ms)
         stored = [candle for candle in closed if self.store.insert_candle(candle)]
         if not stored:
