@@ -837,28 +837,40 @@ class Store:
             )
             self._conn.commit()
 
-    def add_auto_trade(self, trade: dict) -> int:
+    def add_auto_trade(self, trade: dict) -> int | None:
+        """Insere operação somente se AUTO ainda estiver ON, serializado com OFF."""
         self.ensure_auto()
         session_id = trade.get("session_id")
         if session_id is None:
             session_id = self.current_session_id()
         with self._lock:
-            cur = self._conn.execute(
-                """INSERT INTO auto_trades (
-                    symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
-                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id, status
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    trade["symbol"], trade["direction"], trade["stake"], trade["label"],
-                    1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
-                    trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
-                    trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
-                    trade["interval"], trade["signal_source"], session_id,
-                    "SETTLED" if trade.get("result") in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if trade.get("result") == "CANCELED" else "OPEN"),
-                ),
-            )
-            self._conn.commit()
-            return int(cur.lastrowid)
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                mode = self._conn.execute(
+                    "SELECT enabled FROM auto_mode WHERE id=1"
+                ).fetchone()
+                if mode is None or not bool(int(mode["enabled"])):
+                    self._conn.rollback()
+                    return None
+                cur = self._conn.execute(
+                    """INSERT INTO auto_trades (
+                        symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
+                        result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id, status
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        trade["symbol"], trade["direction"], trade["stake"], trade["label"],
+                        1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
+                        trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
+                        trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
+                        trade["interval"], trade["signal_source"], session_id,
+                        "SETTLED" if trade.get("result") in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if trade.get("result") == "CANCELED" else "OPEN"),
+                    ),
+                )
+                self._conn.commit()
+                return int(cur.lastrowid)
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def open_auto_trades(self) -> list[dict]:
         self.ensure_auto()
