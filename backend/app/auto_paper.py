@@ -235,7 +235,7 @@ class AutoPaper:
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
         candle_open_time_ms: int | None = None,
-        integrity_ok: bool = True,
+        integrity_ok: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
@@ -266,6 +266,7 @@ class AutoPaper:
             meta_gate=meta_gate,
             cert_lock=cert_lock,
             sniper_gate=sniper_gate,
+            integrity_ok=integrity_ok,
         )
         return {"settled": settled, "opened": opened}
 
@@ -288,6 +289,7 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
+        integrity_ok: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
@@ -383,7 +385,7 @@ class AutoPaper:
             valid_entry_price = entry_close is not None and math.isfinite(float(entry_close)) and float(entry_close) > 0
         except (TypeError, ValueError, OverflowError):
             valid_entry_price = False
-        if not fresh or not complete or source != "LIVE_WS" or not valid_entry_price:
+        if not fresh or not complete or not integrity_ok or source != "LIVE_WS" or not valid_entry_price:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
         if not certified and not has_live_probability:
