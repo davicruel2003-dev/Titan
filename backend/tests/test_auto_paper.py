@@ -480,3 +480,31 @@ def test_auto_trade_rechecks_bankroll_cap_inside_transaction(tmp_path):
     assert rejected is None
     assert len(store.open_auto_trades()) == 1
     assert store.auto_account()["balance"] == 4.99
+
+
+def test_auto_trade_uses_transactional_portfolio_mode_not_stale_caller_cap(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    store.set_auto_portfolio_mode("SNIPER")
+    base = {
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+        "opened_at_ms": 1_700_000_040_000,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "5m",
+        "signal_source": "suggestion",
+    }
+    first = store.add_auto_trade(dict(base, symbol="BTCUSDT.OTC"), max_assets_allowed=10)
+    second = store.add_auto_trade(
+        dict(base, symbol="ETHUSDT.OTC", opened_at_ms=1_700_000_100_000),
+        max_assets_allowed=10,
+    )
+    assert first is not None
+    assert second is None
+    assert len(store.open_auto_trades()) == 1
