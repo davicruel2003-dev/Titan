@@ -750,6 +750,52 @@ class Store:
             row = self._conn.execute("SELECT enabled FROM auto_mode WHERE id=1").fetchone()
         return bool(int(row["enabled"]))
 
+    def set_auto_enabled_and_cancel(self, enabled: bool) -> list[dict]:
+        """Atualiza o modo e, ao desligar, cancela operações abertas numa transação."""
+        self.ensure_auto()
+        canceled: list[dict] = []
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "UPDATE auto_mode SET enabled=? WHERE id=1",
+                    (1 if enabled else 0,),
+                )
+                if not enabled:
+                    rows = self._conn.execute(
+                        "SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id"
+                    ).fetchall()
+                    canceled = [dict(row) for row in rows]
+                    if canceled:
+                        now_ms = int(time.time() * 1000)
+                        balance_row = self._conn.execute(
+                            "SELECT balance FROM auto_account WHERE id=1"
+                        ).fetchone()
+                        balance = float(balance_row["balance"])
+                        self._conn.execute(
+                            """UPDATE auto_trades
+                               SET status='CANCELED', result='CANCELED', pnl=0.0,
+                                   balance_after=?, closed_at_ms=?
+                               WHERE status='OPEN' AND result IS NULL""",
+                            (balance, now_ms),
+                        )
+                    payload = {
+                        "canceled_count": len(canceled),
+                        "canceled_ids": [int(t["id"]) for t in canceled],
+                        "symbols": [t["symbol"] for t in canceled],
+                        "paper_only": True,
+                    }
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (int(time.time() * 1000), "auto_cancel_on_off", json.dumps(payload, ensure_ascii=False, default=str)),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        self._remember_operar(bool(enabled))
+        return canceled
+
     def set_auto_enabled(self, enabled: bool) -> None:
         self.ensure_auto()
         with self._lock:
@@ -894,6 +940,10 @@ class Store:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                mode = self._conn.execute("SELECT enabled FROM auto_mode WHERE id=1").fetchone()
+                if mode is None or not bool(int(mode["enabled"])):
+                    self._conn.rollback()
+                    return None
                 row = self._conn.execute(
                     "SELECT * FROM auto_trades WHERE id=? AND status='OPEN' AND result IS NULL",
                     (int(trade_id),),
