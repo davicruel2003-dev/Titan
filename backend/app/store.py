@@ -838,73 +838,75 @@ class Store:
     def add_auto_trade(
         self, trade: dict, *, max_assets_allowed: int | None = None
     ) -> int | None:
-        """Insere operação se AUTO estiver ON, com limite de carteira atômico."""
+        """Insere trade histórico ou, para entrada aberta, valida todos os limites atomicamente."""
         self.ensure_auto()
         session_id = trade.get("session_id")
         symbol = str(trade["symbol"])
+        result_value = trade.get("result")
+        is_open_trade = result_value not in ("WIN", "LOSS", "EMPATE", "CANCELED")
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 mode = self._conn.execute(
                     "SELECT enabled, portfolio_mode FROM auto_mode WHERE id=1"
                 ).fetchone()
-                if mode is None or not bool(int(mode["enabled"])):
-                    self._conn.rollback()
-                    return None
-                account = self._conn.execute(
-                    "SELECT balance FROM auto_account WHERE id=1"
-                ).fetchone()
-                stake = float(trade["stake"])
-                if account is None or not math.isfinite(stake) or stake <= 0:
-                    self._conn.rollback()
-                    return None
-                current_balance = float(account["balance"])
-                if not math.isfinite(current_balance) or current_balance + 1e-9 < stake:
-                    self._conn.rollback()
-                    return None
-                # O limite recebido é um teto de modo calculado pelo chamador.
-                # Recalcula a capacidade da banca usando o saldo protegido pelo lock.
-                bankroll_cap = min(10, int(current_balance // (stake * 5.0)))
-                portfolio_mode = str(mode["portfolio_mode"] or "10_ATIVOS").strip().upper()
-                mode_cap = 1 if portfolio_mode == "SNIPER" else (
-                    3 if portfolio_mode == "3_ATIVOS" else 10
-                )
-                effective_cap = min(
-                    mode_cap,
-                    bankroll_cap,
-                    max(0, int(max_assets_allowed)) if max_assets_allowed is not None else 10,
-                )
+                if is_open_trade:
+                    if mode is None or not bool(int(mode["enabled"])):
+                        self._conn.rollback()
+                        return None
+                    account = self._conn.execute(
+                        "SELECT balance FROM auto_account WHERE id=1"
+                    ).fetchone()
+                    stake = float(trade["stake"])
+                    if account is None or not math.isfinite(stake) or stake <= 0:
+                        self._conn.rollback()
+                        return None
+                    current_balance = float(account["balance"])
+                    if not math.isfinite(current_balance) or current_balance + 1e-9 < stake:
+                        self._conn.rollback()
+                        return None
+                    # Revalida banca e modo de carteira com os valores protegidos pelo lock.
+                    bankroll_cap = min(10, int(current_balance // (stake * 5.0)))
+                    portfolio_mode = str(mode["portfolio_mode"] or "10_ATIVOS").strip().upper()
+                    mode_cap = 1 if portfolio_mode == "SNIPER" else (
+                        3 if portfolio_mode == "3_ATIVOS" else 10
+                    )
+                    effective_cap = min(
+                        mode_cap,
+                        bankroll_cap,
+                        max(0, int(max_assets_allowed)) if max_assets_allowed is not None else 10,
+                    )
+                else:
+                    stake = float(trade["stake"])
                 if session_id is None:
                     session_row = self._conn.execute(
                         """SELECT id FROM paper_sessions
                            WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"""
                     ).fetchone()
                     session_id = None if session_row is None else int(session_row["id"])
-                if session_id is None:
-                    duplicate = self._conn.execute(
-                        "SELECT 1 FROM auto_trades WHERE symbol=? AND status='OPEN' AND result IS NULL LIMIT 1",
-                        (symbol,),
-                    ).fetchone()
-                    active = self._conn.execute(
-                        "SELECT COUNT(*) AS n FROM auto_trades WHERE status='OPEN' AND result IS NULL"
-                    ).fetchone()
-                else:
-                    duplicate = self._conn.execute(
-                        """SELECT 1 FROM auto_trades
-                           WHERE symbol=? AND session_id=? AND status='OPEN' AND result IS NULL LIMIT 1""",
-                        (symbol, session_id),
-                    ).fetchone()
-                    active = self._conn.execute(
-                        """SELECT COUNT(*) AS n FROM auto_trades
-                           WHERE session_id=? AND status='OPEN' AND result IS NULL""",
-                        (session_id,),
-                    ).fetchone()
-                if duplicate is not None:
-                    self._conn.rollback()
-                    return None
-                if int(active["n"]) >= effective_cap:
-                    self._conn.rollback()
-                    return None
+                if is_open_trade:
+                    if session_id is None:
+                        duplicate = self._conn.execute(
+                            "SELECT 1 FROM auto_trades WHERE symbol=? AND status='OPEN' AND result IS NULL LIMIT 1",
+                            (symbol,),
+                        ).fetchone()
+                        active = self._conn.execute(
+                            "SELECT COUNT(*) AS n FROM auto_trades WHERE status='OPEN' AND result IS NULL"
+                        ).fetchone()
+                    else:
+                        duplicate = self._conn.execute(
+                            """SELECT 1 FROM auto_trades
+                               WHERE symbol=? AND session_id=? AND status='OPEN' AND result IS NULL LIMIT 1""",
+                            (symbol, session_id),
+                        ).fetchone()
+                        active = self._conn.execute(
+                            """SELECT COUNT(*) AS n FROM auto_trades
+                               WHERE session_id=? AND status='OPEN' AND result IS NULL""",
+                            (session_id,),
+                        ).fetchone()
+                    if duplicate is not None or int(active["n"]) >= effective_cap:
+                        self._conn.rollback()
+                        return None
                 cur = self._conn.execute(
                     """INSERT INTO auto_trades (
                         symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
@@ -913,15 +915,16 @@ class Store:
                     (
                         symbol, trade["direction"], stake, trade["label"],
                         1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
-                        trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
+                        trade["payout_label"], result_value, trade.get("pnl"), trade.get("balance_after"),
                         trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
                         trade["interval"], trade["signal_source"], session_id,
-                        "SETTLED" if trade.get("result") in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if trade.get("result") == "CANCELED" else "OPEN"),
+                        "SETTLED" if result_value in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if result_value == "CANCELED" else "OPEN"),
                     ),
                 )
-                self._conn.execute(
-                    "UPDATE auto_account SET stake=? WHERE id=1", (stake,)
-                )
+                if is_open_trade:
+                    self._conn.execute(
+                        "UPDATE auto_account SET stake=? WHERE id=1", (stake,)
+                    )
                 self._conn.commit()
                 return int(cur.lastrowid)
             except Exception:
