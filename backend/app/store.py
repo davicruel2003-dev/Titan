@@ -589,6 +589,7 @@ class Store:
                 }, ensure_ascii=False)),
             )
             self._conn.commit()
+        self._remember_operar(False)
         return {
             "session_id": new_id,
             "archived_session_id": archived_id,
