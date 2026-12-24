@@ -481,7 +481,7 @@ class AutoPaper:
         candle_open_time_ms: int | None = None,
         candle_source: str = "LIVE_WS",
         complete: bool = True,
-        integrity_ok: bool = True,
+        integrity_ok: bool = False,
     ) -> list[dict]:
         """Liquida apenas com o candle M1 íntegro que fecha exatamente no vencimento."""
         if (
