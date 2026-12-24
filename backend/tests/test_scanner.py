@@ -200,6 +200,7 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
             entry_close=90.0,
             now_ms=start + i * 120_000 + 60_000,
             has_live_probability=True,
+            integrity_ok=True,
             candle_open_time_ms=((start + i * 120_000) // 60_000) * 60_000,
         )
         assert settled["settled"][0]["result"] == "LOSS"
