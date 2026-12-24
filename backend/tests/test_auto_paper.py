@@ -199,7 +199,7 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
     # Open and settle one WIN while ON -> balance 20.80
-    first = _open(auto, symbol="BTCUSDT.OTC", suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
+    first = _open(auto, symbol="BTCUSDT.OTC", suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_040_000)
     assert first["opened"]["opened"] is True
     win = auto.on_candle(
         symbol="BTCUSDT.OTC",
@@ -216,8 +216,8 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
     assert len(win["settled"]) == 1
     assert win["settled"][0]["result"] == "WIN"
     # Open two new trades that are still open when the user toggles OFF
-    o1 = _open(auto, symbol="EURUSD.OTC", suggestion="COMPRA", entry_close=1.1000, now_ms=1_700_000_060_000)
-    o2 = _open(auto, symbol="ADAUSDT.OTC", suggestion="VENDA", entry_close=0.5000, now_ms=1_700_000_060_000)
+    o1 = _open(auto, symbol="EURUSD.OTC", suggestion="COMPRA", entry_close=1.1000, now_ms=1_700_000_100_000)
+    o2 = _open(auto, symbol="ADAUSDT.OTC", suggestion="VENDA", entry_close=0.5000, now_ms=1_700_000_100_000)
     assert o1["opened"]["opened"] is True and o2["opened"]["opened"] is True
     assert len(store.open_auto_trades()) == 2
 
