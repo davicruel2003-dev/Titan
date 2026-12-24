@@ -19,7 +19,7 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _rising(store, symbol, n=120, now_ms=None, latest_source="LIVE_WS", latest_integrity_ok=True):
+def _rising(store, symbol, n=400, now_ms=None, latest_source="LIVE_WS", latest_integrity_ok=True, historical_prefix=False):
     if now_ms is None:
         now_ms = 1_700_000_000_000
     now_ms = int(now_ms) - (int(now_ms) % 60_000)
@@ -36,7 +36,7 @@ def _rising(store, symbol, n=120, now_ms=None, latest_source="LIVE_WS", latest_i
                 low=close - 0.3,
                 close=close,
                 volume=1,
-                source=latest_source if i == n - 1 else "REST_HISTORICAL",
+                source=(latest_source if i == n - 1 else ("REST_HISTORICAL" if historical_prefix and i < n - 50 else "LIVE_WS")),
                 received_at_ms=start + (i + 1) * 60_000,
                 integrity_ok=latest_integrity_ok if i == n - 1 else True,
             )
@@ -254,3 +254,17 @@ def test_scanner_endpoints_require_auth_and_csv_is_append_only(tmp_path, monkeyp
         assert "/api/heartbeat" in script
         assert "SUPOSITO" not in script
         assert "PAYOUT SUPOSTO 80%" in script
+
+
+
+def test_scanner_blocks_historical_or_mixed_mtf_tail_even_with_live_latest_m1(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now, historical_prefix=True)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    report = hub.scanner.scan(hub, now, force=True)
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "feed atrasado"
