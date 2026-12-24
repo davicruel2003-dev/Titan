@@ -62,6 +62,7 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
         entry_close=110.0,
         now_ms=1_700_000_060_000,
         has_live_probability=True,
+        candle_open_time_ms=(1_700_000_000_000 // 60_000) * 60_000,
     )
     report = build_simulation(store, 0.80, {"assets": {}})
     book = report["auto"]
