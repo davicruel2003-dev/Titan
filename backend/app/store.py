@@ -1453,12 +1453,15 @@ class Store:
         temporary = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             with self._lock:
-                with sqlite3.connect(temporary) as backup_conn:
+                backup_conn = sqlite3.connect(temporary)
+                try:
                     self._conn.backup(backup_conn)
                     check = backup_conn.execute("PRAGMA integrity_check").fetchone()
                     integrity = check[0] if check else "no_result"
                     if integrity != "ok":
                         raise sqlite3.DatabaseError(f"Backup SQLite inválido: {integrity}")
+                finally:
+                    backup_conn.close()
             digest = hashlib.sha256()
             with temporary.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):

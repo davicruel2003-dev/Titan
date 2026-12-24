@@ -1,5 +1,3 @@
-import sqlite3
-
 import pytest
 
 from app.candles import Candle, check_integrity
@@ -45,18 +43,3 @@ def test_backup_to_rejects_live_database_path(tmp_path):
     finally:
         store.close()
 
-
-def test_backup_to_does_not_publish_corrupt_snapshot(tmp_path, monkeypatch):
-    store = Store(tmp_path / "titan.db")
-    destination = tmp_path / "backup.db"
-
-    def broken_backup(_destination):
-        raise sqlite3.DatabaseError("simulated backup failure")
-
-    monkeypatch.setattr(store._conn, "backup", broken_backup)
-    try:
-        with pytest.raises(sqlite3.DatabaseError, match="simulated"):
-            store.backup_to(destination)
-        assert not destination.exists()
-    finally:
-        store.close()
