@@ -92,7 +92,7 @@ def test_chart_uses_xglobal_clock_and_direct_feed(tmp_path, monkeypatch):
     assert "liveSeries.update" in script
 
 
-def test_ws_missing_volume_remains_unknown_and_is_not_built_into_candle():
+def test_ws_missing_volume_is_rejected_before_candle_builder():
     import json
 
     parsed = parse_ws_message(json.dumps({
