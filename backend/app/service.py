@@ -733,6 +733,9 @@ class Hub:
                     np.array([c.volume for c in frames]),
                     row.get("method") or "platt",
                 )
+                # Nunca publicar NaN, infinito ou probabilidade fora do domínio.
+                if not np.isfinite(p_up) or not 0.0 <= float(p_up) <= 1.0:
+                    raise ValueError("probabilidade ao vivo inválida")
                 key = (symbol, interval)
                 self._live_p[key] = float(p_up)
                 self._live_p_at[key] = int(time.time() * 1000)
@@ -916,6 +919,8 @@ class Hub:
             live_at = self._live_p_at.get(key)
             is_live = (
                 live is not None
+                and np.isfinite(live)
+                and 0.0 <= float(live) <= 1.0
                 and live_at is not None
                 and 0 <= now_ms - live_at <= 90_000
             )
