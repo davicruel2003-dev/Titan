@@ -116,3 +116,42 @@ def test_apply_frozen_purges_labels_reaching_past_evaluation_end(monkeypatch):
     assert np.flatnonzero(seen["mask"]).tolist() == [0]
     assert result["score"]["n"] == 1
     assert len(result["signals"]) == 1
+
+
+def test_walk_forward_purges_test_labels_crossing_fold_end(monkeypatch):
+    import app.walkforward as walkforward
+
+    seen = {}
+    fold = {
+        "train": (0, DAY_MS),
+        "val_cal": (DAY_MS, 2 * DAY_MS),
+        "val_tau": (2 * DAY_MS, 3 * DAY_MS),
+        "test": (3 * DAY_MS, 6 * DAY_MS),
+    }
+    monkeypatch.setattr(walkforward, "split_bounds", lambda _times: (0, 10 * DAY_MS, 12 * DAY_MS, 15 * DAY_MS))
+    monkeypatch.setattr(walkforward, "make_folds", lambda *_args: ([fold], 0))
+    monkeypatch.setattr(walkforward, "weights_from_hits", lambda dirs, labels, mask: np.ones(dirs.shape[1]))
+    monkeypatch.setattr(walkforward, "choose_tau", lambda *_args, **_kwargs: 0.6)
+    monkeypatch.setattr(
+        walkforward, "chair_arrays",
+        lambda dirs, probs, weights, tau, quorum, min_voters: {"signal": np.array(["COMPRA"] * len(dirs))},
+    )
+
+    def fake_score(signals, labels, mask):
+        seen["mask"] = mask.copy()
+        return {"n": int(mask.sum()), "hits": int(mask.sum()), "wilson_lb": 0.5, "coverage": 0.1}
+
+    monkeypatch.setattr(walkforward, "score_signals", fake_score)
+
+    times = np.array(
+        [3 * DAY_MS, 4 * DAY_MS, 6 * DAY_MS - 60_000, 6 * DAY_MS],
+        dtype=np.int64,
+    )
+    dirs = np.zeros((4, 3), dtype=float)
+    probs = np.full_like(dirs, 0.5)
+    labels = np.ones(4, dtype=float)
+
+    walkforward.walk_forward(dirs, probs, labels, times, "1m", horizon=1)
+
+    # The candle at 6d-1m resolves exactly at the fold end and is excluded.
+    assert np.flatnonzero(seen["mask"]).tolist() == [0, 1]
