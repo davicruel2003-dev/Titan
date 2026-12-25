@@ -1187,3 +1187,23 @@ def test_websocket_status_survives_audit_storage_failure(tmp_path, monkeypatch):
 
     assert hub.status == "RECONECTANDO"
     store.close()
+
+def test_market_metadata_failure_audit_cannot_break_async_refresh(tmp_path, monkeypatch):
+    import app.service as service
+
+    store = Store(tmp_path / "market-meta-audit.db")
+    hub = Hub(store)
+
+    async def fail_metadata(_client):
+        raise RuntimeError("metadata indisponível")
+
+    def fail_audit(*args, **kwargs):
+        raise OSError("banco indisponível")
+
+    monkeypatch.setattr(service, "fetch_symbols_metadata", fail_metadata)
+    monkeypatch.setattr(store, "audit", fail_audit)
+
+    result = asyncio.run(hub.refresh_market_closed_async(force=True))
+
+    assert result == set()
+    store.close()
