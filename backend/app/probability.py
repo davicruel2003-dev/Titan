@@ -314,7 +314,7 @@ def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: 
     if not (prob.shape == y.shape == thresholds.shape):
         raise ValueError("prob, y e thresholds precisam ter o mesmo formato")
     valid = np.isfinite(prob) & np.isfinite(y) & np.isfinite(thresholds)
-    valid &= (prob >= 0.0) & (prob <= 1.0) & (thresholds >= 0.5) & (thresholds <= 1.0)
+    valid &= (prob >= 0.0) & (prob <= 1.0) & (thresholds > 0.5) & (thresholds <= 1.0)
     side_up = prob >= thresholds
     side_down = prob <= (1.0 - thresholds)
     acted = valid & (side_up | side_down)
@@ -492,6 +492,9 @@ def latest_probability(times, open_, high, low, close, volume, method: str = "pl
 
 def _acted_side(p_up: float, tau: float) -> str:
     p_up = float(p_up)
+    tau = float(tau)
+    if not np.isfinite(p_up) or not 0.0 <= p_up <= 1.0 or not np.isfinite(tau) or not 0.5 < tau <= 1.0:
+        return "AGUARDAR"
     p_down = 1.0 - p_up
     if p_up >= tau and p_up >= p_down:
         return "COMPRA"
