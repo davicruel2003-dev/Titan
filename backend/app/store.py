@@ -1535,6 +1535,10 @@ class Store:
                     f"UPDATE paper_account SET {sets} WHERE id=1",
                     [account_fields.get(key) for key in keys],
                 )
+                audit_json = json.dumps(
+                    {**audit_payload, "trade_id": int(cur.lastrowid)},
+                    ensure_ascii=False, default=str, allow_nan=False,
+                )
                 self._conn.execute(
                     "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
                     (int(time.time() * 1000), "paper_open", audit_json),
@@ -1607,6 +1611,10 @@ class Store:
                         account_fields["balance"], account_fields["stake"], account_fields["wins"],
                         account_fields["losses"], account_fields["ties"], account_fields["status"],
                     ),
+                )
+                audit_json = json.dumps(
+                    {**audit_payload, "trade_id": int(cur.lastrowid)},
+                    ensure_ascii=False, default=str, allow_nan=False,
                 )
                 self._conn.execute(
                     "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
