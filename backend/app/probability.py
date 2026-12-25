@@ -338,7 +338,7 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
     y = vertical_labels(close, HORIZON)
     if len(close) < 200:
         return _empty(interval, "série curta")
-    t0, dev_end, _confirm_end, t_last = split_bounds(times)
+    t0, dev_end, confirm_end, t_last = split_bounds(times)
     folds, _search = make_folds(t0, dev_end, interval)
     bar = INTERVAL_MS[interval]
     oos_p: list[np.ndarray] = []
@@ -374,7 +374,7 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
     pooled_p = np.concatenate(oos_p) if oos_p else np.array([])
     pooled_y = np.concatenate(oos_y) if oos_y else np.array([])
     pooled_tau = np.concatenate(oos_tau) if oos_tau else np.array([])
-    hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, bar, last_method)
+    hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, confirm_end, bar, last_method)
     seal = suggestion_record(hold_p, hold_y, last_tau) if len(hold_p) else suggestion_record(np.array([]), np.array([]), last_tau)
     pooled = suggestion_record_by_threshold(pooled_p, pooled_y, pooled_tau) if len(pooled_p) else suggestion_record_by_threshold(np.array([]), np.array([]), np.array([]))
     latest_idx = len(close) - 1
@@ -399,12 +399,12 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
     }
 
 
-def _holdout_predictions(X, y, times, dev_end, bar, method):
+def _holdout_predictions(X, y, times, dev_end, confirm_end, bar, method):
     cal_start = dev_end - 2 * DAY_MS
     tau_start = dev_end - DAY_MS
     tr = (times < cal_start) & (times + HORIZON * bar < cal_start)
     cal = purged_mask(times, cal_start, tau_start, HORIZON, bar, tau_start)
-    te = (times >= dev_end) & np.isfinite(y)
+    te = (times >= dev_end) & (times < confirm_end) & np.isfinite(y)
     x_tr, y_tr = _rows(X, y, tr)
     x_cal, y_cal = _rows(X, y, cal)
     x_te, y_te = _rows(X, y, te)
