@@ -990,3 +990,52 @@ def test_auto_settlement_rejects_nonfinite_or_invalid_values_without_mutation(tm
         assert store.recent_audit("auto_settle", limit=5) == []
 
     store.close()
+
+
+def test_store_rejects_invalid_open_trade_payloads_before_mutation(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    valid = {
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "NÃO AUTENTICADO",
+        "opened_at_ms": 1_700_000_000_000,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "1m",
+        "signal_source": "LIVE_WS",
+    }
+    invalid_cases = [
+        {"direction": "AGUARDAR"},
+        {"direction": "BUY"},
+        {"interval": "2m"},
+        {"opened_at_ms": True},
+        {"opened_at_ms": -1},
+        {"opened_at_ms": 1.5},
+        {"horizon": True},
+        {"horizon": 0},
+        {"horizon": 1.5},
+        {"entry_close": float("nan")},
+        {"entry_close": float("inf")},
+        {"entry_close": 0},
+        {"payout_rate": float("nan")},
+        {"payout_rate": float("inf")},
+        {"payout_rate": 1.01},
+        {"stake": float("inf")},
+    ]
+    for changes in invalid_cases:
+        payload = {**valid, **changes}
+        try:
+            store.add_auto_trade(payload)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"payload inválido aceito: {changes}")
+        assert store.open_auto_trades() == []
+        assert store.auto_account()["balance"] == 20.0
+    store.close()
