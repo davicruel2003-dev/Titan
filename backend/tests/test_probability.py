@@ -537,3 +537,45 @@ def test_fit_pair_filters_invalid_rows_before_training():
     assert predictions.shape == (3,)
     assert np.isfinite(predictions).all()
     assert ((predictions >= 0.0) & (predictions <= 1.0)).all()
+
+@pytest.mark.parametrize(
+    "prob,y",
+    [
+        (np.array([0.2, 0.8]), np.array([0.0])),
+        (np.array(["bad", "0.8"]), np.array([0.0, 1.0])),
+        (np.array([np.nan, 0.8]), np.array([0.0, 1.0])),
+        (np.array([1.2, 0.8]), np.array([0.0, 1.0])),
+        (np.array([0.2, 0.8]), np.array([0.0, 2.0])),
+    ],
+)
+def test_brier_score_rejects_malformed_or_invalid_probability_rows(prob, y):
+    assert probability_module.brier_score(prob, y) is None
+
+
+def test_brier_score_uses_only_valid_binary_probability_rows():
+    result = probability_module.brier_score(
+        np.array([0.2, np.nan, 0.9, 1.2]),
+        np.array([0.0, 1.0, 1.0, 0.0]),
+    )
+    assert result == pytest.approx(0.025)
+
+
+@pytest.mark.parametrize(
+    "prob,y",
+    [
+        (np.array([0.2, 0.8]), np.array([0.0])),
+        (np.array(["bad", "0.8"]), np.array([0.0, 1.0])),
+        (np.array([0.2, 0.8]), np.array([0.0, 2.0])),
+    ],
+)
+def test_reliability_rejects_malformed_or_invalid_probability_rows(prob, y):
+    assert probability_module.reliability(prob, y) == []
+
+
+def test_reliability_excludes_invalid_rows_from_bins():
+    rows = probability_module.reliability(
+        np.array([0.2, 0.8, np.nan, 1.2]),
+        np.array([0.0, 1.0, 1.0, 0.0]),
+    )
+    assert sum(row["n"] for row in rows) == 2
+    assert sum(row["hits"] for row in rows) == 1
