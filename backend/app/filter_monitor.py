@@ -279,6 +279,7 @@ def build_filter_monitor_report(
         "before_filters": overall["before_filters"],
         "after_filters": overall["after_filters"],
         "vetoed_shadow": overall["vetoed_shadow"],
+        "observation_only": overall["observation_only"],
         "delta": overall["delta"],
         "verdict": overall["verdict"],
         "by_asset": by_asset,
