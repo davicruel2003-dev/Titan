@@ -1900,10 +1900,20 @@ class Store:
     def add_filter_observation(self, row: dict) -> int | None:
         """Persiste observação somente após validar preços e métricas numéricas."""
         try:
-            entry_close = float(row["entry_close"])
-            meta_score = None if row.get("meta_label_score") is None else float(row["meta_label_score"])
-            mtf_score = None if row.get("mtf_score") is None else float(row["mtf_score"])
-            cert_expectancy = None if row.get("cert_expectancy") is None else float(row["cert_expectancy"])
+            raw_entry_close = row["entry_close"]
+            if isinstance(raw_entry_close, bool):
+                raise ValueError("entry_close não pode ser booleano")
+            entry_close = float(raw_entry_close)
+            raw_scores = {
+                "meta_label_score": row.get("meta_label_score"),
+                "mtf_score": row.get("mtf_score"),
+                "cert_expectancy": row.get("cert_expectancy"),
+            }
+            if any(isinstance(value, bool) for value in raw_scores.values()):
+                raise ValueError("pontuações numéricas não podem ser booleanas")
+            meta_score = None if raw_scores["meta_label_score"] is None else float(raw_scores["meta_label_score"])
+            mtf_score = None if raw_scores["mtf_score"] is None else float(raw_scores["mtf_score"])
+            cert_expectancy = None if raw_scores["cert_expectancy"] is None else float(raw_scores["cert_expectancy"])
             def _integer_field(name: str, *, default: int | None = None) -> int:
                 raw = row.get(name, default)
                 if raw is None:
