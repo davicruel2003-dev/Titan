@@ -255,6 +255,11 @@ class AutoPaper:
             cert_lock=cert_lock,
             sniper_gate=sniper_gate,
             integrity_ok=integrity_ok,
+            entry_time_ms=(
+                int(candle_open_time_ms) + INTERVAL_MS["1m"]
+                if isinstance(candle_open_time_ms, Integral) and not isinstance(candle_open_time_ms, bool)
+                else None
+            ),
         )
         return {"settled": settled, "opened": opened}
 
@@ -278,6 +283,7 @@ class AutoPaper:
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
         integrity_ok: bool = False,
+        entry_time_ms: int | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
@@ -429,7 +435,7 @@ class AutoPaper:
                 "payout_source": "SUPOSTO_NAO_AUTENTICADO",
                 "payout_rate": ASSUMED_PAYOUT_RATE,
                 "payout_label": ASSUMED_PAYOUT_LABEL,
-                "opened_at_ms": now_ms,
+                "opened_at_ms": entry_time_ms if entry_time_ms is not None else now_ms,
                 "horizon": int(horizon) if int(horizon) > 0 else 1,
                 "entry_close": float(entry_close),
                 "interval": interval,
@@ -527,12 +533,15 @@ class AutoPaper:
                 or isinstance(horizon_raw, bool)
                 or not isinstance(horizon_raw, Integral)
                 or opened_raw < 0
-                or opened_raw % trade_bar != 0
+                or opened_raw % INTERVAL_MS["1m"] != 0
                 or horizon_raw <= 0
             ):
                 continue
+            # A entrada é o fechamento M1 efetivamente usado pelo scanner.
+            # Ela não precisa coincidir com o início do bloco M5/M15:
+            # o vencimento é contado a partir desse fechamento real.
             due_at_ms = opened_raw + horizon_raw * trade_bar
-            if candle_close_at_ms != due_at_ms:
+            if due_at_ms % INTERVAL_MS["1m"] != 0 or candle_close_at_ms != due_at_ms:
                 continue
             settled = self._settle_one(trade, exit_price, candle_close_at_ms)
             if settled is not None:
