@@ -1531,10 +1531,12 @@ class Store:
                     ),
                 )
                 sets = ", ".join(f"{key}=?" for key in keys)
-                self._conn.execute(
+                account_cur = self._conn.execute(
                     f"UPDATE paper_account SET {sets} WHERE id=1",
                     [account_fields.get(key) for key in keys],
                 )
+                if account_cur.rowcount != 1:
+                    raise RuntimeError("conta PAPER indisponível durante abertura")
                 audit_json = json.dumps(
                     {**audit_payload, "trade_id": int(cur.lastrowid)},
                     ensure_ascii=False, default=str, allow_nan=False,
@@ -1604,7 +1606,7 @@ class Store:
                         trade["horizon"], trade["entry_close"], trade["interval"],
                     ),
                 )
-                self._conn.execute(
+                account_cur = self._conn.execute(
                     """UPDATE experimental_account SET balance=?, stake=?, wins=?, losses=?, ties=?, status=?
                        WHERE id=1""",
                     (
@@ -1612,6 +1614,8 @@ class Store:
                         account_fields["losses"], account_fields["ties"], account_fields["status"],
                     ),
                 )
+                if account_cur.rowcount != 1:
+                    raise RuntimeError("conta experimental indisponível durante abertura")
                 audit_json = json.dumps(
                     {**audit_payload, "trade_id": int(cur.lastrowid)},
                     ensure_ascii=False, default=str, allow_nan=False,
