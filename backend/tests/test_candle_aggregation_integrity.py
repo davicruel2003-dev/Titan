@@ -20,6 +20,27 @@ def _m1(symbol: str, minute: int, price: float) -> Candle:
     )
 
 
+def test_contiguous_tail_revalidates_ohlcv_even_if_flags_are_true():
+    from app.candles import has_contiguous_tail
+
+    candles = [_m1("BTCUSDT.OTC", minute + 10, 100 + minute) for minute in range(3)]
+    candles[1].high = 1.0
+    candles[1].integrity_ok = True
+
+    assert not has_contiguous_tail(candles, "1m", 3)
+
+
+def test_contiguous_tail_rejects_candle_received_before_its_close():
+    from app.candles import has_contiguous_tail
+
+    candles = [_m1("BTCUSDT.OTC", minute + 20, 100 + minute) for minute in range(3)]
+    candles[2].received_at_ms = candles[2].open_time_ms + 30_000
+    candles[2].complete = True
+    candles[2].integrity_ok = True
+
+    assert not has_contiguous_tail(candles, "1m", 3)
+
+
 def test_aggregate_rejects_bucket_mixing_different_symbols():
     candles = [_m1("BTCUSDT.OTC", minute, 100 + minute) for minute in range(5)]
     candles[2] = _m1("ETHUSDT.OTC", 2, 200)
