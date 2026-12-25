@@ -81,7 +81,7 @@ def _rolling_min(x: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
-def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
+def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray, bar_ms: int = 60_000) -> np.ndarray:
     """Calcula features sem permitir que janelas atravessem lacunas de candles."""
     arrays = []
     try:
@@ -93,6 +93,8 @@ def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray,
             if arr.ndim != 1 or len(arr) != len(times):
                 raise ValueError("OHLCV deve ser unidimensional e alinhado aos timestamps")
             arrays.append(arr)
+        if isinstance(bar_ms, (bool, np.bool_)) or not isinstance(bar_ms, (int, np.integer)) or bar_ms <= 0:
+            return np.full((len(times), len(NAMES)), np.nan)
         if len(times) and (np.any(times < 0) or np.any(times > np.iinfo(np.int64).max)):
             return np.full((len(times), len(NAMES)), np.nan)
         prices_open, prices_high, prices_low, prices_close, volumes = arrays
@@ -115,11 +117,10 @@ def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray,
         delta = np.diff(times.astype(np.int64))
         if np.any(delta <= 0):
             return result
-        cadence, counts = np.unique(delta, return_counts=True)
-        expected = int(cadence[np.flatnonzero(counts == counts.max())[0]])
-        if expected <= 0:
-            return result
-        # Cada candle inválido também é uma quebra: nenhuma janela pode atravessá-lo.
+        # A cadência vem do timeframe do chamador; não inferir pelo padrão observado,
+        # pois uma série com muitos candles ausentes poderia parecer regular.
+        expected = int(bar_ms)
+        # Cada candle inválido ou intervalo diferente do timeframe também é uma quebra.
         boundaries = {0, len(times)}
         boundaries.update((np.flatnonzero(delta != expected) + 1).tolist())
         boundaries.update((np.flatnonzero(~valid)).tolist())
