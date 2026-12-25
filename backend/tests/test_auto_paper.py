@@ -623,3 +623,30 @@ def test_auto_settlement_rejects_malformed_observation_timestamp(tmp_path):
     ) == []
     assert store.open_auto_trades()
     assert store.auto_account()["balance"] == 20.0
+
+
+def test_auto_settlement_requires_integer_aligned_nonnegative_timestamps(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", now_ms=opened_at)
+    assert opened["opened"]["opened"] is True
+
+    invalid_events = [
+        (float(opened_at), opened_at + 60_000),
+        (opened_at + 1, opened_at + 60_000),
+        (opened_at, float(opened_at + 60_000)),
+        (opened_at, -1),
+        (-60_000, opened_at + 60_000),
+    ]
+    for candle_open, observed_at in invalid_events:
+        assert auto._settle_due(
+            "BTCUSDT.OTC",
+            110.0,
+            observed_at,
+            "1m",
+            candle_open_time_ms=candle_open,
+            integrity_ok=True,
+        ) == []
+        assert store.auto_account()["balance"] == 20.0
+        assert store.open_auto_trades()
