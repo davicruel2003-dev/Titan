@@ -48,10 +48,11 @@ def test_labels_require_contiguous_candles_across_the_full_horizon():
     assert np.isfinite(two_bars[2])
 
 
-def test_latest_probability_applies_timeframe_gap_validation(monkeypatch):
+@pytest.mark.parametrize("bar_ms", [60_000, 300_000, 900_000])
+def test_latest_probability_applies_timeframe_gap_validation(monkeypatch, bar_ms):
     n = 110
-    times = np.arange(n, dtype=np.int64) * 60_000
-    times[55:] += 60_000
+    times = np.arange(n, dtype=np.int64) * bar_ms
+    times[55:] += bar_ms
     values = np.linspace(100.0, 110.0, n)
     captured = {}
     monkeypatch.setattr(
@@ -64,7 +65,7 @@ def test_latest_probability_applies_timeframe_gap_validation(monkeypatch):
     monkeypatch.setattr(probability_module, "calibrated_at", capture)
 
     result = probability_module.latest_probability(
-        times, values, values, values, values, values, bar_ms=60_000
+        times, values, values, values, values, values, bar_ms=bar_ms
     )
 
     assert result == 0.5
