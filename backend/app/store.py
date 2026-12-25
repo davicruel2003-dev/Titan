@@ -1898,6 +1898,51 @@ class Store:
         return [dict(row) for row in rows]
 
     def add_filter_observation(self, row: dict) -> int | None:
+        """Persiste observação somente após validar preços e métricas numéricas."""
+        try:
+            raw_entry_close = row["entry_close"]
+            if isinstance(raw_entry_close, bool):
+                raise ValueError("entry_close não pode ser booleano")
+            entry_close = float(raw_entry_close)
+            raw_scores = {
+                "meta_label_score": row.get("meta_label_score"),
+                "mtf_score": row.get("mtf_score"),
+                "cert_expectancy": row.get("cert_expectancy"),
+            }
+            if any(isinstance(value, bool) for value in raw_scores.values()):
+                raise ValueError("pontuações numéricas não podem ser booleanas")
+            meta_score = None if raw_scores["meta_label_score"] is None else float(raw_scores["meta_label_score"])
+            mtf_score = None if raw_scores["mtf_score"] is None else float(raw_scores["mtf_score"])
+            cert_expectancy = None if raw_scores["cert_expectancy"] is None else float(raw_scores["cert_expectancy"])
+            def _integer_field(name: str, *, default: int | None = None) -> int:
+                raw = row.get(name, default)
+                if raw is None:
+                    raise ValueError(f"{name} ausente")
+                if isinstance(raw, bool):
+                    raise ValueError(f"{name} não pode ser booleano")
+                parsed = int(raw)
+                numeric = float(raw)
+                if not math.isfinite(numeric) or numeric != parsed:
+                    raise ValueError(f"{name} deve ser inteiro finito")
+                return parsed
+
+            decided_at_ms = _integer_field("decided_at_ms")
+            bucket_ms = _integer_field("bucket_ms")
+            horizon = _integer_field("horizon", default=1)
+            due_at_ms = _integer_field("due_at_ms")
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("campos numéricos da observação inválidos") from exc
+        if not math.isfinite(entry_close) or entry_close <= 0:
+            raise ValueError("preço de entrada da observação deve ser finito e positivo")
+        for field, value in (
+            ("meta_label_score", meta_score),
+            ("mtf_score", mtf_score),
+            ("cert_expectancy", cert_expectancy),
+        ):
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{field} da observação deve ser finito")
+        if decided_at_ms < 0 or bucket_ms < 0 or due_at_ms < 0 or horizon <= 0:
+            raise ValueError("timestamps e horizonte da observação devem ser válidos")
         with self._lock:
             cur = self._conn.execute(
                 """INSERT OR IGNORE INTO filter_observations (
@@ -1906,21 +1951,21 @@ class Store:
                     entry_close, horizon, due_at_ms, trade_id
                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    int(row["decided_at_ms"]),
-                    int(row["bucket_ms"]),
+                    decided_at_ms,
+                    bucket_ms,
                     str(row["symbol"]),
                     str(row["timeframe"]),
                     str(row["direction"]),
                     str(row["stage"]),
                     row.get("veto_reason"),
-                    None if row.get("meta_label_score") is None else float(row["meta_label_score"]),
-                    None if row.get("mtf_score") is None else float(row["mtf_score"]),
+                    meta_score,
+                    mtf_score,
                     row.get("regime_state"),
                     row.get("cert_positive"),
-                    None if row.get("cert_expectancy") is None else float(row["cert_expectancy"]),
-                    float(row["entry_close"]),
-                    int(row.get("horizon") or 1),
-                    int(row["due_at_ms"]),
+                    cert_expectancy,
+                    entry_close,
+                    horizon,
+                    due_at_ms,
                     None if row.get("trade_id") is None else int(row["trade_id"]),
                 ),
             )
