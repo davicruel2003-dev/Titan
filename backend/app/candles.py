@@ -215,7 +215,6 @@ class MinuteBuilder:
         self._discard_bucket: int | None = None
         self._last_event_time_ms: int | None = None
         self._last_bucket_ms: int | None = None
-        self._last_event_fingerprint: tuple | None = None
         # Reentregas idênticas podem chegar fora de ordem dentro do mesmo minuto.
         # Guardar fingerprints do balde inteiro evita somar volume duplicado.
         self._seen_event_fingerprints: set[tuple] = set()
@@ -300,7 +299,6 @@ class MinuteBuilder:
             cur["low"] = min(cur["low"], low_px)
             cur["close"] = close_px
             cur["volume"] += volume
-        self._last_event_fingerprint = fingerprint
         self._seen_event_fingerprints.add(fingerprint)
         self.last_update_accepted = True
         self._last_event_time_ms = event_time_ms
