@@ -17,7 +17,7 @@ def is_exact_due_candle(trade: dict, candle) -> bool:
         return False
     if str(trade.get("symbol") or "") != str(getattr(candle, "symbol", "")):
         return False
-    if str(getattr(candle, "source", "")).upper() != "LIVE_WS":
+    if str(getattr(candle, "source", "")).strip().upper() != "LIVE_WS":
         return False
     if not getattr(candle, "complete", False) or not getattr(candle, "integrity_ok", False):
         return False
