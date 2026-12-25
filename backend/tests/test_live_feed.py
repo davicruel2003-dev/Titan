@@ -207,3 +207,32 @@ def test_ws_send_failure_removes_tick_listener(tmp_path, monkeypatch):
                 pass
 
         assert app.state.hub._tick_listeners == []
+
+
+def test_minute_builder_deduplicates_replayed_event_after_another_same_timestamp_event():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    event_a = {
+        "time_ms": 1_700_000_040_500,
+        "open": 100.0,
+        "high": 101.0,
+        "low": 99.0,
+        "close": 100.2,
+        "volume": 2.0,
+    }
+    event_b = {
+        **event_a,
+        "high": 102.0,
+        "close": 100.8,
+        "volume": 3.0,
+    }
+
+    assert builder.update(event_a, 1_700_000_041_000) == []
+    assert builder.update(event_b, 1_700_000_041_100) == []
+    # A retransmissão de A chega depois de B, com timestamp idêntico.
+    assert builder.update(event_a, 1_700_000_041_200) == []
+
+    assert builder.current is not None
+    assert builder.current["volume"] == 5.0
+    assert builder.current["high"] == 102.0
+    assert builder.current["close"] == 100.8
+    assert builder.last_update_accepted is False
