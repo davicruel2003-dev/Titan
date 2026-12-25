@@ -16,6 +16,7 @@ from app.probability import (
     monte_carlo,
     MIN_LIVE_CALIBRATION_BARS,
     suggest,
+    suggestion_record_by_threshold,
     with_suggestion,
 )
 from app.safety import (
@@ -98,6 +99,20 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
     assert len(trades) == 10
     assert all(row["direction"] == "COMPRA" for row in trades)
     assert all(row["time_ms"] < 10 * 60_000 for row in trades)
+
+
+
+def test_walkforward_metrics_use_each_fold_threshold():
+    result = suggestion_record_by_threshold(
+        np.array([0.7, 0.7]),
+        np.array([1.0, 1.0]),
+        np.array([0.6, 0.8]),
+    )
+    assert result["n"] == 1
+    assert result["hits"] == 1
+    assert result["hit_rate"] == 1.0
+    assert result["threshold"] is None
+    assert result["threshold_mode"] == "por_fold"
 
 
 def test_suggestion_is_not_the_certified_signal():
