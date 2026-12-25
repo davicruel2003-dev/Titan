@@ -57,7 +57,7 @@ def test_latest_probability_applies_timeframe_gap_validation(monkeypatch, bar_ms
     captured = {}
     monkeypatch.setattr(
         probability_module, "causal_matrix",
-        lambda *_args: np.ones((n, len(probability_module.FEATURE_INDEX))),
+        lambda *_args, **_kwargs: np.ones((n, len(probability_module.FEATURE_INDEX))),
     )
     def capture(_X, y, _t, _method):
         captured["labels"] = y.copy()
