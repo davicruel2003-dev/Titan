@@ -25,12 +25,19 @@ def is_exact_due_candle(trade: dict, candle) -> bool:
         opened = int(trade["opened_at_ms"])
         horizon = int(trade["horizon"])
         candle_open = int(candle.open_time_ms)
-    except (KeyError, TypeError, ValueError, OverflowError):
+        received_at = int(candle.received_at_ms)
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
         return False
     if horizon <= 0 or opened < 0 or candle_open < 0:
         return False
+    close_at_ms = candle_open + 60_000
+    received_lag_ms = received_at - close_at_ms
+    # Mesma janela de frescor exigida pelo ledger PAPER: tolera pequeno
+    # adiantamento do relógio, mas rejeita feed excessivamente atrasado.
+    if not -5_000 <= received_lag_ms <= 120_000:
+        return False
     due_at_ms = opened + horizon * bar_ms
-    return candle_open + 60_000 == due_at_ms
+    return close_at_ms == due_at_ms
 
 
 class ExperimentalLedger:
