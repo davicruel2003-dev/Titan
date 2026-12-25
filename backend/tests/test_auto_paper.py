@@ -678,9 +678,9 @@ def test_auto_settlement_rejects_misaligned_or_invalid_persisted_entry_time(tmp_
     settled = auto._settle_due(
         "BTCUSDT.OTC",
         110.0,
-        1_700_000_060_000,
+        1_700_000_040_000,
         "1m",
-        candle_open_time_ms=1_700_000_000_000,
+        candle_open_time_ms=1_699_999_980_000,
         integrity_ok=True,
     )
     assert settled == []
