@@ -1,0 +1,36 @@
+import numpy as np
+
+from app.features import causal_matrix
+
+
+def test_causal_features_do_not_change_when_future_candles_change():
+    rng = np.random.default_rng(2026)
+    n = 240
+    cut = 160
+    times = 1_700_000_000_000 + np.arange(n, dtype=np.int64) * 60_000
+    close = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.002, n)))
+    open_ = np.concatenate(([close[0]], close[:-1]))
+    high = np.maximum(open_, close) * 1.001
+    low = np.minimum(open_, close) * 0.999
+    volume = rng.uniform(1.0, 10.0, n)
+
+    baseline = causal_matrix(times, open_, high, low, close, volume)
+
+    changed_open = open_.copy()
+    changed_high = high.copy()
+    changed_low = low.copy()
+    changed_close = close.copy()
+    changed_volume = volume.copy()
+    changed_close[cut:] *= np.linspace(1.5, 3.0, n - cut)
+    changed_open[cut:] *= np.linspace(1.4, 2.8, n - cut)
+    changed_high[cut:] *= 3.5
+    changed_low[cut:] *= 0.5
+    changed_volume[cut:] *= 100.0
+
+    changed = causal_matrix(
+        times, changed_open, changed_high, changed_low, changed_close, changed_volume
+    )
+
+    assert np.allclose(
+        baseline[:cut], changed[:cut], rtol=0.0, atol=0.0, equal_nan=True
+    )
