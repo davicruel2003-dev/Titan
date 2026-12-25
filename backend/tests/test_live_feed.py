@@ -304,3 +304,14 @@ def test_rest_historical_candle_rejects_non_integer_timestamps():
     candle = rest_candle(valid_row, "BTCUSDT.OTC", "1m", 1_700_000_101_000)
     assert candle.open_time_ms == 1_700_000_040_000
     assert candle.integrity_ok is True
+
+def test_ws_parser_rejects_non_object_price_payloads_without_raising():
+    import json
+
+    for payload in (None, [], "not-an-object", 42):
+        parsed = parse_ws_message(json.dumps({
+            "event": "symbol.price.update",
+            "payload": payload,
+        }))
+        assert parsed == {"kind": "error", "message": "payload de preço inválido"}
+\n
