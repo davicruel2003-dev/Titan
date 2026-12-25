@@ -402,7 +402,7 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
 def _holdout_predictions(X, y, times, dev_end, confirm_end, bar, method):
     cal_start = dev_end - 2 * DAY_MS
     tau_start = dev_end - DAY_MS
-    tr = (times < cal_start) & (times + HORIZON * bar < cal_start)
+    tr = (times < cal_start) & (times + (HORIZON + 1) * bar < cal_start)
     cal = purged_mask(times, cal_start, tau_start, HORIZON, bar, tau_start)
     te = (times >= dev_end) & (times < confirm_end) & (times + (HORIZON + 1) * bar < confirm_end) & np.isfinite(y)
     x_tr, y_tr = _rows(X, y, tr)
