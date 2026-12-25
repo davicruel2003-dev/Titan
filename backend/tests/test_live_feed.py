@@ -141,3 +141,40 @@ def test_ws_present_zero_volume_is_distinct_from_missing_volume():
     builder = MinuteBuilder("BTCUSDT.OTC")
     builder.update(parsed, 1_700_000_040_100)
     assert builder.last_update_accepted is True
+
+
+def test_minute_builder_discards_pre_disconnect_forming_bucket_after_reconnect():
+    builder = MinuteBuilder("BTCUSDT.OTC")
+    first_bucket = 1_700_000_040_000
+    first_tick = {
+        "time_ms": first_bucket + 5_000,
+        "open": 100.0,
+        "high": 101.0,
+        "low": 99.0,
+        "close": 100.5,
+        "volume": 2.0,
+    }
+
+    assert builder.update(first_tick, first_bucket + 6_000) == []
+    assert builder.current is not None
+    builder.discard_forming_after_disconnect()
+    assert builder.current is None
+
+    # Um tick atrasado da mesma M1 não pode reabrir a vela descartada.
+    delayed_tick = {**first_tick, "time_ms": first_bucket + 50_000, "close": 100.2}
+    assert builder.update(delayed_tick, first_bucket + 51_000) == []
+    assert builder.current is None
+
+    # Só um novo minuto pode iniciar uma nova barra após a reconexão.
+    next_tick = {
+        **first_tick,
+        "time_ms": first_bucket + 60_000,
+        "open": 100.5,
+        "high": 102.0,
+        "low": 100.0,
+        "close": 101.5,
+    }
+    assert builder.update(next_tick, first_bucket + 61_000) == []
+    assert builder.current is not None
+    assert builder.current["open_time_ms"] == first_bucket + 60_000
+    assert first_bucket in builder.gaps
