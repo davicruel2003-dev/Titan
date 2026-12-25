@@ -93,7 +93,9 @@ def parse_ws_message(raw: str) -> dict | None:
             or micro["low"] > min(micro["open"], micro["close"], micro["high"])
         ):
             return {"kind": "error", "message": "microbarra OHLC inconsistente"}
-        if micro["volume_present"] and (
+        if not micro["volume_present"]:
+            return {"kind": "error", "message": "microbarra sem volume; candle OHLCV incompleto"}
+        if (
             micro["volume"] is None
             or not math.isfinite(micro["volume"])
             or micro["volume"] < 0
