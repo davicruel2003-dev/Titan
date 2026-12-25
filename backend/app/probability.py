@@ -278,6 +278,20 @@ def _rows(X, y, mask):
 
 def calibrated_at(X: np.ndarray, y: np.ndarray, t: int, method: str = "platt") -> float:
     """p(alta) no índice t usando só rótulos que terminam antes de t."""
+    try:
+        X = np.asarray(X, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return 0.5
+    if (
+        X.ndim != 2
+        or y.ndim != 1
+        or X.shape[0] != y.shape[0]
+        or isinstance(t, (bool, np.bool_))
+        or not isinstance(t, (int, np.integer))
+        or not 0 <= t < len(y)
+    ):
+        return 0.5
     horizon_guard = np.arange(len(y)) + HORIZON < t
     train_pool = horizon_guard & _design(X, y)
     idx = np.where(train_pool)[0]
