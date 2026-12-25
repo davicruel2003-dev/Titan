@@ -144,3 +144,46 @@ def test_open_audit_records_the_committed_trade_id(tmp_path):
     audit = experimental_store.recent_audit("experimental_open", limit=1)[0]
     assert audit["payload"]["trade_id"] == opened["trade_id"]
     experimental_store.close()
+
+def _reject_account_update(store, table):
+    with store._lock:
+        store._conn.execute(
+            f"""CREATE TRIGGER reject_{table}_update
+                BEFORE UPDATE ON {table}
+                BEGIN SELECT RAISE(ABORT, 'account update unavailable'); END"""
+        )
+        store._conn.commit()
+
+
+def test_paper_open_rolls_back_when_account_update_fails(tmp_path):
+    store = Store(tmp_path / "paper-account-open.db")
+    engine = PaperEngine(store)
+    before = store.account()
+    _reject_account_update(store, "paper_account")
+    with pytest.raises(sqlite3.IntegrityError, match="account update unavailable"):
+        _paper_open(engine)
+    assert store.open_trades() == []
+    after = store.account()
+    assert after["balance"] == before["balance"]
+    assert after["exposure"] == before["exposure"]
+    assert store.recent_audit("paper_open") == []
+    store.close()
+
+
+def test_experimental_open_rolls_back_when_account_update_fails(tmp_path):
+    store = Store(tmp_path / "experimental-account-open.db")
+    ledger = ExperimentalLedger(store)
+    before = store.experimental_account()
+    _reject_account_update(store, "experimental_account")
+    with pytest.raises(sqlite3.IntegrityError, match="account update unavailable"):
+        ledger.try_open(
+            symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+            horizon=1, entry_close=100.0, interval="1m",
+            payout_profit_fraction=None, manual=True,
+        )
+    assert store.open_experimental() == []
+    after = store.experimental_account()
+    assert after["balance"] == before["balance"]
+    assert store.recent_audit("experimental_open") == []
+    store.close()
+
