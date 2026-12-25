@@ -448,7 +448,7 @@ class Hub:
         self.experimental.try_open(
             symbol=candle.symbol,
             direction=row["suggestion"],
-            now_ms=candle.received_at_ms,
+            now_ms=candle.open_time_ms + 60_000,
             horizon=int(row.get("horizon") or 1),
             entry_close=candle.close,
             interval=self.interval,
