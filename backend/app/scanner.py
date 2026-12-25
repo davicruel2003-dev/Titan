@@ -458,6 +458,9 @@ class Scanner:
             "threshold": threshold,
             "probs": probs,
             "enabled": enabled,
+            # Calcular sinais em modo sombra não autoriza PAPER:
+            # _finalize_one mantém toda abertura condicionada a enabled.
+            "observation_only": not enabled,
             "fresh": fresh,
             "price": price,
             "now_ms": int(now_ms),
@@ -597,6 +600,27 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
+        if not enabled and direction and price is not None and fresh and item.get("live_candle_ok"):
+            # Sinal prospectivo observado com Operar desligado. Nunca cria trade,
+            # nunca altera saldo e é separado dos ENTERED/vetos no relatório.
+            record_filter_observation(
+                hub.store,
+                decided_at_ms=int(item.get("entry_time_ms") or now_ms),
+                symbol=symbol,
+                timeframe=expiry or "1m",
+                direction=direction,
+                stage="OBSERVATION_ONLY",
+                veto_reason="modo de operação desligado; somente observação",
+                meta_label_score=meta_gate.get("meta_label_score"),
+                mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                regime_state=meta_gate.get("regime_state"),
+                cert_positive=cert_lock.get("certified_positive"),
+                cert_expectancy=cert_lock.get("backtest_expectancy"),
+                entry_close=price,
+                horizon=1,
+                trade_id=None,
+            )
+            reason = "observação sombra; Operar desligado"
         if enabled and market_closed and price is not None:
             record_filter_observation(
                 hub.store,
