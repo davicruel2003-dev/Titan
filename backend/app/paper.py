@@ -79,6 +79,7 @@ class PaperEngine:
         if not approved:
             return {"opened": False, "reason": "ativo sem vantagem comprovada — suspenso da operação"}
         account = self.store.account()
+        expected_account = dict(account)
         if account["status"] != "ATIVA":
             return {"opened": False, "reason": f"conta em {account['status']} — sem novas entradas"}
         if account["day_key"] != day_key:
@@ -124,11 +125,13 @@ class PaperEngine:
             },
             account,
             {"trade_id": None, "symbol": symbol, "direction": direction, "stake": stake, "payout_source": source},
+            expected_account=expected_account,
         )
         return {"opened": True, "trade_id": trade_id, "stake": stake, "payout_source": source}
 
     def settle(self, trade: dict, exit_close: float, now_ms: int, day_key: str) -> dict:
         account = self.store.account()
+        expected_account = dict(account)
         if account["day_key"] != day_key:
             account["day_key"] = day_key
             account["day_pnl"] = 0.0
@@ -174,5 +177,6 @@ class PaperEngine:
         self.store.settle_paper_trade_atomic(
             int(trade["id"]), result, pnl, float(account["balance"]), now_ms, account,
             {"trade_id": int(trade["id"]), "result": result, "pnl": pnl, "hypothetical": trade["payout_source"] == "HIPOTETICO"},
+            expected_account=expected_account,
         )
         return {"result": result, "pnl": pnl, "balance": account["balance"], "note": "PnL monetário só existe com payout hipotético marcado."}
