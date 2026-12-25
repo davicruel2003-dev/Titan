@@ -475,7 +475,7 @@ def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.nd
     gaps = np.diff(times)
     for step in range(horizon):
         valid &= gaps[step : step + len(valid)] == bar_ms
-    y[: len(valid)][~valid] = np.nan
+    y[np.flatnonzero(~valid)] = np.nan
     return y
 
 
