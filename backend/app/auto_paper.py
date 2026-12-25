@@ -379,7 +379,24 @@ class AutoPaper:
             valid_entry_price = entry_close is not None and math.isfinite(float(entry_close)) and float(entry_close) > 0
         except (TypeError, ValueError, OverflowError):
             valid_entry_price = False
-        if not fresh or not complete or not integrity_ok or source != "LIVE_WS" or not valid_entry_price:
+        entry_timestamp = now_ms if entry_time_ms is None else entry_time_ms
+        entry_timestamp_valid = (
+            entry_time_ms is None
+            or (
+                not isinstance(entry_timestamp, bool)
+                and isinstance(entry_timestamp, Integral)
+                and entry_timestamp >= 0
+                and entry_timestamp % INTERVAL_MS["1m"] == 0
+            )
+        )
+        if (
+            not fresh
+            or not complete
+            or not integrity_ok
+            or source != "LIVE_WS"
+            or not valid_entry_price
+            or not entry_timestamp_valid
+        ):
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
         if not certified and not has_live_probability:
@@ -435,7 +452,7 @@ class AutoPaper:
                 "payout_source": "SUPOSTO_NAO_AUTENTICADO",
                 "payout_rate": ASSUMED_PAYOUT_RATE,
                 "payout_label": ASSUMED_PAYOUT_LABEL,
-                "opened_at_ms": entry_time_ms if entry_time_ms is not None else now_ms,
+                "opened_at_ms": entry_timestamp,
                 "horizon": int(horizon) if int(horizon) > 0 else 1,
                 "entry_close": float(entry_close),
                 "interval": interval,
