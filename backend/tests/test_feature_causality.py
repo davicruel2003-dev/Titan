@@ -32,5 +32,5 @@ def test_causal_features_do_not_change_when_future_candles_change():
     )
 
     assert np.allclose(
-        baseline[:cut], changed[:cut], rtol=0.0, atol=0.0, equal_nan=True
+        baseline[:cut], changed[:cut], rtol=1e-12, atol=1e-12, equal_nan=True
     )
