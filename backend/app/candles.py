@@ -125,7 +125,15 @@ def has_contiguous_tail(candles: list[Candle], interval: str, count: int) -> boo
             return False
         if current.open_time_ms - previous.open_time_ms != bar:
             return False
-    return all(item.interval == interval and item.complete and item.integrity_ok for item in tail)
+    for item in tail:
+        if item.interval != interval or not item.complete or not item.integrity_ok:
+            return False
+        # Flags persistidos não substituem a validação dos dados e do horário
+        # efetivo de recebimento no momento em que a vela foi observada.
+        checked = check_integrity(item, now_ms=item.received_at_ms)
+        if not checked.complete or not checked.integrity_ok:
+            return False
+    return True
 
 
 def has_live_contiguous_tail(candles: list[Candle], interval: str, count: int) -> bool:
