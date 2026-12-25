@@ -44,3 +44,38 @@ def test_make_folds_omits_incomplete_final_test_window():
     # sequence must not produce a partial test fold.
     folds, _ = make_folds(0, 5 * DAY_MS, "1m")
     assert folds == []
+
+
+
+def test_freeze_on_prefix_uses_only_pre_end_purged_validation(monkeypatch):
+    import app.walkforward as walkforward
+
+    seen = {}
+
+    def fake_weights(dirs, labels, mask):
+        seen["cal"] = mask.copy()
+        return np.ones(dirs.shape[1], dtype=float)
+
+    def fake_tau(dirs, probs, weights, labels, mask, *_args, **_kwargs):
+        seen["tau"] = mask.copy()
+        return 0.6
+
+    monkeypatch.setattr(walkforward, "weights_from_hits", fake_weights)
+    monkeypatch.setattr(walkforward, "choose_tau", fake_tau)
+
+    times = np.array(
+        [0, DAY_MS, 2 * DAY_MS, 3 * DAY_MS - 60_000, 3 * DAY_MS, 4 * DAY_MS],
+        dtype=np.int64,
+    )
+    dirs = np.zeros((len(times), 3), dtype=float)
+    probs = np.full_like(dirs, 0.5)
+    labels = np.ones(len(times), dtype=float)
+
+    frozen = walkforward.freeze_on_prefix(
+        dirs, probs, labels, times, end_ms=3 * DAY_MS, interval="1m", horizon=1
+    )
+
+    assert frozen["tau"] == 0.6
+    assert np.flatnonzero(seen["cal"]).tolist() == [1]
+    # A label ending exactly at end_ms is purged; no confirm/promotion row is used.
+    assert np.flatnonzero(seen["tau"]).tolist() == [2]
