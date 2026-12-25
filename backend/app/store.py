@@ -403,8 +403,8 @@ class Store:
                 return True
             except sqlite3.IntegrityError:
                 existing = self._conn.execute(
-                    """SELECT content_sha256, source, received_at_ms
-                       FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?""",
+                    """SELECT * FROM candles
+                       WHERE symbol=? AND interval=? AND open_time_ms=?""",
                     (candle.symbol, candle.interval, candle.open_time_ms),
                 ).fetchone()
                 incoming_hash = candle.content_sha256()
