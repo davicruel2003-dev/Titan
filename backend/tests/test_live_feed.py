@@ -315,3 +315,33 @@ def test_ws_parser_rejects_non_object_price_payloads_without_raising():
         }))
         assert parsed == {"kind": "error", "message": "payload de preço inválido"}
 \n
+
+def test_ws_parser_rejects_numeric_overflow_without_raising():
+    import json
+
+    message = {
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "otc",
+            "time": 1_700_000_040_000,
+            "openPrice": 10 ** 10000,
+            "highPrice": 101,
+            "lowPrice": 99,
+            "closePrice": 100,
+            "volume": 1,
+        },
+    }
+    # JSON integer válido, mas grande demais para conversão float.
+    parsed = parse_ws_message(json.dumps(message))
+    assert parsed["kind"] == "error"
+    assert parsed["message"] == "microbarra incompleta"
+
+
+def test_rest_candle_rejects_non_object_rows():
+    import pytest
+
+    with pytest.raises(ValueError, match="linha histórica inválida"):
+        rest_candle([], "BTCUSDT.OTC", "1m", 1_700_000_101_000)
+\n
