@@ -98,3 +98,61 @@ def test_causal_features_reject_misaligned_ohlcv_arrays():
     matrix = causal_matrix(times, values[:-1], values, values, values, values)
     assert matrix.shape == (3, len(__import__("app.features", fromlist=["NAMES"]).NAMES))
     assert np.isnan(matrix).all()
+
+
+
+def test_causal_features_reset_after_invalid_ohlcv_bar():
+    n = 80
+    times = 1_700_000_000_000 + np.arange(n, dtype=np.int64) * 60_000
+    close = 100.0 + np.arange(n, dtype=float) * 0.1
+    open_ = close.copy()
+    high = close + 0.2
+    low = close - 0.2
+    volume = np.full(n, 5.0)
+    close[40] = np.nan
+
+    matrix = causal_matrix(times, open_, high, low, close, volume)
+
+    assert np.isnan(matrix[40]).all()
+    # The candle after the invalid row starts a fresh feature segment.
+    assert np.isnan(matrix[41, 0])
+    assert np.isnan(matrix[41, 5])
+    assert np.isnan(matrix[41, 8])
+    assert np.isfinite(matrix[51, 5])
+
+
+def test_causal_features_reject_impossible_ohlc_relationships():
+    n = 30
+    times = 1_700_000_000_000 + np.arange(n, dtype=np.int64) * 60_000
+    close = np.full(n, 100.0)
+    open_ = close.copy()
+    high = close + 1.0
+    low = close - 1.0
+    volume = np.full(n, 5.0)
+    high[12] = 99.0  # High below open/close.
+
+    matrix = causal_matrix(times, open_, high, low, close, volume)
+
+    assert np.isnan(matrix[12]).all()
+    assert np.isnan(matrix[13, 0])
+    assert np.isnan(matrix[13, 5])
+
+
+def test_causal_features_reject_negative_volume_and_timestamp_overflow():
+    n = 25
+    times = 1_700_000_000_000 + np.arange(n, dtype=np.int64) * 60_000
+    close = np.full(n, 100.0)
+    open_ = close.copy()
+    high = close + 1.0
+    low = close - 1.0
+    volume = np.full(n, 5.0)
+    volume[10] = -1.0
+
+    invalid_volume = causal_matrix(times, open_, high, low, close, volume)
+    assert np.isnan(invalid_volume[10]).all()
+    assert np.isnan(invalid_volume[11, 0])
+
+    huge_times = times.astype(np.uint64)
+    huge_times[0] = np.iinfo(np.uint64).max
+    overflow = causal_matrix(huge_times, open_, high, low, close, volume * 0 + 5.0)
+    assert np.isnan(overflow).all()
