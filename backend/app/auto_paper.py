@@ -484,7 +484,7 @@ class AutoPaper:
             not self.store.auto_enabled()
             or exit_close is None
             or candle_open_time_ms is None
-            or candle_source != "LIVE_WS"
+            or str(candle_source).strip().upper() != "LIVE_WS"
             or not complete
             or not integrity_ok
         ):

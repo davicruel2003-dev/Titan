@@ -414,7 +414,12 @@ class Scanner:
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
         # Entradas usam o último M1 fechado e íntegro; candle em formação é contexto, não preço de entrada.
         if price is not None:
-            settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
+            settle_due_filter_observations(
+                hub.store,
+                symbol=symbol,
+                exit_candles=frames_by_tf.get("1m") or [],
+                now_ms=int(now_ms),
+            )
         latest_m1 = (frames_by_tf.get("1m") or [])[-1] if frames_by_tf.get("1m") else None
         latest_close_at_ms = (
             int(latest_m1.open_time_ms) + 60_000 if latest_m1 is not None else None
@@ -458,6 +463,9 @@ class Scanner:
             "threshold": threshold,
             "probs": probs,
             "enabled": enabled,
+            # Calcular sinais em modo sombra não autoriza PAPER:
+            # _finalize_one mantém toda abertura condicionada a enabled.
+            "observation_only": not enabled,
             "fresh": fresh,
             "price": price,
             "now_ms": int(now_ms),
@@ -597,6 +605,27 @@ class Scanner:
             direction = None
         action = "SKIP"
         trade_id = None
+        if not enabled and direction and price is not None and fresh and item.get("live_candle_ok"):
+            # Sinal prospectivo observado com Operar desligado. Nunca cria trade,
+            # nunca altera saldo e é separado dos ENTERED/vetos no relatório.
+            record_filter_observation(
+                hub.store,
+                decided_at_ms=int(item.get("entry_time_ms") or now_ms),
+                symbol=symbol,
+                timeframe=expiry or "1m",
+                direction=direction,
+                stage="OBSERVATION_ONLY",
+                veto_reason="modo de operação desligado; somente observação",
+                meta_label_score=meta_gate.get("meta_label_score"),
+                mtf_score=(meta_gate.get("mtf_confluence") or {}).get("mtf_score"),
+                regime_state=meta_gate.get("regime_state"),
+                cert_positive=cert_lock.get("certified_positive"),
+                cert_expectancy=cert_lock.get("backtest_expectancy"),
+                entry_close=price,
+                horizon=1,
+                trade_id=None,
+            )
+            reason = "observação sombra; Operar desligado"
         if enabled and market_closed and price is not None:
             record_filter_observation(
                 hub.store,

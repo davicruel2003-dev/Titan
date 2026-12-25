@@ -8,6 +8,7 @@ liquidando o desfecho hipotético no vencimento com o preço real de fechamento 
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 from typing import Any
 
 from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE
@@ -66,23 +67,56 @@ def settle_due_filter_observations(
     store,
     *,
     symbol: str,
-    exit_close: float | None,
+    exit_candles: list,
     now_ms: int,
     timeframe: str | None = None,
     payout_rate: float = ASSUMED_PAYOUT_RATE,
 ) -> int:
-    """Liquida observações vencidas usando preço real da XGlobal. Impacto ZERO na banca."""
-    if exit_close is None:
+    """Liquida somente no candle M1 LIVE_WS íntegro que fecha no vencimento exato."""
+    if not exit_candles:
         return 0
+    exact_closes: dict[int, float] = {}
+    ambiguous_closes: set[int] = set()
+    for candle in exit_candles:
+        if (
+            getattr(candle, "symbol", None) != symbol
+            or getattr(candle, "interval", None) != "1m"
+            or str(getattr(candle, "source", "")).strip().upper() != "LIVE_WS"
+            or not getattr(candle, "complete", False)
+            or not getattr(candle, "integrity_ok", False)
+        ):
+            continue
+        try:
+            close_at_ms = int(candle.open_time_ms) + 60_000
+            received_lag_ms = int(candle.received_at_ms) - close_at_ms
+            close_value = float(candle.close)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            continue
+        if (
+            not -5_000 <= received_lag_ms <= 120_000
+            or not math.isfinite(close_value)
+            or close_value <= 0
+        ):
+            continue
+        if close_at_ms in exact_closes and exact_closes[close_at_ms] != close_value:
+            # Duas fontes/cópias discordantes para o mesmo fechamento:
+            # não escolher arbitrariamente um preço para pontuar a previsão.
+            ambiguous_closes.add(close_at_ms)
+            exact_closes.pop(close_at_ms, None)
+            continue
+        if close_at_ms not in ambiguous_closes:
+            exact_closes[close_at_ms] = close_value
+
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
     for obs in pending:
         if timeframe and obs.get("timeframe") != timeframe:
             continue
-        if int(now_ms) < int(obs["due_at_ms"]):
+        due_at_ms = int(obs["due_at_ms"])
+        if int(now_ms) < due_at_ms or due_at_ms not in exact_closes:
             continue
         entry = float(obs["entry_close"])
-        exit_val = float(exit_close)
+        exit_val = exact_closes[due_at_ms]
         if exit_val == entry:
             result = "EMPATE"
             pnl = 0.0
@@ -167,6 +201,7 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
     directional = [r for r in rows if r.get("stage") in ("ENTERED", "VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET")]
     entered = [r for r in directional if r.get("stage") == "ENTERED"]
     vetoed = [r for r in directional if r.get("stage") in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET")]
+    observation_only = [r for r in rows if r.get("stage") == "OBSERVATION_ONLY"]
     before_m = _metrics(directional)
     after_m = _metrics(entered)
     vetoed_m = _metrics(vetoed)
@@ -174,6 +209,7 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
         "before_filters": before_m,
         "after_filters": after_m,
         "vetoed_shadow": vetoed_m,
+        "observation_only": _metrics(observation_only),
         "delta": _delta(before_m, after_m, vetoed_m),
         "verdict": _verdict(before_m, after_m, vetoed_m),
     }

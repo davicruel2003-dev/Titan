@@ -368,3 +368,30 @@ def test_scanner_fails_closed_when_model_probability_is_non_finite(tmp_path):
     assert btc["p_up"] is None
     assert btc["verdict"] == "AGUARDAR"
     assert btc["state"] == "ESPERANDO"
+
+
+def test_scanner_records_shadow_candidates_when_operate_is_off_without_opening_trades(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now)
+    hub.last_rx["BTCUSDT.OTC"] = now
+
+    assert hub.auto.store.auto_enabled() is False
+    balance_before = hub.auto.store.auto_account()["balance"]
+    report = hub.scanner.scan(hub, now, force=True)
+
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["verdict"] == "COMPRA"
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "observação sombra; Operar desligado"
+    assert hub.store.open_auto_trades() == []
+    assert all(row["action"] != "ENTER" for row in hub.store.auto_decisions())
+    observations = hub.store.filter_observations(limit=20)
+    shadow = [row for row in observations if row["stage"] == "OBSERVATION_ONLY"]
+    assert len(shadow) == 1
+    assert shadow[0]["symbol"] == "BTCUSDT.OTC"
+    assert shadow[0]["direction"] == "COMPRA"
+    assert shadow[0]["result"] is None
+    assert hub.auto.store.auto_account()["balance"] == balance_before
+    assert REAL_ORDERS == 0
+    assert LIVE_EXECUTION == "DISABLED"

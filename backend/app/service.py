@@ -14,7 +14,7 @@ import numpy as np
 from .auto_paper import AutoPaper
 from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, has_live_contiguous_tail, session_day
 from .engine import decide
-from .experimental import ExperimentalLedger
+from .experimental import ExperimentalLedger, is_exact_due_candle
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
 from .protocol import INTERVAL_MS
@@ -31,6 +31,22 @@ SCAN_SLOW_S = 12
 KEEPALIVE_S = 600
 CANDLE_BACKFILL_TIMEOUT_S = 8.0
 CANDLE_BACKFILL_COOLDOWN_S = 30.0
+
+
+def is_valid_paper_settlement_candle(candle: Candle) -> bool:
+    """Somente M1 LIVE_WS íntegro e recebido dentro da janela operacional liquida PAPER."""
+    if getattr(candle, "interval", None) != "1m":
+        return False
+    if str(getattr(candle, "source", "")).strip().upper() != "LIVE_WS":
+        return False
+    if not getattr(candle, "complete", False) or not getattr(candle, "integrity_ok", False):
+        return False
+    try:
+        close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
+        received_lag_ms = int(candle.received_at_ms) - close_at_ms
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    return -5_000 <= received_lag_ms <= 120_000
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
@@ -434,9 +450,9 @@ class Hub:
         for trade in self.store.open_experimental():
             if trade["symbol"] != candle.symbol:
                 continue
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * bars.get(trade["interval"], 60_000)
-            if candle.received_at_ms >= due:
-                self.experimental.settle(trade, candle.close, candle.received_at_ms)
+            if is_exact_due_candle(trade, candle):
+                due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * bars.get(trade["interval"], 60_000)
+                self.experimental.settle(trade, candle.close, due)
         bar = bars.get(self.interval, 60_000)
         if (candle.open_time_ms + 60_000) % bar != 0:
             return
@@ -448,7 +464,7 @@ class Hub:
         self.experimental.try_open(
             symbol=candle.symbol,
             direction=row["suggestion"],
-            now_ms=candle.received_at_ms,
+            now_ms=candle.open_time_ms + 60_000,
             horizon=int(row.get("horizon") or 1),
             entry_close=candle.close,
             interval=self.interval,
@@ -456,7 +472,9 @@ class Hub:
         )
 
     def _settle_due(self, candle: Candle) -> None:
-        """Liquida PAPER somente no candle M1 cujo fechamento é o vencimento exato."""
+        """Liquida PAPER somente no candle M1 LIVE íntegro cujo fechamento é o vencimento exato."""
+        if not is_valid_paper_settlement_candle(candle):
+            return
         interval = (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m")
         interval_ms = INTERVAL_MS.get(interval)
         if interval_ms is None:
