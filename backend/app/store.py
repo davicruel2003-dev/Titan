@@ -402,6 +402,38 @@ class Store:
                 self._conn.commit()
                 return True
             except sqlite3.IntegrityError:
+                existing = self._conn.execute(
+                    """SELECT content_sha256, source, received_at_ms
+                       FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?""",
+                    (candle.symbol, candle.interval, candle.open_time_ms),
+                ).fetchone()
+                incoming_hash = candle.content_sha256()
+                if existing is not None and existing["content_sha256"] != incoming_hash:
+                    # Não sobrescrever silenciosamente uma vela já usada em análises.
+                    # Registrar divergência de proveniência/conteúdo para auditoria.
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (
+                            int(time.time() * 1000),
+                            "candle_content_conflict",
+                            json.dumps(
+                                {
+                                    "symbol": candle.symbol,
+                                    "interval": candle.interval,
+                                    "open_time_ms": candle.open_time_ms,
+                                    "stored_source": existing["source"],
+                                    "incoming_source": candle.source,
+                                    "stored_received_at_ms": existing["received_at_ms"],
+                                    "incoming_received_at_ms": candle.received_at_ms,
+                                    "stored_sha256": existing["content_sha256"],
+                                    "incoming_sha256": incoming_hash,
+                                },
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                        ),
+                    )
+                    self._conn.commit()
                 return False
 
     def candle_tip(self, symbol: str, interval: str = "1m") -> tuple[int, int]:
