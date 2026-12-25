@@ -8,7 +8,7 @@ from app.committee import classical_votes, rationale_for, stack_votes
 from app.safety import INSUFFICIENT
 
 UNLOCKED_PROB_THRESHOLD = 0.56
-UNLOCKED_CONSENSUS_THRESHOLD = 0.50
+UNLOCKED_CONSENSUS_THRESHOLD = 0.67
 
 
 def _last_vote(direction: float, prob: float, name: str, weight: float) -> dict:
@@ -34,12 +34,34 @@ def decide(
     allow_unlocked_paper: bool = False,
     market_closed: bool = False,
 ) -> dict:
+    if not np.isfinite(data_quality) or not 0.0 <= data_quality <= 1.0:
+        return _aguardar(symbol, "qualidade dos dados inválida — sinal bloqueado", 0.0, [])
     if market_closed:
         return _aguardar(symbol, "mercado fechado — ativo ignorado", data_quality, [])
+    try:
+        open_, high, low, close = (
+            np.asarray(values, dtype=float) for values in (open_, high, low, close)
+        )
+    except (TypeError, ValueError):
+        return _aguardar(symbol, "OHLC inválido — sinal bloqueado", data_quality, [])
+    arrays = (open_, high, low, close)
+    if any(values.ndim != 1 for values in arrays) or len({len(values) for values in arrays}) != 1:
+        return _aguardar(symbol, "estrutura OHLC inconsistente — sinal bloqueado", data_quality, [])
     if len(close) < 30:
         return _aguardar(symbol, "candles insuficientes para uma decisão causal", data_quality, [])
+    if any(not np.isfinite(values).all() for values in arrays):
+        return _aguardar(symbol, "OHLC contém valor não finito — sinal bloqueado", data_quality, [])
+    if any(np.any(values <= 0.0) for values in arrays):
+        return _aguardar(symbol, "OHLC contém preço não positivo — sinal bloqueado", data_quality, [])
+    if (
+        np.any(high < np.maximum(open_, close))
+        or np.any(low > np.minimum(open_, close))
+        or np.any(high < low)
+    ):
+        return _aguardar(symbol, "relações OHLC impossíveis — sinal bloqueado", data_quality, [])
     votes = classical_votes(open_, high, low, close)
-    names = list(votes)
+    # Volatilidade é filtro de regime derivado do momentum, não um voto direcional independente.
+    names = [name for name in votes if name != "volatilidade"]
     spec = asset_spec or {}
     weights_map = spec.get("weights") or {}
     weights = np.array([float(weights_map.get(name, 0.0)) for name in names])
@@ -50,29 +72,19 @@ def decide(
     approved = bool(spec.get("approved"))
     unlocked_mode = bool(allow_unlocked_paper and not approved)
     if unlocked_mode:
+        # Paper desbloqueado continua experimental: exige três votos e 67% de consenso.
         eff_weights = weights if float(weights.sum()) > 0 else np.ones(len(names), dtype=float)
-        last_dirs = dirs[:, -1]
-        last_probs = probs[:, -1]
-        active = (last_dirs != 0) & (eff_weights > 0)
-        if np.any(active):
-            w_eff = np.where(active, eff_weights, 0.0)
-            w_sum = float(w_eff.sum())
-            p_up = float(np.clip((w_eff * last_probs).sum() / w_sum, 0.0, 1.0))
-            w_up = float(np.where(active & (last_dirs > 0), eff_weights, 0.0).sum())
-            w_down = float(np.where(active & (last_dirs < 0), eff_weights, 0.0).sum())
-            consensus = float(max(w_up, w_down) / w_sum)
-            majority_up = w_up >= w_down
-            p_down = 1.0 - p_up
-            if majority_up and p_up >= UNLOCKED_PROB_THRESHOLD and consensus >= UNLOCKED_CONSENSUS_THRESHOLD:
-                signal = "COMPRA"
-            elif (not majority_up) and p_down >= UNLOCKED_PROB_THRESHOLD and consensus >= UNLOCKED_CONSENSUS_THRESHOLD:
-                signal = "VENDA"
-            else:
-                signal = "AGUARDAR"
-        else:
-            p_up = 0.5
-            consensus = 0.0
-            signal = "AGUARDAR"
+        chair = chair_arrays(
+            dirs[:, -1:],
+            probs[:, -1:],
+            eff_weights,
+            tau=UNLOCKED_PROB_THRESHOLD - 0.5,
+            quorum=UNLOCKED_CONSENSUS_THRESHOLD,
+            min_voters=3,
+        )
+        signal = str(chair["signal"][0])
+        p_up = float(chair["p_up"][0])
+        consensus = float(chair["consensus"][0])
         shown_weights = eff_weights
     else:
         chair = chair_arrays(dirs[:, -1:], probs[:, -1:], weights, tau)
@@ -84,6 +96,23 @@ def decide(
         _last_vote(float(dirs[i, -1]), float(probs[i, -1]), names[i], float(shown_weights[i]))
         for i in range(len(names))
     ]
+    high_volatility = bool(
+        votes["volatilidade"][0][-1] == 0 and votes["momentum"][0][-1] != 0
+    )
+    listed.append(
+        {
+            "member": "volatilidade",
+            "direction": "ABSTÉM",
+            "p_up": 0.5,
+            "weight": 0.0,
+            "filter_state": "ALTA" if high_volatility else "NORMAL",
+            "rationale": (
+                "filtro de regime de alta volatilidade; não conta como voto independente"
+                if high_volatility
+                else "filtro de volatilidade normal; não conta como voto independente"
+            ),
+        }
+    )
     listed.append(
         {
             "member": "ollama",
@@ -107,6 +136,9 @@ def decide(
     if data_quality < 0.70:
         signal = "AGUARDAR"
         reason = "dados atrasados ou incompletos — sinal bloqueado"
+    elif high_volatility:
+        signal = "AGUARDAR"
+        reason = "volatilidade acima do limite do regime — sinal bloqueado"
     elif unlocked_mode:
         reason = (
             f"Modo Operação Liberada (Paper — sem trava de certificação) · "

@@ -6,7 +6,8 @@ import numpy as np
 
 from .stats import wilson_interval
 
-CLASSICAL = ("tendencia", "candle", "momentum", "volatilidade", "suporte_resistencia", "pullback")
+# Votos direcionais independentes; volatilidade permanece filtro de regime separado.
+CLASSICAL = ("tendencia", "candle", "momentum", "suporte_resistencia", "pullback")
 
 
 def _sign_to_p(direction: np.ndarray, strength: np.ndarray) -> np.ndarray:
@@ -127,17 +128,30 @@ def chair_arrays(
     quorum: float = 0.67,
     min_voters: int = 3,
 ) -> dict[str, np.ndarray]:
-    w = weights.reshape(-1, 1)
-    active = (dirs != 0) & (w > 0)
+    dirs = np.asarray(dirs, dtype=float)
+    probs = np.asarray(probs, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    if dirs.ndim != 2 or probs.shape != dirs.shape or weights.ndim != 1 or len(weights) != dirs.shape[0]:
+        raise ValueError("committee arrays have inconsistent shapes")
+    # Invalid model outputs are abstentions, never votes or confidence.
+    valid = (
+        np.isfinite(dirs) & np.isin(dirs, (-1.0, 0.0, 1.0))
+        & np.isfinite(probs) & (probs >= 0.0) & (probs <= 1.0)
+    )
+    safe_dirs = np.where(valid, dirs, 0.0)
+    safe_probs = np.where(valid, probs, 0.5)
+    safe_weights = np.where(np.isfinite(weights) & (weights > 0.0), weights, 0.0)
+    w = safe_weights.reshape(-1, 1)
+    active = (safe_dirs != 0) & valid & (w > 0)
     w_eff = np.where(active, w, 0.0)
     w_sum = w_eff.sum(axis=0)
-    w_up = np.where(active & (dirs > 0), w, 0.0).sum(axis=0)
-    w_down = np.where(active & (dirs < 0), w, 0.0).sum(axis=0)
+    w_up = np.where(active & (safe_dirs > 0), w, 0.0).sum(axis=0)
+    w_down = np.where(active & (safe_dirs < 0), w, 0.0).sum(axis=0)
     voters = active.sum(axis=0)
     side = np.where(w_up >= w_down, 1, -1)
     agree = np.maximum(w_up, w_down)
     consensus = np.divide(agree, w_sum, out=np.zeros_like(w_sum), where=w_sum > 0)
-    p_up = np.divide((w_eff * probs).sum(axis=0), w_sum, out=np.full_like(w_sum, 0.5, dtype=float), where=w_sum > 0)
+    p_up = np.divide((w_eff * safe_probs).sum(axis=0), w_sum, out=np.full_like(w_sum, 0.5, dtype=float), where=w_sum > 0)
     lean = np.where(p_up >= 0.5, 1, -1)
     take = (voters >= min_voters) & (consensus >= quorum) & (np.abs(p_up - 0.5) >= tau) & (w_sum > 0) & (lean == side)
     signal = np.full(dirs.shape[1], "AGUARDAR", dtype=object)

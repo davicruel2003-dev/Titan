@@ -26,6 +26,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE
+from .protocol import INTERVAL_MS
 from .safety import (
     EXTERNAL_FALLBACKS_DISABLED,
     LIVE_EXECUTION,
@@ -54,7 +55,7 @@ def _fit_cached_meta_model(
 ) -> tuple[StandardScaler, LogisticRegression]:
     """Reutiliza o modelo apenas quando features, rótulos e hiperparâmetros são idênticos."""
     digest = hashlib.sha256()
-    digest.update(b"meta-logreg-l2-alpha5.0-maxiter300-rs42-v1\\0")
+    digest.update(b"meta-logreg-l2-alpha5.0-maxiter300-rs42-v3\\0")
     digest.update(np.asarray(X_tr.shape, dtype=np.int64).tobytes())
     digest.update(np.asarray(y_tr.shape, dtype=np.int64).tobytes())
     digest.update(np.ascontiguousarray(X_tr, dtype=np.float64).tobytes())
@@ -372,6 +373,7 @@ def _fit_online_meta_prob(
     rec_wr: float,
     streak: float,
     now_ms: int,
+    bar_ms: int = 60_000,
 ) -> tuple[float | None, bool]:
     """Treina LogisticRegression L2 causal em barras históricas fechadas (< n-1, zero lookahead)."""
     ts, open_, high, low, close = _extract_ohlc(frames)
@@ -393,7 +395,7 @@ def _fit_online_meta_prob(
     y_rows = []
     for i in range(18, n - 2):
         s_i = 1 if ema5[i] > ema15[i] else (-1 if ema5[i] < ema15[i] else 0)
-        if s_i == 0:
+        if s_i == 0 or int(ts[i + 1]) - int(ts[i]) != int(bar_ms):
             continue
         br = max(float(high[i] - low[i]), 1e-12)
         uw = float(high[i] - max(open_[i], close[i])) / br
@@ -502,7 +504,10 @@ def evaluate_meta_label(
             "payout_seal": PAYOUT_SEAL,
         }
 
-    model_prob, warmup = _fit_online_meta_prob(primary_frames, direction or "", mtf["mtf_score"], rec_wr, streak, now_ms)
+    model_prob, warmup = _fit_online_meta_prob(
+        primary_frames, direction or "", mtf["mtf_score"], rec_wr, streak, now_ms,
+        bar_ms=INTERVAL_MS.get(primary_interval, 60_000),
+    )
     base_p = float(primary_prob) if primary_prob is not None else 0.55
     base_p = max(base_p, 1.0 - base_p) if primary_prob is not None else 0.55
 
@@ -577,7 +582,7 @@ def evaluate_certification_lock(
     Se a expectativa histórica não for claramente positiva (EV > 0 com guarda de amostra),
     veta a entrada com CERT_LOCK.
     """
-    _t, _o, _h, _l, close = _extract_ohlc(frames)
+    times, _o, _h, _l, close = _extract_ohlc(frames)
     n = len(close)
     if n < 20:
         return {
@@ -603,7 +608,10 @@ def evaluate_certification_lock(
     wins = 0
     total = 0
     # Estritamente causal: decide em i, avalia em i+1, com i+1 <= n-2 (nunca usa barra atual n-1)
+    bar_ms = INTERVAL_MS.get(timeframe, 60_000)
     for i in range(15, n - 2):
+        if int(times[i + 1]) - int(times[i]) != int(bar_ms):
+            continue
         if ema5[i] > ema15[i] and rsi14[i] >= 50.0:
             side = 1
         elif ema5[i] < ema15[i] and rsi14[i] <= 50.0:

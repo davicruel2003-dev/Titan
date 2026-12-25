@@ -8,6 +8,7 @@ on:
       - audit/corrections-auth-export-live-probabilities-2026-12-21
       - audit/candle-settlement-mainline-2026-12-21
       - audit/backfill-repair-history-continuity-2026-12-21
+      - audit/accuracy-calibration-mainline-2026-12-22
   pull_request:
     types: [opened, synchronize, reopened]
     branches:

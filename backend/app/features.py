@@ -166,16 +166,33 @@ def chart_channels(matrix: np.ndarray) -> np.ndarray:
     return matrix[:, cols]
 
 
-def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
-    """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
+def vertical_labels(
+    close: np.ndarray,
+    horizon: int,
+    *,
+    times: np.ndarray | None = None,
+    bar_ms: int | None = None,
+) -> np.ndarray:
+    """Rótulo t+h; quando há timestamps, rejeita qualquer horizonte que atravesse lacunas."""
     close = np.asarray(close, dtype=float)
     y = np.full(len(close), np.nan)
     if horizon <= 0 or len(close) <= horizon:
         return y
+    valid = np.ones(len(close) - horizon, dtype=bool)
+    if times is not None:
+        stamps = np.asarray(times, dtype=np.int64)
+        if stamps.ndim != 1 or len(stamps) != len(close) or bar_ms is None or int(bar_ms) <= 0:
+            return y
+        for offset in range(horizon):
+            gaps = stamps[offset + 1 : len(close) - horizon + offset + 1] - stamps[
+                offset : len(close) - horizon + offset
+            ]
+            valid &= gaps == int(bar_ms)
     future = close[horizon:]
     base = close[:-horizon]
     diff = future - base
-    y[:-horizon] = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    labels = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    y[:-horizon] = np.where(valid, labels, np.nan)
     return y
 
 

@@ -80,7 +80,7 @@ def _gbm_fill(dirs, probs, names, x, y, times, interval, horizon, row_index: int
         probs[row_index, region] = pred
         dirs[row_index, region] = np.where(pred >= 0.55, 1, np.where(pred <= 0.45, -1, 0))
     # Modelo do holdout: treinado só antes do fim do desenvolvimento.
-    prefix = (times < dev_end) & usable
+    prefix = (times + horizon * bar < dev_end) & usable
     if int(prefix.sum()) >= 80 and len(np.unique(y[prefix])) > 1:
         idx = np.where(prefix)[0][-int(PROTOCOL["max_neural_rows"]) :]
         lo, hi = winsorize_fit(x, prefix)
@@ -101,7 +101,13 @@ def _neural_member(spec, channels, y, times, interval, horizon):
     finite = np.isfinite(channels).all(axis=1)
     t0, dev_end, _c, _t1 = split_bounds(times)
     train_end = t0 + int(0.25 * (dev_end - t0))
-    train_idx = np.where((times < train_end) & finite & np.isfinite(y) & (np.arange(n) >= seq - 1))[0]
+    label_horizon_ms = int(horizon) * INTERVAL_MS[interval]
+    train_idx = np.where(
+        (times + label_horizon_ms < train_end)
+        & finite
+        & np.isfinite(y)
+        & (np.arange(n) >= seq - 1)
+    )[0]
     train_idx = train_idx[-int(PROTOCOL["max_neural_rows"]) :]
     bundle = train_neural(spec, np.nan_to_num(channels, nan=0.0), y, train_idx)
     if not bundle.get("ok"):
@@ -126,8 +132,18 @@ def search_architectures(channels, y, times) -> dict:
     if len(idx) < 200:
         return {"winner": None, "rows": [], "reason": "amostra de busca insuficiente"}
     cut = int(len(idx) * 0.7)
-    train_idx = idx[:cut][-int(PROTOCOL["max_neural_rows"]) :]
+    train_idx = idx[:cut]
     val_idx = idx[cut:]
+    if len(val_idx):
+        label_horizon_ms = (
+            int(PROTOCOL["neural_search_horizon"])
+            * INTERVAL_MS[PROTOCOL["neural_search_timeframe"]]
+        )
+        # Purga os rótulos de treino cujo preço de saída alcança a validação.
+        train_idx = train_idx[
+            times[train_idx] + label_horizon_ms < int(times[val_idx[0]])
+        ]
+    train_idx = train_idx[-int(PROTOCOL["max_neural_rows"]) :]
     rows = []
     filled = np.nan_to_num(channels, nan=0.0)
     for spec in NEURAL_GRID:
@@ -159,7 +175,7 @@ def main() -> None:
     if "BTCUSDT.OTC_t" in npz.files:
         bt, bo, bh, bl, bc, bv = (npz[f"BTCUSDT.OTC_{k}"] for k in "tohlcv")
         rt, ro, rh, rl, rc, rv = resample(bt, bo, bh, bl, bc, bv, "5m")
-        y = vertical_labels(rc, int(PROTOCOL["neural_search_horizon"]))
+        y = vertical_labels(rc, int(PROTOCOL["neural_search_horizon"]), times=rt, bar_ms=INTERVAL_MS["5m"])
         matrix = causal_matrix(rt, ro, rh, rl, rc, rv)
         neural_search = search_architectures(chart_channels(matrix), y, rt)
         winner = neural_search.get("winner")
@@ -186,7 +202,7 @@ def main() -> None:
             x = causal_matrix(rt, ro, rh, rl, rc, rv)
             channels = chart_channels(x)
             for horizon in PROTOCOL["horizons"]:
-                y = vertical_labels(rc, horizon)
+                y = vertical_labels(rc, horizon, times=rt, bar_ms=INTERVAL_MS[interval])
                 names = list(CLASSICAL)
                 dirs, probs = stack_votes(votes, names)
                 base = walk_forward(dirs, probs, y, rt, interval, horizon)

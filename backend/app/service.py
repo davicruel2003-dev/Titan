@@ -686,36 +686,59 @@ class Hub:
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
-        gap = 15 if self.page_open() else 60
-        if time.monotonic() - self._last_live_score < gap:
-            return
-        symbol = ASSETS[self._score_i % len(ASSETS)]
-        self._score_i += 1
-        tip = self.store.candle_tip(symbol, "1m")
-        if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
-            return
-        self._last_live_score = time.monotonic()
-        self._scored_tip[symbol] = tip
-        try:
-            frames = self._frames(symbol, "1m")
-            if len(frames) < 80:
-                return
-            row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
-            p_up = latest_probability(
-                np.array([c.open_time_ms for c in frames]),
-                np.array([c.open for c in frames]),
-                np.array([c.high for c in frames]),
-                np.array([c.low for c in frames]),
-                np.array([c.close for c in frames]),
-                np.array([c.volume for c in frames]),
-                row.get("method") or "platt",
-            )
-            key = (symbol, "1m")
-            self._live_p[key] = float(p_up)
-            self._live_p_at[key] = int(time.time() * 1000)
+        """Atualiza todas as probabilidades cujo candle M1 mudou, sem deixar ativos na fila por minutos."""
+        updated = False
+        for symbol in ASSETS:
+            try:
+                tip = self.store.candle_tip(symbol, "1m")
+                if tip[0] < 80 or self._scored_tip.get(symbol) == tip:
+                    continue
+                frames = self._frames(symbol, "1m")
+                if len(frames) < 80:
+                    continue
+                row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
+                method = row.get("method") or "platt"
+                p_up = float(latest_probability(
+                    np.array([c.open_time_ms for c in frames]),
+                    np.array([c.open for c in frames]),
+                    np.array([c.high for c in frames]),
+                    np.array([c.low for c in frames]),
+                    np.array([c.close for c in frames]),
+                    np.array([c.volume for c in frames]),
+                    method,
+                ))
+                if not np.isfinite(p_up) or not 0.0 <= p_up <= 1.0:
+                    raise ValueError("probabilidade ao vivo fora do intervalo válido")
+                self._scored_tip[symbol] = tip
+                key = (symbol, "1m")
+                self._live_p[key] = p_up
+                self._live_p_at[key] = int(time.time() * 1000)
+                self._audit_safely(
+                    "live_probability_scored",
+                    {
+                        "symbol": symbol,
+                        "interval": "1m",
+                        "method": method,
+                        "p_up": round(p_up, 6),
+                        "sample_count": len(frames),
+                        "last_open_time_ms": int(frames[-1].open_time_ms),
+                    },
+                )
+                logging.getLogger("titan.probability").info(
+                    "titan_event=live_probability_scored symbol=%s interval=1m p_up=%.6f samples=%s",
+                    symbol, p_up, len(frames),
+                )
+                updated = True
+            except Exception as exc:
+                self._audit_safely(
+                    "live_probability_scoring_error",
+                    {"symbol": symbol, "interval": "1m", "error": type(exc).__name__},
+                )
+                logging.getLogger("titan.probability").exception(
+                    "titan_event=live_probability_scoring_error symbol=%s", symbol
+                )
+        if updated:
             self._prob_cache.clear()
-        except Exception:
-            return
 
     async def scan_forever(self) -> None:
         while not self._stop_scan:
@@ -937,7 +960,7 @@ class Hub:
             if len(frames) < 30:
                 continue
             quality, _fresh = self._quality(symbol)
-            eff_quality = max(quality, 0.75) if len(frames) >= 30 else quality
+            eff_quality = quality
             dec = decide(
                 symbol,
                 np.array([c.open for c in frames]),
