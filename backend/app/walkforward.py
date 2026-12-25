@@ -125,7 +125,7 @@ def apply_frozen(dirs, probs, y, times, start_ms: int, end_ms: int, frozen: dict
     mask = (
         (times >= start_ms)
         & (times < end_ms)
-        & (times + horizon * bar < end_ms)
+        & (times + (horizon + 1) * bar < end_ms)
         & np.isfinite(y)
     )
     pred = chair_arrays(
