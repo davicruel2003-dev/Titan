@@ -37,7 +37,7 @@ def is_valid_paper_settlement_candle(candle: Candle) -> bool:
     """Somente M1 LIVE_WS íntegro e recebido dentro da janela operacional liquida PAPER."""
     if getattr(candle, "interval", None) != "1m":
         return False
-    if str(getattr(candle, "source", "")).upper() != "LIVE_WS":
+    if str(getattr(candle, "source", "")).strip().upper() != "LIVE_WS":
         return False
     if not getattr(candle, "complete", False) or not getattr(candle, "integrity_ok", False):
         return False
