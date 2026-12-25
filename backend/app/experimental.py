@@ -15,6 +15,8 @@ def is_exact_due_candle(trade: dict, candle) -> bool:
     bar_ms = interval_ms.get(str(trade.get("interval")))
     if bar_ms is None or getattr(candle, "interval", None) != "1m":
         return False
+    if str(trade.get("symbol") or "") != str(getattr(candle, "symbol", "")):
+        return False
     if not getattr(candle, "complete", False) or not getattr(candle, "integrity_ok", False):
         return False
     try:
