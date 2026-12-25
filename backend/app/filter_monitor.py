@@ -40,9 +40,21 @@ def record_filter_observation(
         return None
     if isinstance(entry_close, bool):
         raise ValueError("preço de entrada da observação não pode ser booleano")
+    try:
+        entry_value = float(entry_close)
+        if not math.isfinite(entry_value) or entry_value <= 0:
+            raise ValueError("preço de entrada da observação deve ser finito e positivo")
+        if isinstance(decided_at_ms, bool) or int(decided_at_ms) != float(decided_at_ms):
+            raise ValueError("timestamp da observação deve ser inteiro")
+        if isinstance(horizon, bool) or int(horizon) != float(horizon) or int(horizon) <= 0:
+            raise ValueError("horizonte da observação deve ser inteiro positivo")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("preço, timestamp ou horizonte da observação inválido") from exc
     bar_ms = INTERVAL_MS.get(timeframe, 60_000)
-    bucket_ms = int(decided_at_ms) - (int(decided_at_ms) % bar_ms)
-    due_at_ms = int(decided_at_ms) + max(1, int(horizon)) * bar_ms
+    decided_at_ms = int(decided_at_ms)
+    horizon = int(horizon)
+    bucket_ms = decided_at_ms - (decided_at_ms % bar_ms)
+    due_at_ms = decided_at_ms + horizon * bar_ms
     return store.add_filter_observation(
         {
             "decided_at_ms": int(decided_at_ms),
@@ -57,8 +69,8 @@ def record_filter_observation(
             "regime_state": regime_state,
             "cert_positive": None if cert_positive is None else (1 if cert_positive else 0),
             "cert_expectancy": cert_expectancy,
-            "entry_close": float(entry_close),
-            "horizon": max(1, int(horizon)),
+            "entry_close": entry_value,
+            "horizon": horizon,
             "due_at_ms": due_at_ms,
             "trade_id": trade_id,
         }
