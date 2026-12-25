@@ -1,3 +1,6 @@
+import os
+import stat
+
 import pytest
 
 from app.candles import Candle, check_integrity
@@ -22,6 +25,7 @@ def test_backup_to_is_consistent_and_restorable(tmp_path):
 
     assert result["integrity"] == "ok"
     assert result["size_bytes"] > 0
+    assert stat.S_IMODE(os.stat(result["path"]).st_mode) & 0o077 == 0
     assert len(result["sha256"]) == 64
     restored = Store(result["path"])
     try:
