@@ -1017,6 +1017,7 @@ def test_store_rejects_invalid_open_trade_payloads_before_mutation(tmp_path):
         {"opened_at_ms": True},
         {"opened_at_ms": -1},
         {"opened_at_ms": 1.5},
+        {"opened_at_ms": 1_700_000_000_001},
         {"horizon": True},
         {"horizon": 0},
         {"horizon": 1.5},
