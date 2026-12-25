@@ -251,6 +251,16 @@ def _choose_method(x_train, y_train, x_cal, y_cal, x_tau, y_tau) -> str:
 
 
 def _choose_tau(prob: np.ndarray, y: np.ndarray) -> float:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return FALLBACK_TAU
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        return FALLBACK_TAU
+    valid = np.isfinite(prob) & (prob >= 0.0) & (prob <= 1.0)
+    valid &= np.isfinite(y) & np.isin(y, (0.0, 1.0))
+    prob, y = prob[valid], y[valid]
     best_tau = FALLBACK_TAU
     best_lb = -1.0
     found = False
