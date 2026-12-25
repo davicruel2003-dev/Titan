@@ -474,7 +474,9 @@ def build_app(store: Store | None = None) -> FastAPI:
                     )
                     continue
                 await socket.send_json(event)
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            # O cliente pode fechar entre o heartbeat e o envio do próximo tick.
+            # Encerra somente esta conexão; a remoção do listener ocorre no finally.
             return
         finally:
             hub.remove_tick_listener(listener)
