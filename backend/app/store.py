@@ -1525,16 +1525,20 @@ class Store:
                     current = self._conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
                     if current is None or any(current[key] != expected_account.get(key) for key in keys):
                         raise RuntimeError("conta PAPER mudou durante a preparação da abertura")
+                session_row = self._conn.execute(
+                    "SELECT id FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                session_id = None if session_row is None else int(session_row["id"])
                 cur = self._conn.execute(
                     """INSERT INTO paper_trades (
                         decision_id, symbol, direction, stake, payout_source, payout_rate,
-                        result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, session_id
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         trade.get("decision_id"), trade["symbol"], trade["direction"], trade["stake"],
                         trade["payout_source"], trade.get("payout_rate"), trade.get("result"),
                         trade.get("pnl"), trade.get("balance_after"), trade["opened_at_ms"],
-                        trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
+                        trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"], session_id,
                     ),
                 )
                 sets = ", ".join(f"{key}=?" for key in keys)
@@ -1615,22 +1619,32 @@ class Store:
                     current is None or any(current[key] != expected_account.get(key) for key in account_keys)
                 ):
                     raise RuntimeError("conta experimental mudou durante a preparação da abertura")
-                duplicate = self._conn.execute(
-                    "SELECT 1 FROM experimental_trades WHERE symbol=? AND result IS NULL LIMIT 1",
-                    (trade["symbol"],),
+                session_row = self._conn.execute(
+                    "SELECT id FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
                 ).fetchone()
+                session_id = None if session_row is None else int(session_row["id"])
+                if session_id is None:
+                    duplicate = self._conn.execute(
+                        "SELECT 1 FROM experimental_trades WHERE symbol=? AND result IS NULL AND session_id IS NULL LIMIT 1",
+                        (trade["symbol"],),
+                    ).fetchone()
+                else:
+                    duplicate = self._conn.execute(
+                        "SELECT 1 FROM experimental_trades WHERE symbol=? AND result IS NULL AND session_id=? LIMIT 1",
+                        (trade["symbol"], session_id),
+                    ).fetchone()
                 if duplicate is not None:
                     raise RuntimeError("já existe sugestão experimental aberta neste ativo")
                 cur = self._conn.execute(
                     """INSERT INTO experimental_trades (
                         symbol, direction, stake, payout_source, payout_rate, result, pnl, balance_after,
-                        opened_at_ms, closed_at_ms, horizon, entry_close, interval
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        opened_at_ms, closed_at_ms, horizon, entry_close, interval, session_id
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         trade["symbol"], trade["direction"], trade["stake"], trade["payout_source"],
                         trade.get("payout_rate"), trade.get("result"), trade.get("pnl"),
                         trade.get("balance_after"), trade["opened_at_ms"], trade.get("closed_at_ms"),
-                        trade["horizon"], trade["entry_close"], trade["interval"],
+                        trade["horizon"], trade["entry_close"], trade["interval"], session_id,
                     ),
                 )
                 account_cur = self._conn.execute(
