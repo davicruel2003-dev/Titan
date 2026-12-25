@@ -230,8 +230,7 @@ def build_filter_monitor_report(
 ) -> dict[str, Any]:
     """Monta o relatório completo Antes vs. Depois por ativo e por timeframe."""
     sample_limit = 2000
-    rows = store.filter_observations(limit=sample_limit)
-    total_observations = store.filter_observation_count()
+    rows, total_observations = store.filter_observations_with_count(limit=sample_limit)
     overall = _group_report(rows)
 
     by_asset_rows: dict[str, list[dict]] = defaultdict(list)
