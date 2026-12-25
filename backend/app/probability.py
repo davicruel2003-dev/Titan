@@ -55,6 +55,15 @@ def suggest(p_up: float, threshold: float, payout_profit_fraction: float | None)
     if not np.isfinite(threshold) or not 0.5 <= threshold <= 1.0:
         threshold = FALLBACK_TAU
         valid_inputs = False
+    if payout_profit_fraction is not None:
+        try:
+            payout_profit_fraction = float(payout_profit_fraction)
+        except (TypeError, ValueError, OverflowError):
+            payout_profit_fraction = None
+            valid_inputs = False
+        if payout_profit_fraction is None or not np.isfinite(payout_profit_fraction) or payout_profit_fraction <= 0.0:
+            payout_profit_fraction = None
+            valid_inputs = False
     if not valid_inputs:
         p_up = 0.5
     p_down = 1.0 - p_up
