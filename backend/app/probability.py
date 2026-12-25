@@ -341,10 +341,6 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
         prob = np.array([], dtype=float)
         y = np.array([], dtype=float)
         tau = float("nan")
-    try:
-        tau = float(tau)
-    except (TypeError, ValueError, OverflowError):
-        tau = float("nan")
     if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
         prob = np.array([], dtype=float)
         y = np.array([], dtype=float)
@@ -362,7 +358,7 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
         "hits": hits,
         "hit_rate": None if n == 0 else hits / n,
         "wilson95": None if interval is None else [interval[0], interval[1]],
-        "threshold": tau,
+        "threshold": tau if np.isfinite(tau) and 0.5 < tau <= 1.0 else None,
     }
 
 def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: np.ndarray) -> dict:
