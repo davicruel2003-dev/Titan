@@ -988,6 +988,35 @@ class Store:
         symbol = str(trade["symbol"])
         result_value = trade.get("result")
         is_open_trade = result_value not in ("WIN", "LOSS", "EMPATE", "CANCELED")
+        if is_open_trade:
+            # A camada de persistência também protege a entrada: não confiar
+            # apenas na validação feita pelo scanner/chamador.
+            direction = str(trade.get("direction", "")).strip().upper()
+            interval = str(trade.get("interval", "")).strip().lower()
+            if not symbol.strip():
+                raise ValueError("símbolo da operação PAPER inválido")
+            if direction not in ("COMPRA", "VENDA"):
+                raise ValueError("direção da operação PAPER inválida")
+            if interval not in ("1m", "5m", "15m", "30m", "1h"):
+                raise ValueError("timeframe da operação PAPER inválido")
+            opened_at_ms = trade.get("opened_at_ms")
+            horizon = trade.get("horizon")
+            if isinstance(opened_at_ms, bool) or not isinstance(opened_at_ms, Integral) or opened_at_ms < 0:
+                raise ValueError("timestamp de abertura PAPER inválido")
+            if isinstance(horizon, bool) or not isinstance(horizon, Integral) or horizon <= 0:
+                raise ValueError("horizonte da operação PAPER inválido")
+            try:
+                entry_close = float(trade.get("entry_close"))
+                payout_rate = float(trade.get("payout_rate"))
+                requested_stake = float(trade.get("stake"))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("valores numéricos da operação PAPER inválidos") from exc
+            if not math.isfinite(entry_close) or entry_close <= 0:
+                raise ValueError("preço de entrada PAPER inválido")
+            if not math.isfinite(payout_rate) or not 0 <= payout_rate <= 1:
+                raise ValueError("payout PAPER inválido")
+            if not math.isfinite(requested_stake) or requested_stake <= 0:
+                raise ValueError("stake PAPER inválida")
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
