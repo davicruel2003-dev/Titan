@@ -105,6 +105,50 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
 
 
 
+
+def test_evaluate_frame_does_not_select_calibrator_on_threshold_block(monkeypatch):
+    n = 240
+    times = np.arange(n, dtype=np.int64) * 60_000
+    values = np.ones(n)
+    fold = {
+        "train": (0, 1),
+        "val_cal": (1, 2),
+        "val_tau": (2, 3),
+        "test": (3, 4),
+    }
+    monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
+    monkeypatch.setattr(probability_module, "HORIZON", 1)
+    monkeypatch.setattr(probability_module, "causal_matrix", lambda *args: np.ones((n, 1)))
+    monkeypatch.setattr(probability_module, "vertical_labels", lambda *_args: np.ones(n))
+    monkeypatch.setattr(probability_module, "split_bounds", lambda _times: (0, 100, 200, n))
+    monkeypatch.setattr(probability_module, "make_folds", lambda *_args: ([fold], 50))
+    monkeypatch.setattr(probability_module, "purged_mask", lambda *_args: np.ones(n, dtype=bool))
+    monkeypatch.setattr(
+        probability_module, "_rows",
+        lambda *_args: (np.ones((100, 1)), np.tile([0.0, 1.0], 50)),
+    )
+    monkeypatch.setattr(
+        probability_module, "_choose_method",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("val_tau não pode selecionar o calibrador")),
+    )
+    monkeypatch.setattr(
+        probability_module, "_fit_pair",
+        lambda *_args: (lambda x: np.full(len(x), 0.7)),
+    )
+    monkeypatch.setattr(probability_module, "_choose_tau", lambda *_args: 0.6)
+    monkeypatch.setattr(probability_module, "_holdout_predictions", lambda *args: (np.array([0.7]), np.array([1.0])))
+    monkeypatch.setattr(probability_module, "calibrated_at", lambda *_args: 0.7)
+    monkeypatch.setattr(probability_module, "_band_for", lambda *_args: {"n": 1})
+
+    result = probability_module.evaluate_frame(
+        times, values, values, values, values, values, "1m"
+    )
+
+    assert result["method"] == "platt"
+    assert result["threshold"] == 0.6
+    assert result["walkforward_suggestions"]["threshold_mode"] == "por_fold"
+
+
 def test_walkforward_metrics_use_each_fold_threshold():
     result = suggestion_record_by_threshold(
         np.array([0.7, 0.7]),
