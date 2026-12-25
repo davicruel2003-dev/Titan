@@ -90,3 +90,37 @@ def test_aggregate_keeps_complete_buckets_separate_for_each_symbol():
     by_symbol = {c.symbol: c for c in result}
     assert by_symbol["BTCUSDT.OTC"].open == 100
     assert by_symbol["ETHUSDT.OTC"].open == 200
+
+
+def test_aggregate_supports_every_protocol_timeframe_without_gaps():
+    from app.protocol import INTERVAL_MS
+
+    for target in ("5m", "15m", "30m", "1h"):
+        minutes = INTERVAL_MS[target] // 60_000
+        start = 60  # alinhado inclusive para o balde de 1h
+        candles = [
+            _m1("BTCUSDT.OTC", start + offset, 100 + offset)
+            for offset in range(minutes)
+        ]
+
+        result = aggregate(candles, target)
+
+        assert len(result) == 1, target
+        assert result[0].interval == target
+        assert result[0].open_time_ms == start * 60_000
+        assert result[0].volume == float(minutes)
+
+
+def test_aggregate_rejects_gaps_for_every_protocol_timeframe():
+    from app.protocol import INTERVAL_MS
+
+    for target in ("5m", "15m", "30m", "1h"):
+        minutes = INTERVAL_MS[target] // 60_000
+        start = 60
+        candles = [
+            _m1("BTCUSDT.OTC", start + offset, 100 + offset)
+            for offset in range(minutes)
+            if offset != minutes // 2
+        ]
+
+        assert aggregate(candles, target) == [], target
