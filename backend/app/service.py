@@ -373,7 +373,7 @@ class Hub:
             # Já existe event loop na thread atual; agenda sem bloquear
             return self.market_closed_symbols
         except Exception as exc:
-            self.store.audit("symbols_meta_error", {"error": type(exc).__name__})
+            self._audit_safely("symbols_meta_error", {"error": type(exc).__name__})
             return self.market_closed_symbols
         self._apply_symbols_meta(meta)
         return self.market_closed_symbols
@@ -392,7 +392,7 @@ class Hub:
                 meta = await fetch_symbols_metadata(client)
             self._apply_symbols_meta(meta)
         except Exception as exc:
-            self.store.audit("symbols_meta_error", {"error": type(exc).__name__})
+            self._audit_safely("symbols_meta_error", {"error": type(exc).__name__})
         return self.market_closed_symbols
 
     def _apply_symbols_meta(self, meta: dict[str, dict]) -> None:
@@ -512,7 +512,7 @@ class Hub:
         for vote in (ollama, gemini):
             vote["weight"] = 0.0
         # Não alteram o sinal. Ficam no registro para validação forward.
-        self.store.audit("llm_votes", {"symbol": symbol, "votes": [ollama, gemini]})
+        self._audit_safely("llm_votes", {"symbol": symbol, "votes": [ollama, gemini]})
 
     async def backfill(self) -> None:
         import httpx
