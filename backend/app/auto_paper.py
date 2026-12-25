@@ -484,12 +484,19 @@ class AutoPaper:
         try:
             exit_price = float(exit_close)
             candle_open = int(candle_open_time_ms)
+            observed_at = int(now_ms)
         except (TypeError, ValueError, OverflowError):
             return []
-        if not math.isfinite(exit_price) or exit_price <= 0 or interval != "1m":
+        if (
+            isinstance(candle_open_time_ms, bool)
+            or isinstance(now_ms, bool)
+            or not math.isfinite(exit_price)
+            or exit_price <= 0
+            or interval != "1m"
+        ):
             return []
         candle_close_at_ms = candle_open + INTERVAL_MS["1m"]
-        feed_lag_ms = int(now_ms) - candle_close_at_ms
+        feed_lag_ms = observed_at - candle_close_at_ms
         if feed_lag_ms < -5_000 or feed_lag_ms > 120_000:
             return []
         done = []
