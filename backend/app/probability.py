@@ -185,7 +185,30 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
     from sklearn.isotonic import IsotonicRegression
     from sklearn.linear_model import LogisticRegression
 
-    if len(np.unique(y_train)) < 2 or len(x_train) < 40:
+    # Defesa local: este ajuste também pode ser chamado fora de _rows().
+    try:
+        x_train = np.asarray(x_train, dtype=float)
+        y_train = np.asarray(y_train, dtype=float)
+        x_cal = np.asarray(x_cal, dtype=float)
+        y_cal = np.asarray(y_cal, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (
+        x_train.ndim != 2
+        or x_cal.ndim != 2
+        or y_train.ndim != 1
+        or y_cal.ndim != 1
+        or x_train.shape[0] != y_train.shape[0]
+        or x_cal.shape[0] != y_cal.shape[0]
+        or x_train.shape[1] == 0
+        or x_cal.shape[1] != x_train.shape[1]
+    ):
+        return None
+    train_valid = np.isfinite(x_train).all(axis=1) & np.isfinite(y_train) & np.isin(y_train, (0.0, 1.0))
+    cal_valid = np.isfinite(x_cal).all(axis=1) & np.isfinite(y_cal) & np.isin(y_cal, (0.0, 1.0))
+    x_train, y_train = x_train[train_valid], y_train[train_valid]
+    x_cal, y_cal = x_cal[cal_valid], y_cal[cal_valid]
+    if len(x_train) < 40 or len(np.unique(y_train)) < 2:
         return None
     base = LogisticRegression(max_iter=400, C=2.0)
     base.fit(x_train, y_train.astype(int))
