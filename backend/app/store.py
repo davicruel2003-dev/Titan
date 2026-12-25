@@ -985,7 +985,8 @@ class Store:
         """Insere trade histórico ou, para entrada aberta, valida todos os limites atomicamente."""
         self.ensure_auto()
         session_id = trade.get("session_id")
-        symbol = str(trade["symbol"])
+        raw_symbol = trade.get("symbol")
+        symbol = str(raw_symbol).strip() if isinstance(raw_symbol, str) else ""
         result_value = trade.get("result")
         is_open_trade = result_value not in ("WIN", "LOSS", "EMPATE", "CANCELED")
         if is_open_trade:
@@ -993,8 +994,10 @@ class Store:
             # apenas na validação feita pelo scanner/chamador.
             direction = str(trade.get("direction", "")).strip().upper()
             interval = str(trade.get("interval", "")).strip().lower()
-            if not symbol.strip():
+            if not symbol:
                 raise ValueError("símbolo da operação PAPER inválido")
+            if audit_payload is not None and not isinstance(audit_payload, dict):
+                raise ValueError("payload de auditoria PAPER inválido")
             if direction not in ("COMPRA", "VENDA"):
                 raise ValueError("direção da operação PAPER inválida")
             if interval not in ("1m", "5m", "15m", "30m", "1h"):
@@ -1086,11 +1089,11 @@ class Store:
                         result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id, status
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
-                        symbol, trade["direction"], stake, trade["label"],
+                        symbol, direction if is_open_trade else trade["direction"], stake, trade["label"],
                         1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
                         trade["payout_label"], result_value, trade.get("pnl"), trade.get("balance_after"),
                         trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
-                        trade["interval"], trade["signal_source"], session_id,
+                        interval if is_open_trade else trade["interval"], trade["signal_source"], session_id,
                         "SETTLED" if result_value in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if result_value == "CANCELED" else "OPEN"),
                     ),
                 )
