@@ -126,7 +126,6 @@ class PaperEngine:
             {"trade_id": None, "symbol": symbol, "direction": direction, "stake": stake, "payout_source": source},
         )
         return {"opened": True, "trade_id": trade_id, "stake": stake, "payout_source": source}
-        return {"opened": True, "trade_id": trade_id, "stake": stake, "payout_source": source}
 
     def settle(self, trade: dict, exit_close: float, now_ms: int, day_key: str) -> dict:
         account = self.store.account()
