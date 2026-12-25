@@ -62,3 +62,39 @@ def test_vertical_labels_fail_closed_on_malformed_close_input():
     assert vertical_labels(np.array([[100.0, 101.0], [102.0, 103.0]]), 1).shape == (2,)
     assert np.isnan(vertical_labels(np.array([[100.0, 101.0], [102.0, 103.0]]), 1)).all()
     assert vertical_labels(np.array(["bad", "data"]), 1).size == 0
+
+
+def test_causal_features_reset_rolling_windows_after_timestamp_gap():
+    n = 180
+    times = 1_700_000_000_000 + np.arange(n, dtype=np.int64) * 60_000
+    times[90:] += 60_000
+    close = 100.0 * np.exp(np.cumsum(np.full(n, 0.001)))
+    open_ = np.concatenate(([close[0]], close[:-1]))
+    high = np.maximum(open_, close) * 1.001
+    low = np.minimum(open_, close) * 0.999
+    volume = np.full(n, 5.0)
+
+    matrix = causal_matrix(times, open_, high, low, close, volume)
+
+    # The first bar after the gap has no valid cross-gap return or rolling history.
+    assert np.isnan(matrix[90, 0])
+    assert np.isnan(matrix[90, 5])
+    assert np.isnan(matrix[90, 8])
+    # Features become available again only after their own contiguous warm-up.
+    assert np.isfinite(matrix[100, 5])
+    assert np.isfinite(matrix[110, 8])
+
+
+def test_causal_features_fail_closed_on_duplicate_or_unordered_timestamps():
+    times = np.array([0, 60_000, 60_000, 180_000], dtype=np.int64)
+    values = np.array([100.0, 101.0, 102.0, 103.0])
+    matrix = causal_matrix(times, values, values, values, values, values)
+    assert np.isnan(matrix).all()
+
+
+def test_causal_features_reject_misaligned_ohlcv_arrays():
+    times = np.array([0, 60_000, 120_000], dtype=np.int64)
+    values = np.array([100.0, 101.0, 102.0])
+    matrix = causal_matrix(times, values[:-1], values, values, values, values)
+    assert matrix.shape == (3, len(__import__("app.features", fromlist=["NAMES"]).NAMES))
+    assert np.isnan(matrix).all()
