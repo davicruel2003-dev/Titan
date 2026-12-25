@@ -735,6 +735,7 @@ class Hub:
                     np.array([c.close for c in frames]),
                     np.array([c.volume for c in frames]),
                     row.get("method") or "platt",
+                    bar_ms=INTERVAL_MS[interval],
                 )
                 # Nunca publicar NaN, infinito ou probabilidade fora do domínio.
                 if not np.isfinite(p_up) or not 0.0 <= float(p_up) <= 1.0:
