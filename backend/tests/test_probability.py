@@ -286,3 +286,30 @@ def test_empty_walkforward_metrics_keep_per_fold_threshold_schema():
     assert metrics["n"] == 0
     assert metrics["threshold"] is None
     assert metrics["threshold_mode"] == "por_fold"
+
+
+
+def test_holdout_predictions_stop_at_confirmation_boundary(monkeypatch):
+    n = 10
+    times = np.arange(n, dtype=np.int64)
+    X = np.arange(n, dtype=float).reshape(-1, 1)
+    y = np.ones(n, dtype=float)
+    masks = []
+
+    def rows(features, labels, mask):
+        masks.append(mask.copy())
+        return features[mask], labels[mask]
+
+    monkeypatch.setattr(probability_module, "_rows", rows)
+    monkeypatch.setattr(
+        probability_module,
+        "_fit_pair",
+        lambda *_args: (lambda features: features[:, 0] / 10.0),
+    )
+
+    probabilities, labels = probability_module._holdout_predictions(
+        X, y, times, dev_end=4, confirm_end=7, bar=1, method="platt"
+    )
+
+    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([4, 5, 6]))
+    assert len(probabilities) == len(labels) == 3
