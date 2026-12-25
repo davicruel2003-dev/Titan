@@ -14,7 +14,7 @@ from numbers import Integral
 from pathlib import Path
 
 from .candles import Candle
-from .safety import SafetyError, assert_candle_source
+from .safety import ASSETS, SafetyError, assert_candle_source
 
 
 class Store:
@@ -998,8 +998,8 @@ class Store:
             # apenas na validação feita pelo scanner/chamador.
             direction = str(trade.get("direction", "")).strip().upper()
             interval = str(trade.get("interval", "")).strip().lower()
-            if not symbol:
-                raise ValueError("símbolo da operação PAPER inválido")
+            if symbol not in ASSETS:
+                raise ValueError("símbolo da operação PAPER fora da lista permitida")
             if audit_payload is not None and not isinstance(audit_payload, dict):
                 raise ValueError("payload de auditoria PAPER inválido")
             if direction not in ("COMPRA", "VENDA"):
