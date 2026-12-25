@@ -38,3 +38,16 @@ def test_aggregate_keeps_a_complete_single_symbol_bucket():
     assert result[0].close == 104.5
     assert result[0].volume == 5
     assert result[0].integrity_ok is True
+
+
+def test_aggregate_keeps_complete_buckets_separate_for_each_symbol():
+    btc = [_m1("BTCUSDT.OTC", minute, 100 + minute) for minute in range(5)]
+    eth = [_m1("ETHUSDT.OTC", minute, 200 + minute) for minute in range(5)]
+
+    result = aggregate(btc + eth, "5m")
+
+    assert {c.symbol for c in result} == {"BTCUSDT.OTC", "ETHUSDT.OTC"}
+    assert len(result) == 2
+    by_symbol = {c.symbol: c for c in result}
+    assert by_symbol["BTCUSDT.OTC"].open == 100
+    assert by_symbol["ETHUSDT.OTC"].open == 200
