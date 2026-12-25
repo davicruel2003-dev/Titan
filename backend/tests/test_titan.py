@@ -1149,3 +1149,27 @@ def test_backfill_failure_audit_cannot_mask_original_error(tmp_path, monkeypatch
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" in hub._candle_backfill_failed_at
     store.close()
+
+def test_live_tick_keeps_missing_volume_unknown(tmp_path):
+    store = Store(tmp_path / "tick-volume.db")
+    hub = Hub(store)
+    received = []
+    hub.add_tick_listener(received.append)
+
+    hub._emit_tick(
+        {
+            "symbol": "BTCUSDT.OTC",
+            "time_ms": 1_700_000_040_000,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": None,
+            "volume_present": False,
+        },
+        1_700_000_041_000,
+    )
+
+    assert len(received) == 1
+    assert received[0]["volume"] is None
+    store.close()
