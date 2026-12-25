@@ -230,3 +230,12 @@ def test_live_calibration_minimum_history_provides_80_prior_closed_labels():
     assert int(ready_prior.sum()) >= 80
     assert calibrated_at(X_short, y_short, short_t, "platt") == 0.5
     assert 0.0 <= calibrated_at(X_ready, y_ready, ready_t, "platt") <= 1.0
+
+
+
+def test_empty_walkforward_metrics_keep_per_fold_threshold_schema():
+    row = probability_module._empty("1m", "sem histórico suficiente")
+    metrics = row["walkforward_suggestions"]
+    assert metrics["n"] == 0
+    assert metrics["threshold"] is None
+    assert metrics["threshold_mode"] == "por_fold"
