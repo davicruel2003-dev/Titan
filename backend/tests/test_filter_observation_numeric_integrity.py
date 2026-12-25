@@ -1,6 +1,7 @@
 import pytest
 
 from app.store import Store
+from app.filter_monitor import record_filter_observation
 
 
 def _row(**overrides):
@@ -69,3 +70,34 @@ def test_store_rejects_invalid_shadow_horizon_and_timestamps(tmp_path):
         assert store.filter_observations_with_count(limit=10) == ([], 0)
     finally:
         store.close()
+
+def test_record_filter_observation_rejects_invalid_values_before_coercion(tmp_path):
+    store = Store(tmp_path / "invalid-wrapper.sqlite3")
+    base = {
+        "decided_at_ms": 60_000,
+        "symbol": "BTCUSDT.OTC",
+        "timeframe": "1m",
+        "direction": "COMPRA",
+        "stage": "OBSERVATION_ONLY",
+        "veto_reason": None,
+        "meta_label_score": None,
+        "mtf_score": None,
+        "regime_state": None,
+        "cert_positive": None,
+        "cert_expectancy": None,
+        "entry_close": 100.0,
+    }
+    try:
+        for invalid_horizon in (0, -1, 1.5, True):
+            with pytest.raises(ValueError):
+                record_filter_observation(store, **base, horizon=invalid_horizon)
+        for invalid_timestamp in (60_000.5, True):
+            with pytest.raises(ValueError):
+                record_filter_observation(store, **{**base, "decided_at_ms": invalid_timestamp})
+        for invalid_price in (True, float("nan"), float("inf"), 0.0, -1.0):
+            with pytest.raises(ValueError):
+                record_filter_observation(store, **{**base, "entry_close": invalid_price})
+        assert store.filter_observations_with_count(limit=10) == ([], 0)
+    finally:
+        store.close()
+
