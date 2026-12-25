@@ -132,3 +132,18 @@ def test_safety_controls_are_unchanged_and_public_api_is_closed(tmp_path):
         assert "localhost" not in script
         assert "window.location" in script
         assert 'protocol === "https:"' in script
+
+
+def test_suggest_fails_closed_on_non_finite_probability_or_threshold():
+    for probability, threshold in (
+        (float("nan"), 0.55),
+        (float("inf"), 0.55),
+        (-0.1, 0.55),
+        (1.1, 0.55),
+        (0.8, float("nan")),
+        (0.8, 0.49),
+    ):
+        result = suggest(probability, threshold, None)
+        assert result["suggestion"] == "AGUARDAR"
+        assert result["certified"] is False
+        assert result["p_up"] == pytest.approx(0.5) if not np.isfinite(probability) or not 0.0 <= probability <= 1.0 else result["p_up"] == pytest.approx(0.8)
