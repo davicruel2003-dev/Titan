@@ -47,6 +47,21 @@ class Candle:
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(raw).hexdigest()
 
+    def market_content_sha256(self) -> str:
+        """Hash dos dados de mercado, sem misturar a proveniência da vela."""
+        payload = {
+            "symbol": self.symbol,
+            "interval": self.interval,
+            "open_time_ms": self.open_time_ms,
+            "open": self.open,
+            "high": self.high,
+            "low": self.low,
+            "close": self.close,
+            "volume": self.volume,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(raw).hexdigest()
+
     def to_dict(self) -> dict:
         data = asdict(self)
         data["issues"] = list(self.issues)
