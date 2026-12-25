@@ -1106,6 +1106,18 @@ def test_mode_and_generic_audit_reject_nonfinite_json_without_state_change(tmp_p
     assert store.recent_audit("auto_mode", limit=5) == []
 
     try:
+        store.set_auto_portfolio_mode(
+            "SNIPER",
+            audit_payload={"metric": float("-inf")},
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("auto_portfolio_mode aceitou auditoria com -Infinity")
+    assert store.auto_portfolio_mode() == "10_ATIVOS"
+    assert store.recent_audit("auto_portfolio_mode", limit=5) == []
+
+    try:
         store.audit("diagnostic_metric", {"value": float("inf")})
     except ValueError:
         pass
