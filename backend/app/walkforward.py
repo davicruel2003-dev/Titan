@@ -40,6 +40,12 @@ def make_folds(t0: int, dev_end: int, interval: str) -> tuple[list[dict], int]:
 
 
 def purged_mask(times: np.ndarray, start: int, end: int, horizon: int, bar_ms: int, label_before: int | None) -> np.ndarray:
+    """Inclui apenas rótulos cujo candle de vencimento já fechou antes do limite.
+
+    ``times`` marca a abertura do candle de entrada; ``vertical_labels`` compara
+    o fechamento de i com o fechamento de i+horizon. Por isso o resultado só
+    existe em ``open_time + (horizon + 1) * bar_ms``.
+    """
     mask = (times >= start) & (times < end)
     if label_before is not None:
         mask = mask & (times + (horizon + 1) * bar_ms < label_before)
