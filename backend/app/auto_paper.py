@@ -516,8 +516,22 @@ class AutoPaper:
             trade_bar = INTERVAL_MS.get(trade_interval)
             if trade_bar is None:
                 continue
-            opened_at_ms = int(trade["opened_at_ms"])
-            due_at_ms = (opened_at_ms // trade_bar) * trade_bar + int(trade["horizon"]) * trade_bar
+            opened_raw = trade.get("opened_at_ms")
+            horizon_raw = trade.get("horizon")
+            # Registros legados/malformados não podem ser arredondados para
+            # um candle anterior: a abertura precisa estar no limite exato
+            # do timeframe e o horizonte precisa ser um inteiro positivo.
+            if (
+                isinstance(opened_raw, bool)
+                or not isinstance(opened_raw, Integral)
+                or isinstance(horizon_raw, bool)
+                or not isinstance(horizon_raw, Integral)
+                or opened_raw < 0
+                or opened_raw % trade_bar != 0
+                or horizon_raw <= 0
+            ):
+                continue
+            due_at_ms = opened_raw + horizon_raw * trade_bar
             if candle_close_at_ms != due_at_ms:
                 continue
             settled = self._settle_one(trade, exit_price, candle_close_at_ms)
