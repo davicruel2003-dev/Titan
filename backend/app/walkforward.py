@@ -119,8 +119,14 @@ def freeze_on_prefix(dirs, probs, y, times, end_ms: int, interval: str, horizon:
     return {"weights": weights, "tau": tau, "val_cal_start": val_cal_start}
 
 
-def apply_frozen(dirs, probs, y, times, start_ms: int, end_ms: int, frozen: dict, names: list[str]) -> dict:
-    mask = (times >= start_ms) & (times < end_ms) & np.isfinite(y)
+def apply_frozen(dirs, probs, y, times, start_ms: int, end_ms: int, frozen: dict, names: list[str], interval: str, horizon: int) -> dict:
+    bar = INTERVAL_MS[interval]
+    mask = (
+        (times >= start_ms)
+        & (times < end_ms)
+        & (times + horizon * bar < end_ms)
+        & np.isfinite(y)
+    )
     pred = chair_arrays(
         dirs, probs, frozen["weights"], frozen["tau"], float(PROTOCOL["quorum"]), int(PROTOCOL["min_voters"])
     )
