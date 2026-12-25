@@ -492,14 +492,19 @@ def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.nd
         return np.full(len(raw_close), np.nan, dtype=float)
     times = numeric_times.astype(np.int64)
     y = vertical_labels(close, int(horizon))
-    if len(times) > 1 and np.any(np.diff(times) <= 0):
+    # Python int evita overflow de int64 ao comparar timestamps extremos.
+    gaps = np.fromiter(
+        (int(right) - int(left) for left, right in zip(times[:-1], times[1:])),
+        dtype=object,
+        count=max(0, len(times) - 1),
+    )
+    if len(gaps) and any(gap <= 0 for gap in gaps):
         return np.full(len(close), np.nan, dtype=float)
     if len(times) <= horizon:
         return y
     valid = np.ones(len(times) - horizon, dtype=bool)
-    gaps = np.diff(times)
     for step in range(horizon):
-        valid &= gaps[step : step + len(valid)] == bar_ms
+        valid &= np.asarray(gaps[step : step + len(valid)] == bar_ms, dtype=bool)
     y[np.flatnonzero(~valid)] = np.nan
     return y
 
