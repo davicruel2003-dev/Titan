@@ -481,3 +481,65 @@ def test_experimental_capital_pause_rolls_back_account_when_audit_fails(tmp_path
     assert after["balance"] == depleted["balance"]
     assert store.recent_audit("experimental_capital_pause") == []
     store.close()
+
+
+def test_paper_account_atomic_update_rejects_stale_snapshot(tmp_path):
+    store = Store(tmp_path / "paper-account-stale.db")
+    expected = store.account()
+    changed = dict(expected)
+    changed["balance"] = float(changed["balance"]) + 1.0
+    store.save_account(changed)
+    update = dict(expected)
+    update["hypothetical_payout"] = 0.8
+    with pytest.raises(RuntimeError, match="conta PAPER mudou"):
+        store.set_paper_account_atomic(
+            update, "hypothetical_payout",
+            {"payout_profit_fraction": 0.8}, expected_account=expected,
+        )
+    assert store.account()["balance"] == changed["balance"]
+    assert store.account()["hypothetical_payout"] == expected["hypothetical_payout"]
+    assert store.recent_audit("hypothetical_payout") == []
+    store.close()
+
+
+def test_experimental_account_atomic_update_rejects_stale_snapshot(tmp_path):
+    store = Store(tmp_path / "experimental-account-stale.db")
+    expected = store.experimental_account()
+    changed = dict(expected)
+    changed["balance"] = float(changed["balance"]) + 1.0
+    store.save_experimental_account(changed)
+    update = dict(expected)
+    update["status"] = "PAUSA_CAPITAL"
+    with pytest.raises(RuntimeError, match="conta experimental mudou"):
+        store.set_experimental_account_atomic(
+            update, "experimental_capital_pause",
+            {"reason": "stale snapshot"}, expected_account=expected,
+        )
+    assert store.experimental_account()["balance"] == changed["balance"]
+    assert store.experimental_account()["status"] == expected["status"]
+    assert store.recent_audit("experimental_capital_pause") == []
+    store.close()
+
+
+def test_atomic_auxiliary_account_updates_commit_account_and_audit_together(tmp_path):
+    store = Store(tmp_path / "auxiliary-account-commit.db")
+    paper_before = store.account()
+    paper_update = dict(paper_before)
+    paper_update["hypothetical_payout"] = 0.8
+    store.set_paper_account_atomic(
+        paper_update, "hypothetical_payout",
+        {"payout_profit_fraction": 0.8}, expected_account=paper_before,
+    )
+    assert store.account()["hypothetical_payout"] == 0.8
+    assert store.recent_audit("hypothetical_payout", limit=1)[0]["payload"]["payout_profit_fraction"] == 0.8
+
+    experimental_before = store.experimental_account()
+    experimental_update = dict(experimental_before)
+    experimental_update["status"] = "PAUSA_CAPITAL"
+    store.set_experimental_account_atomic(
+        experimental_update, "experimental_capital_pause",
+        {"reason": "balance below fixed stake"}, expected_account=experimental_before,
+    )
+    assert store.experimental_account()["status"] == "PAUSA_CAPITAL"
+    assert store.recent_audit("experimental_capital_pause", limit=1)[0]["payload"]["reason"] == "balance below fixed stake"
+    store.close()
