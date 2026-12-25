@@ -331,3 +331,21 @@ def test_hub_does_not_refresh_feed_or_volume_diagnostics_for_duplicate_tick(tmp_
     hub.on_price(dict(micro), 1_700_000_102_000)
     assert hub.last_rx[symbol] == first_rx
     assert hub.volume_diagnostics[symbol].snapshot()["sample_count"] == first_count
+
+
+
+def test_scanner_fails_closed_when_model_threshold_is_invalid(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    hub.probability_panel = _panel("BTCUSDT.OTC", threshold=float("nan"))
+
+    report = hub.scanner.scan(hub, now, force=True)
+
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["p_up"] is None
+    assert btc["verdict"] == "AGUARDAR"
+    assert btc["state"] == "ESPERANDO"
