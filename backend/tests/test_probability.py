@@ -48,6 +48,18 @@ def test_labels_require_contiguous_candles_across_the_full_horizon():
     assert np.isfinite(two_bars[2])
 
 
+def test_labels_reject_non_monotonic_or_duplicate_timestamps():
+    close = np.array([100.0, 101.0, 102.0])
+    duplicate = probability_module._labels_on_contiguous_bars(
+        np.array([0, 60_000, 60_000]), close, 1, 60_000
+    )
+    out_of_order = probability_module._labels_on_contiguous_bars(
+        np.array([0, 120_000, 60_000]), close, 1, 60_000
+    )
+    assert np.isnan(duplicate).all()
+    assert np.isnan(out_of_order).all()
+
+
 def _xy(n=360, seed=3):
     rng = np.random.default_rng(seed)
     close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
