@@ -13,6 +13,9 @@ from .stats import wilson_interval
 from .walkforward import make_folds, purged_mask, split_bounds
 
 HORIZON = 1
+# 20 barras de aquecimento dos recursos + 80 rótulos anteriores válidos
+# + 2 barras para excluir o rótulo ainda não encerrado e o alvo atual.
+MIN_LIVE_CALIBRATION_BARS = 102
 TAU_GRID = (0.52, 0.55, 0.58, 0.60)
 FALLBACK_TAU = 0.55
 FEATURE_NAMES = ("ret_1", "ret_5", "ret_10", "vol_20", "vol_ratio", "rsi_14", "slope_10")
