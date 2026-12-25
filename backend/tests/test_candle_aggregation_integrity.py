@@ -40,6 +40,24 @@ def test_aggregate_keeps_a_complete_single_symbol_bucket():
     assert result[0].integrity_ok is True
 
 
+def test_aggregate_revalidates_ohlcv_even_when_integrity_flag_is_true():
+    candles = [_m1("BTCUSDT.OTC", minute, 100 + minute) for minute in range(5)]
+    candles[2].high = 1.0
+    candles[2].low = 99.0
+    candles[2].integrity_ok = True
+
+    assert aggregate(candles, "5m") == []
+
+
+def test_aggregate_rejects_candle_claimed_complete_before_close_time():
+    candles = [_m1("BTCUSDT.OTC", minute, 100 + minute) for minute in range(5)]
+    candles[4].received_at_ms = candles[4].open_time_ms + 30_000
+    candles[4].complete = True
+    candles[4].integrity_ok = True
+
+    assert aggregate(candles, "5m") == []
+
+
 def test_aggregate_keeps_complete_buckets_separate_for_each_symbol():
     btc = [_m1("BTCUSDT.OTC", minute, 100 + minute) for minute in range(5)]
     eth = [_m1("ETHUSDT.OTC", minute, 200 + minute) for minute in range(5)]
