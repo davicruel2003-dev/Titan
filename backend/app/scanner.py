@@ -414,7 +414,12 @@ class Scanner:
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
         # Entradas usam o último M1 fechado e íntegro; candle em formação é contexto, não preço de entrada.
         if price is not None:
-            settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
+            settle_due_filter_observations(
+                hub.store,
+                symbol=symbol,
+                exit_candles=frames_by_tf.get("1m") or [],
+                now_ms=int(now_ms),
+            )
         latest_m1 = (frames_by_tf.get("1m") or [])[-1] if frames_by_tf.get("1m") else None
         latest_close_at_ms = (
             int(latest_m1.open_time_ms) + 60_000 if latest_m1 is not None else None
