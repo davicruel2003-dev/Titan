@@ -13,6 +13,9 @@ from .stats import wilson_interval
 from .walkforward import make_folds, purged_mask, split_bounds
 
 HORIZON = 1
+# 20 barras de aquecimento dos recursos + 80 rótulos anteriores válidos
+# + 2 barras para excluir o rótulo ainda não encerrado e o alvo atual.
+MIN_LIVE_CALIBRATION_BARS = 102
 TAU_GRID = (0.52, 0.55, 0.58, 0.60)
 FALLBACK_TAU = 0.55
 FEATURE_NAMES = ("ret_1", "ret_5", "ret_10", "vol_20", "vol_ratio", "rsi_14", "slope_10")
@@ -23,26 +26,75 @@ EXPERIMENTAL_START = 20.0
 
 
 def brier_score(prob: np.ndarray, y: np.ndarray) -> float | None:
-    mask = np.isfinite(prob) & np.isfinite(y)
-    if int(mask.sum()) == 0:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        return None
+    mask = (
+        np.isfinite(prob)
+        & (prob >= 0.0)
+        & (prob <= 1.0)
+        & np.isfinite(y)
+        & np.isin(y, (0.0, 1.0))
+    )
+    if not mask.any():
         return None
     return float(np.mean((prob[mask] - y[mask]) ** 2))
 
 
 def break_even(payout_profit_fraction: float) -> float:
-    if payout_profit_fraction <= 0:
+    try:
+        payout = float(payout_profit_fraction)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("payout hipotético inválido") from exc
+    if not np.isfinite(payout) or payout <= 0.0:
         raise ValueError("payout hipotético inválido")
-    return 1.0 / (1.0 + payout_profit_fraction)
+    return 1.0 / (1.0 + payout)
 
 
 def expected_value(p_win: float, payout_profit_fraction: float) -> float:
     """EV por unidade de stake: p * payout - (1 - p). Não é lucro autenticado."""
-    return p_win * payout_profit_fraction - (1.0 - p_win)
+    try:
+        probability = float(p_win)
+        payout = float(payout_profit_fraction)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("probabilidade ou payout hipotético inválido") from exc
+    if not np.isfinite(probability) or not 0.0 <= probability <= 1.0:
+        raise ValueError("probabilidade fora de [0, 1]")
+    if not np.isfinite(payout) or payout <= 0.0:
+        raise ValueError("payout hipotético inválido")
+    return probability * payout - (1.0 - probability)
 
 
 def suggest(p_up: float, threshold: float, payout_profit_fraction: float | None) -> dict:
     """Sugestão não certificada. O break-even, se houver payout, pode forçar AGUARDAR."""
-    p_up = float(min(1.0, max(0.0, p_up)))
+    valid_inputs = True
+    try:
+        p_up = float(p_up)
+        threshold = float(threshold)
+    except (TypeError, ValueError, OverflowError):
+        p_up, threshold = 0.5, FALLBACK_TAU
+        valid_inputs = False
+    if not np.isfinite(p_up) or not 0.0 <= p_up <= 1.0:
+        p_up = 0.5
+        valid_inputs = False
+    if not np.isfinite(threshold) or not 0.5 < threshold <= 1.0:
+        threshold = FALLBACK_TAU
+        valid_inputs = False
+    if payout_profit_fraction is not None:
+        try:
+            payout_profit_fraction = float(payout_profit_fraction)
+        except (TypeError, ValueError, OverflowError):
+            payout_profit_fraction = None
+            valid_inputs = False
+        if payout_profit_fraction is None or not np.isfinite(payout_profit_fraction) or payout_profit_fraction <= 0.0:
+            payout_profit_fraction = None
+            valid_inputs = False
+    if not valid_inputs:
+        p_up = 0.5
     p_down = 1.0 - p_up
     if p_up >= threshold and p_up >= p_down:
         side, p_side = "COMPRA", p_up
@@ -147,7 +199,11 @@ def monte_carlo(
 
 
 def _design(X: np.ndarray, y: np.ndarray) -> np.ndarray:
-    usable = np.isfinite(X).all(axis=1) & np.isfinite(y)
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if X.ndim != 2 or y.ndim != 1 or X.shape[0] != y.shape[0]:
+        raise ValueError("X e y precisam ter dimensões alinhadas")
+    usable = np.isfinite(X).all(axis=1) & np.isfinite(y) & np.isin(y, (0.0, 1.0))
     return usable
 
 
@@ -155,32 +211,78 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
     from sklearn.isotonic import IsotonicRegression
     from sklearn.linear_model import LogisticRegression
 
-    if len(np.unique(y_train)) < 2 or len(x_train) < 40:
+    # Defesa local: este ajuste também pode ser chamado fora de _rows().
+    try:
+        x_train = np.asarray(x_train, dtype=float)
+        y_train = np.asarray(y_train, dtype=float)
+        x_cal = np.asarray(x_cal, dtype=float)
+        y_cal = np.asarray(y_cal, dtype=float)
+    except (TypeError, ValueError, OverflowError):
         return None
-    base = LogisticRegression(max_iter=400, alpha=2.0)
-    base.fit(x_train, y_train.astype(int))
-    raw_cal = base.predict_proba(x_cal)[:, 1]
+    if (
+        x_train.ndim != 2
+        or x_cal.ndim != 2
+        or y_train.ndim != 1
+        or y_cal.ndim != 1
+        or x_train.shape[0] != y_train.shape[0]
+        or x_cal.shape[0] != y_cal.shape[0]
+        or x_train.shape[1] == 0
+        or x_cal.shape[1] != x_train.shape[1]
+    ):
+        return None
+    train_valid = np.isfinite(x_train).all(axis=1) & np.isfinite(y_train) & np.isin(y_train, (0.0, 1.0))
+    cal_valid = np.isfinite(x_cal).all(axis=1) & np.isfinite(y_cal) & np.isin(y_cal, (0.0, 1.0))
+    x_train, y_train = x_train[train_valid], y_train[train_valid]
+    x_cal, y_cal = x_cal[cal_valid], y_cal[cal_valid]
+    if len(x_train) < 40 or len(np.unique(y_train)) < 2:
+        return None
+    base = LogisticRegression(max_iter=400, C=2.0)
+    try:
+        base.fit(x_train, y_train.astype(int))
+        raw_cal = base.predict_proba(x_cal)[:, 1]
+    except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+        return None
+
+    def apply_raw(x):
+        try:
+            values = np.asarray(x, dtype=float)
+            if values.ndim != 2 or values.shape[1] != x_train.shape[1]:
+                return np.full(values.shape[0] if values.ndim else 0, 0.5)
+            predicted = base.predict_proba(values)[:, 1]
+            if not np.isfinite(predicted).all():
+                return np.full(len(values), 0.5)
+            return np.clip(predicted, 0.01, 0.99)
+        except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+            try:
+                size = len(x)
+            except TypeError:
+                size = 0
+            return np.full(size, 0.5)
+
     if method == "isotonic" and len(np.unique(y_cal)) > 1 and len(y_cal) >= 80:
-        iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
-        iso.fit(raw_cal, y_cal.astype(float))
+        try:
+            iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
+            iso.fit(raw_cal, y_cal.astype(float))
 
-        def apply(x):
-            return np.clip(iso.predict(base.predict_proba(x)[:, 1]), 0.0, 1.0)
+            def apply(x):
+                return np.clip(iso.predict(base.predict_proba(x)[:, 1]), 0.0, 1.0)
 
-        return apply
+            return apply
+        except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+            return apply_raw
     if len(np.unique(y_cal)) < 2 or len(y_cal) < 20:
-        def apply_raw(x):
-            return np.clip(base.predict_proba(x)[:, 1], 0.01, 0.99)
-
         return apply_raw
-    platt = LogisticRegression(max_iter=200, alpha=1.0)
-    platt.fit(raw_cal.reshape(-1, 1), y_cal.astype(int))
+    try:
+        platt = LogisticRegression(max_iter=200, C=1.0)
+        platt.fit(raw_cal.reshape(-1, 1), y_cal.astype(int))
 
-    def apply_platt(x):
-        raw = base.predict_proba(x)[:, 1].reshape(-1, 1)
-        return platt.predict_proba(raw)[:, 1]
+        def apply_platt(x):
+            raw = base.predict_proba(x)[:, 1].reshape(-1, 1)
+            return platt.predict_proba(raw)[:, 1]
 
-    return apply_platt
+        return apply_platt
+    except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+        return apply_raw
 
 
 def _choose_method(x_train, y_train, x_cal, y_cal, x_tau, y_tau) -> str:
@@ -198,6 +300,16 @@ def _choose_method(x_train, y_train, x_cal, y_cal, x_tau, y_tau) -> str:
 
 
 def _choose_tau(prob: np.ndarray, y: np.ndarray) -> float:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return FALLBACK_TAU
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        return FALLBACK_TAU
+    valid = np.isfinite(prob) & (prob >= 0.0) & (prob <= 1.0)
+    valid &= np.isfinite(y) & np.isin(y, (0.0, 1.0))
+    prob, y = prob[valid], y[valid]
     best_tau = FALLBACK_TAU
     best_lb = -1.0
     found = False
@@ -225,6 +337,20 @@ def _rows(X, y, mask):
 
 def calibrated_at(X: np.ndarray, y: np.ndarray, t: int, method: str = "platt") -> float:
     """p(alta) no índice t usando só rótulos que terminam antes de t."""
+    try:
+        X = np.asarray(X, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return 0.5
+    if (
+        X.ndim != 2
+        or y.ndim != 1
+        or X.shape[0] != y.shape[0]
+        or isinstance(t, (bool, np.bool_))
+        or not isinstance(t, (int, np.integer))
+        or not 0 <= t < len(y)
+    ):
+        return 0.5
     horizon_guard = np.arange(len(y)) + HORIZON < t
     train_pool = horizon_guard & _design(X, y)
     idx = np.where(train_pool)[0]
@@ -242,6 +368,21 @@ def calibrated_at(X: np.ndarray, y: np.ndarray, t: int, method: str = "platt") -
 
 
 def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return []
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        return []
+    valid = (
+        np.isfinite(prob)
+        & (prob >= 0.0)
+        & (prob <= 1.0)
+        & np.isfinite(y)
+        & np.isin(y, (0.0, 1.0))
+    )
+    prob, y = prob[valid], y[valid]
     rows = []
     for lo, hi in zip(BINS, BINS[1:]):
         if hi > 1.0:
@@ -266,60 +407,111 @@ def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
 
 
 def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+        tau = float(tau)
+    except (TypeError, ValueError, OverflowError):
+        prob = np.array([], dtype=float)
+        y = np.array([], dtype=float)
+        tau = float("nan")
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        prob = np.array([], dtype=float)
+        y = np.array([], dtype=float)
+    valid = np.isfinite(prob) & (prob >= 0.0) & (prob <= 1.0)
+    valid &= np.isfinite(y) & np.isin(y, (0.0, 1.0))
+    valid &= np.isfinite(tau) and 0.5 < tau <= 1.0
     side_up = prob >= tau
     side_down = prob <= (1.0 - tau)
-    acted = (side_up | side_down) & np.isfinite(y) & np.isfinite(prob)
+    acted = valid & (side_up | side_down)
     n = int(acted.sum())
-    hits = int(np.sum((side_up & (y == 1) & acted) | (side_down & (y == 0) & acted)))
+    hits = int(np.sum(((side_up & (y == 1)) | (side_down & (y == 0))) & acted))
     interval = wilson_interval(hits, n) if n else None
     return {
         "n": n,
         "hits": hits,
         "hit_rate": None if n == 0 else hits / n,
         "wilson95": None if interval is None else [interval[0], interval[1]],
-        "threshold": tau,
+        "threshold": tau if np.isfinite(tau) and 0.5 < tau <= 1.0 else None,
+    }
+
+def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: np.ndarray) -> dict:
+    """Mede decisões OOS com o limiar que estava disponível em cada fold."""
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+        thresholds = np.asarray(thresholds, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        prob = y = thresholds = np.array([], dtype=float)
+    if prob.ndim != 1 or y.ndim != 1 or thresholds.ndim != 1:
+        raise ValueError("prob, y e thresholds precisam ser vetores")
+    if not (prob.shape == y.shape == thresholds.shape):
+        raise ValueError("prob, y e thresholds precisam ter o mesmo formato")
+    valid = np.isfinite(prob) & np.isfinite(y) & np.isfinite(thresholds)
+    valid &= (prob >= 0.0) & (prob <= 1.0) & np.isin(y, (0.0, 1.0))
+    valid &= (thresholds > 0.5) & (thresholds <= 1.0)
+    side_up = prob >= thresholds
+    side_down = prob <= (1.0 - thresholds)
+    acted = valid & (side_up | side_down)
+    n = int(acted.sum())
+    # Apply the mask after combining both directional hit conditions.
+    hits = int(np.sum(((side_up & (y == 1)) | (side_down & (y == 0))) & acted))
+    interval = wilson_interval(hits, n) if n else None
+    return {
+        "n": n,
+        "hits": hits,
+        "hit_rate": None if n == 0 else hits / n,
+        "wilson95": None if interval is None else [interval[0], interval[1]],
+        "threshold": None,
+        "threshold_mode": "por_fold",
     }
 
 
 def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval: str) -> dict:
-    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    Xfull = causal_matrix(times, open_, high, low, close, volume, bar_ms=INTERVAL_MS[interval])
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = _labels_on_contiguous_bars(times, close, HORIZON, INTERVAL_MS[interval])
     if len(close) < 200:
         return _empty(interval, "série curta")
-    t0, dev_end, _confirm_end, t_last = split_bounds(times)
+    t0, dev_end, confirm_end, t_last = split_bounds(times)
     folds, _search = make_folds(t0, dev_end, interval)
     bar = INTERVAL_MS[interval]
     oos_p: list[np.ndarray] = []
     oos_y: list[np.ndarray] = []
+    oos_tau: list[np.ndarray] = []
     last_tau = FALLBACK_TAU
     last_method = "platt"
     for fold in folds:
         tr = purged_mask(times, *fold["train"], HORIZON, bar, fold["val_cal"][0])
         cal = purged_mask(times, *fold["val_cal"], HORIZON, bar, fold["val_tau"][0])
         tau_m = purged_mask(times, *fold["val_tau"], HORIZON, bar, fold["test"][0])
-        te = (times >= fold["test"][0]) & (times < fold["test"][1]) & np.isfinite(y)
+        te = purged_mask(times, *fold["test"], HORIZON, bar, fold["test"][1]) & np.isfinite(y)
         x_tr, y_tr = _rows(X, y, tr)
         x_cal, y_cal = _rows(X, y, cal)
         x_tau, y_tau = _rows(X, y, tau_m)
         x_te, y_te = _rows(X, y, te)
         if len(y_tr) < 80 or len(y_cal) < 20 or len(y_te) < 10:
             continue
-        method = _choose_method(x_tr, y_tr, x_cal, y_cal, x_tau, y_tau)
+        # Não selecionar o calibrador usando val_tau: esse mesmo bloco escolhe o limiar.
+        # Até existir um bloco independente para seleção do método, manter Platt fixo.
+        method = "platt"
         apply = _fit_pair(x_tr, y_tr, x_cal, y_cal, method)
         if apply is None:
             continue
         p_tau = apply(x_tau) if len(y_tau) else np.array([])
-        if len(p_tau):
-            last_tau = _choose_tau(p_tau, y_tau)
+        fold_tau = _choose_tau(p_tau, y_tau) if len(p_tau) else FALLBACK_TAU
+        last_tau = fold_tau
         last_method = method
-        oos_p.append(apply(x_te))
+        fold_probabilities = apply(x_te)
+        oos_p.append(fold_probabilities)
         oos_y.append(y_te)
+        oos_tau.append(np.full(len(y_te), fold_tau, dtype=float))
     pooled_p = np.concatenate(oos_p) if oos_p else np.array([])
     pooled_y = np.concatenate(oos_y) if oos_y else np.array([])
-    hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, bar, last_method)
+    pooled_tau = np.concatenate(oos_tau) if oos_tau else np.array([])
+    hold_p, hold_y = _holdout_predictions(X, y, times, dev_end, confirm_end, bar, last_method)
     seal = suggestion_record(hold_p, hold_y, last_tau) if len(hold_p) else suggestion_record(np.array([]), np.array([]), last_tau)
-    pooled = suggestion_record(pooled_p, pooled_y, last_tau) if len(pooled_p) else suggestion_record(np.array([]), np.array([]), last_tau)
+    pooled = suggestion_record_by_threshold(pooled_p, pooled_y, pooled_tau) if len(pooled_p) else suggestion_record_by_threshold(np.array([]), np.array([]), np.array([]))
     latest_idx = len(close) - 1
     p_up = calibrated_at(X, y, latest_idx, last_method)
     band = _band_for(pooled_p, pooled_y, p_up)
@@ -342,12 +534,12 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
     }
 
 
-def _holdout_predictions(X, y, times, dev_end, bar, method):
+def _holdout_predictions(X, y, times, dev_end, confirm_end, bar, method):
     cal_start = dev_end - 2 * DAY_MS
     tau_start = dev_end - DAY_MS
-    tr = (times < cal_start) & (times + HORIZON * bar < cal_start)
+    tr = (times < cal_start) & (times + (HORIZON + 1) * bar < cal_start)
     cal = purged_mask(times, cal_start, tau_start, HORIZON, bar, tau_start)
-    te = (times >= dev_end) & np.isfinite(y)
+    te = (times >= dev_end) & (times < confirm_end) & (times + (HORIZON + 1) * bar < confirm_end) & np.isfinite(y)
     x_tr, y_tr = _rows(X, y, tr)
     x_cal, y_cal = _rows(X, y, cal)
     x_te, y_te = _rows(X, y, te)
@@ -393,7 +585,7 @@ def _empty(interval: str, reason: str) -> dict:
         "brier_oos": None,
         "reliability": [],
         "holdout_suggestions": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None, "threshold": FALLBACK_TAU},
-        "walkforward_suggestions": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None, "threshold": FALLBACK_TAU},
+        "walkforward_suggestions": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None, "threshold": None, "threshold_mode": "por_fold"},
         "oos_n": 0,
         "band": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None},
         "decision_time_ms": None,
@@ -403,17 +595,67 @@ def _empty(interval: str, reason: str) -> dict:
     }
 
 
-def latest_probability(times, open_, high, low, close, volume, method: str = "platt") -> float:
+def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.ndarray:
+    """Só rotula vencimentos quando todos os candles do horizonte são adjacentes."""
+    raw_times = np.asarray(times)
+    raw_close = np.asarray(close)
+    if raw_times.ndim != 1 or raw_close.ndim != 1 or len(raw_times) != len(raw_close):
+        raise ValueError("times e close precisam ser vetores alinhados")
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)) or horizon <= 0:
+        raise ValueError("horizon precisa ser um inteiro positivo")
+    if isinstance(bar_ms, (bool, np.bool_)) or not isinstance(bar_ms, (int, np.integer)) or bar_ms <= 0:
+        raise ValueError("bar_ms precisa ser um inteiro positivo")
+    # Não truncar timestamps fracionários nem aceitar NaN/strings/bools como tempo.
+    try:
+        numeric_times = raw_times.astype(np.float64)
+        close = raw_close.astype(float)
+    except (TypeError, ValueError, OverflowError):
+        return np.full(len(raw_close), np.nan, dtype=float)
+    int64 = np.iinfo(np.int64)
+    if (
+        raw_times.dtype.kind not in "iuf"
+        or not np.isfinite(numeric_times).all()
+        or not np.equal(numeric_times, np.floor(numeric_times)).all()
+        or np.any(numeric_times < int64.min)
+        or np.any(numeric_times >= 2**63)
+    ):
+        return np.full(len(raw_close), np.nan, dtype=float)
+    times = numeric_times.astype(np.int64)
+    y = vertical_labels(close, int(horizon))
+    # Python int evita overflow de int64 ao comparar timestamps extremos.
+    gaps = np.fromiter(
+        (int(right) - int(left) for left, right in zip(times[:-1], times[1:])),
+        dtype=object,
+        count=max(0, len(times) - 1),
+    )
+    if len(gaps) and any(gap <= 0 for gap in gaps):
+        return np.full(len(close), np.nan, dtype=float)
+    if len(times) <= horizon:
+        return y
+    valid = np.ones(len(times) - horizon, dtype=bool)
+    for step in range(horizon):
+        valid &= np.asarray(gaps[step : step + len(valid)] == bar_ms, dtype=bool)
+    y[np.flatnonzero(~valid)] = np.nan
+    return y
+
+
+def latest_probability(times, open_, high, low, close, volume, method: str = "platt", bar_ms: int = 60_000) -> float:
     if len(close) < 80:
         return 0.5
-    matrix = causal_matrix(times, open_, high, low, close, volume)
+    matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar_ms)
     X = matrix[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = _labels_on_contiguous_bars(times, close, HORIZON, bar_ms)
     return calibrated_at(X, y, len(close) - 1, method)
 
 
 def _acted_side(p_up: float, tau: float) -> str:
-    p_up = float(p_up)
+    try:
+        p_up = float(p_up)
+        tau = float(tau)
+    except (TypeError, ValueError, OverflowError):
+        return "AGUARDAR"
+    if not np.isfinite(p_up) or not 0.0 <= p_up <= 1.0 or not np.isfinite(tau) or not 0.5 < tau <= 1.0:
+        return "AGUARDAR"
     p_down = 1.0 - p_up
     if p_up >= tau and p_up >= p_down:
         return "COMPRA"
@@ -424,9 +666,9 @@ def _acted_side(p_up: float, tau: float) -> str:
 
 def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str) -> list[dict]:
     """Decisões fora da amostra, cada uma contra o fechamento real. Não preenche buracos."""
-    Xfull = causal_matrix(times, open_, high, low, close, volume)
+    Xfull = causal_matrix(times, open_, high, low, close, volume, bar_ms=INTERVAL_MS[interval])
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = _labels_on_contiguous_bars(times, close, HORIZON, INTERVAL_MS[interval])
     if len(close) < 200:
         return []
     t0, dev_end, _confirm_end, _t_last = split_bounds(times)
@@ -434,8 +676,7 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
     if not folds:
         return []
     bar = INTERVAL_MS[interval]
-    staged: list[tuple[int, float]] = []
-    last_tau = FALLBACK_TAU
+    staged: list[tuple[int, float, float]] = []
     for fold in folds:
         tr = purged_mask(times, *fold["train"], HORIZON, bar, fold["val_cal"][0])
         cal = purged_mask(times, *fold["val_cal"], HORIZON, bar, fold["val_tau"][0])
@@ -444,26 +685,28 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         x_tr, y_tr = _rows(X, y, tr)
         x_cal, y_cal = _rows(X, y, cal)
         x_tau, y_tau = _rows(X, y, tau_m)
-        idx = np.where(te & np.isfinite(X).all(axis=1))[0]
+        idx = np.where(te & np.isfinite(X).all(axis=1) & np.isfinite(y))[0]
         idx = idx[(idx + HORIZON) < len(close)]
+        idx = idx[times[idx] + (HORIZON + 1) * bar < fold["test"][1]]
         if len(y_tr) < 80 or len(y_cal) < 20 or len(idx) < 10:
             continue
-        method = _choose_method(x_tr, y_tr, x_cal, y_cal, x_tau, y_tau)
+        # Não selecionar o calibrador usando val_tau: esse mesmo bloco escolhe o limiar.
+        # Até existir um bloco independente para seleção do método, manter Platt fixo.
+        method = "platt"
         apply = _fit_pair(x_tr, y_tr, x_cal, y_cal, method)
         if apply is None:
             continue
         p_tau = apply(x_tau) if len(y_tau) else np.array([])
-        if len(p_tau):
-            last_tau = _choose_tau(p_tau, y_tau)
+        fold_tau = _choose_tau(p_tau, y_tau) if len(p_tau) else FALLBACK_TAU
         probs = apply(X[idx])
-        staged.extend((int(i), float(p)) for i, p in zip(idx.tolist(), probs.tolist()))
+        staged.extend((int(i), float(p), float(fold_tau)) for i, p in zip(idx.tolist(), probs.tolist()))
     seen: set[int] = set()
     trades: list[dict] = []
-    for i, p_up in staged:
+    for i, p_up, fold_tau in staged:
         if i in seen:
             continue
         seen.add(i)
-        direction = _acted_side(p_up, last_tau)
+        direction = _acted_side(p_up, fold_tau)
         if direction == "AGUARDAR":
             continue
         entry = float(close[i])

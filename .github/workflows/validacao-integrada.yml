@@ -8,12 +8,18 @@ on:
       - audit/corrections-auth-export-live-probabilities-2026-12-21
       - audit/candle-settlement-mainline-2026-12-21
       - audit/backfill-repair-history-continuity-2026-12-21
+      - fix/critical-data-integrity-2026-12
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - main
       - audit/candle-settlement-mainline-2026-12-21
   workflow_dispatch:
+
+# Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -35,6 +41,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest==9.2.0
+      - name: Validar sintaxe JavaScript do frontend
+        run: |
+          node --check frontend/app.js
+          node --check frontend/sw.js
       - name: Executar suite completa
         env:
           PYTHONPATH: backend

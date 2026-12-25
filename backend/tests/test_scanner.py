@@ -2,14 +2,55 @@
 
 import base64
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from app.auto_paper import UNCERTIFIED_LABEL
 from app.candles import Candle
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
-from app.scanner import PAUSE_MS, pause_until, trend_alignment
+from app.scanner import PAUSE_MS, _finite_probability, _finite_threshold, pause_until, trend_alignment
 from app.service import Hub
 from app.store import Store
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0, 0.0),
+        (0.5, 0.5),
+        (1, 1.0),
+        ("0.75", 0.75),
+        (None, None),
+        (True, None),
+        ("inválido", None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (-0.01, None),
+        (1.01, None),
+    ],
+)
+def test_scanner_probability_input_is_finite_and_bounded(value, expected):
+    assert _finite_probability(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0.51, 0.51),
+        (0.55, 0.55),
+        (1, 1.0),
+        (0.5, None),
+        (True, None),
+        (None, None),
+        ("inválido", None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (1.01, None),
+    ],
+)
+def test_scanner_threshold_input_is_finite_and_strictly_above_half(value, expected):
+    assert _finite_threshold(value) == expected
+
 
 PASSWORD = "titan-test-secret"
 
@@ -19,8 +60,11 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _rising(store, symbol, n=120):
-    start = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
+def _rising(store, symbol, n=400, now_ms=None, latest_source="LIVE_WS", latest_integrity_ok=True, historical_prefix=False):
+    if now_ms is None:
+        now_ms = 1_700_000_000_000
+    now_ms = int(now_ms) - (int(now_ms) % 60_000)
+    start = now_ms - n * 60_000
     for i in range(n):
         close = 100 + i * 0.4
         store.insert_candle(
@@ -33,8 +77,9 @@ def _rising(store, symbol, n=120):
                 low=close - 0.3,
                 close=close,
                 volume=1,
-                source="REST_HISTORICAL",
+                source=(latest_source if i == n - 1 else ("REST_HISTORICAL" if historical_prefix and i < n - 50 else "LIVE_WS")),
                 received_at_ms=start + (i + 1) * 60_000,
+                integrity_ok=latest_integrity_ok if i == n - 1 else True,
             )
         )
 
@@ -85,9 +130,9 @@ def test_trend_and_pause_rules():
 
 def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
-    hub.auto.set_enabled(True)
     now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now)
+    hub.auto.set_enabled(True)
     hub.last_rx["BTCUSDT.OTC"] = now
     report = hub.scanner.scan(hub, now, force=True)
     opened = hub.store.open_auto_trades()
@@ -114,11 +159,41 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     assert LIVE_EXECUTION == "DISABLED"
 
 
+def test_scanner_blocks_rest_historical_tail_even_when_socket_is_recent(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now, latest_source="REST_HISTORICAL")
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    report = hub.scanner.scan(hub, now, force=True)
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "feed atrasado"
+
+
+def test_scanner_blocks_latest_candle_marked_integrity_invalid(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now, latest_integrity_ok=False)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    # O último evento inválido é descartado pelo Store; o último candle íntegro
+    # passa a estar além da janela máxima de 120s no momento da varredura.
+    scan_at = now + 120_001
+    hub.last_rx["BTCUSDT.OTC"] = scan_at
+    report = hub.scanner.scan(hub, scan_at, force=True)
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "feed atrasado"
+
+
 def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
-    hub.auto.set_enabled(True)
     now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now)
+    hub.auto.set_enabled(True)
     hub.last_rx["BTCUSDT.OTC"] = now
     hub.probability_panel = _panel("BTCUSDT.OTC", p_high=0.40)
     report = hub.scanner.scan(hub, now, force=True)
@@ -139,9 +214,9 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
 
 def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
+    start = 1_700_000_040_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=start)
     hub.auto.set_enabled(True)
-    start = 1_700_000_000_000
     for i in range(3):
         opened = hub.auto.on_candle(
             symbol="BTCUSDT.OTC",
@@ -152,10 +227,12 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
             source="LIVE_WS",
             entry_close=100.0,
             now_ms=start + i * 120_000,
+            candle_open_time_ms=start + i * 120_000 - 60_000,
             interval="1m",
             horizon=1,
             complete=True,
             has_live_probability=True,
+            integrity_ok=True,
         )
         assert opened["opened"]["opened"] is True
         assert opened["opened"]["stake"] == 1.0
@@ -169,6 +246,8 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
             entry_close=90.0,
             now_ms=start + i * 120_000 + 60_000,
             has_live_probability=True,
+            integrity_ok=True,
+            candle_open_time_ms=((start + i * 120_000) // 60_000) * 60_000,
         )
         assert settled["settled"][0]["result"] == "LOSS"
     assert hub.auto.store.auto_account()["stake"] == 1.0
@@ -221,3 +300,71 @@ def test_scanner_endpoints_require_auth_and_csv_is_append_only(tmp_path, monkeyp
         assert "/api/heartbeat" in script
         assert "SUPOSITO" not in script
         assert "PAYOUT SUPOSTO 80%" in script
+
+
+
+def test_scanner_blocks_historical_or_mixed_mtf_tail_even_with_live_latest_m1(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now, historical_prefix=True)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    report = hub.scanner.scan(hub, now, force=True)
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["state"] == "ESPERANDO"
+    assert btc["reason"] == "feed atrasado"
+
+
+
+def test_hub_does_not_refresh_feed_or_volume_diagnostics_for_duplicate_tick(tmp_path):
+    hub = Hub(Store(tmp_path / "duplicate.db"))
+    symbol = "BTCUSDT.OTC"
+    micro = {
+        "symbol": symbol,
+        "time_ms": 1_700_000_100_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.5, "volume": 2.0, "volume_present": True,
+    }
+    hub.on_price(micro, 1_700_000_101_000)
+    first_rx = hub.last_rx[symbol]
+    first_count = hub.volume_diagnostics[symbol].snapshot()["sample_count"]
+    hub.on_price(dict(micro), 1_700_000_102_000)
+    assert hub.last_rx[symbol] == first_rx
+    assert hub.volume_diagnostics[symbol].snapshot()["sample_count"] == first_count
+
+
+
+def test_scanner_fails_closed_when_model_threshold_is_invalid(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    hub.probability_panel = _panel("BTCUSDT.OTC", threshold=float("nan"))
+
+    report = hub.scanner.scan(hub, now, force=True)
+
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["p_up"] is None
+    assert btc["verdict"] == "AGUARDAR"
+    assert btc["state"] == "ESPERANDO"
+
+
+
+def test_scanner_fails_closed_when_model_probability_is_non_finite(tmp_path):
+    hub = _hub(tmp_path)
+    now = 1_700_100_000_000
+    _rising(hub.store, "BTCUSDT.OTC", now_ms=now)
+    hub.auto.set_enabled(True)
+    hub.last_rx["BTCUSDT.OTC"] = now
+    hub.probability_panel = _panel("BTCUSDT.OTC", p_high=float("nan"))
+
+    report = hub.scanner.scan(hub, now, force=True)
+
+    assert hub.store.open_auto_trades() == []
+    btc = next(row for row in report["ranked"] if row["symbol"] == "BTCUSDT.OTC")
+    assert btc["p_up"] is None
+    assert btc["verdict"] == "AGUARDAR"
+    assert btc["state"] == "ESPERANDO"

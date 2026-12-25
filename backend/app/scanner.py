@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from .auto_paper import (
@@ -13,6 +14,7 @@ from .auto_paper import (
     UNCERTIFIED_LABEL,
 )
 from .chart_tools import usefulness
+from .candles import has_live_contiguous_tail
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
 from .filter_monitor import record_filter_observation, settle_due_filter_observations
@@ -37,6 +39,32 @@ SNIPER_PAUSE_REASON = "SNIPER: pausa imediata após 1 loss (15 min)"
 TREND_REASON = "tendência indefinida"
 PROB_REASON = "probabilidade abaixo do limite"
 PRICE_REASON = "sem preço real"
+
+
+def _finite_probability(value) -> float | None:
+    """Aceita somente probabilidades numéricas finitas no intervalo fechado [0, 1]."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        probability = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+        return None
+    return probability
+
+
+def _finite_threshold(value) -> float | None:
+    """Limiar inválido não pode ser convertido em autorização implícita."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(threshold) or not 0.5 < threshold <= 1.0:
+        return None
+    return threshold
 
 
 def _pnl(trades: list[dict], symbol: str) -> float | None:
@@ -362,9 +390,14 @@ class Scanner:
             if found.get("marketClosed") or found.get("market_closed"):
                 market_closed = True
             raw = found.get("p_up")
-            probs[interval] = None if raw is None else float(raw)
+            probs[interval] = _finite_probability(raw)
             if interval == "1m" and found.get("threshold") is not None:
-                threshold = float(found["threshold"])
+                candidate_threshold = _finite_threshold(found["threshold"])
+                if candidate_threshold is None:
+                    # Um limiar malformado não pode liberar uma entrada por fallback.
+                    probs["1m"] = None
+                else:
+                    threshold = candidate_threshold
         closed_set = getattr(hub, "market_closed_symbols", None) or set()
         if symbol in closed_set:
             market_closed = True
@@ -379,11 +412,36 @@ class Scanner:
             if interval == "1m" and frames:
                 price = float(frames[-1].close)
         forming = hub.builders[symbol].snapshot_forming() if symbol in hub.builders else None
-        if forming and forming.get("close"):
-            price = float(forming["close"])
+        # Entradas usam o último M1 fechado e íntegro; candle em formação é contexto, não preço de entrada.
         if price is not None:
             settle_due_filter_observations(hub.store, symbol=symbol, exit_close=price, now_ms=int(now_ms))
-        fresh = symbol in hub.last_rx and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+        latest_m1 = (frames_by_tf.get("1m") or [])[-1] if frames_by_tf.get("1m") else None
+        latest_close_at_ms = (
+            int(latest_m1.open_time_ms) + 60_000 if latest_m1 is not None else None
+        )
+        candle_age_ms = (
+            int(now_ms) - latest_close_at_ms if latest_close_at_ms is not None else None
+        )
+        # A cauda M1 recente não basta: os timeframes usados no consenso também
+        # precisam ser contínuos e integralmente LIVE_WS, sem histórico/mistura.
+        live_mtf_ok = all(
+            has_live_contiguous_tail(frames_by_tf.get(tf) or [], tf, 21)
+            for tf in ("1m", "5m", "15m")
+        )
+        live_candle_ok = bool(
+            latest_m1 is not None
+            and latest_m1.source == "LIVE_WS"
+            and latest_m1.complete
+            and latest_m1.integrity_ok
+            and candle_age_ms is not None
+            and -5_000 <= candle_age_ms <= 120_000
+            and live_mtf_ok
+        )
+        fresh = (
+            symbol in hub.last_rx
+            and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
+            and live_candle_ok
+        )
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
         row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
@@ -459,6 +517,9 @@ class Scanner:
             "threshold": threshold,
             "price": price,
             "fresh": fresh,
+            "live_candle_ok": live_candle_ok,
+            "entry_time_ms": latest_close_at_ms,
+            "live_candle_source": latest_m1.source if latest_m1 is not None else "MISSING",
             "paused": paused,
             "has_open": has_open,
             "market_closed": bool(market_closed),
@@ -563,14 +624,16 @@ class Scanner:
                 certified=False,
                 suggestion=cand_dir,
                 fresh=True,
-                source="LIVE_WS",
                 entry_close=price,
                 now_ms=int(now_ms),
+                entry_time_ms=item.get("entry_time_ms"),
                 interval=open_interval,
                 horizon=1,
-                complete=True,
+                complete=bool(item.get("live_candle_ok")),
+                integrity_ok=bool(item.get("live_candle_ok")),
                 has_live_probability=True,
                 market_closed=market_closed,
+                source=str(item.get("live_candle_source") or "MISSING"),
                 meta_gate=meta_gate,
                 cert_lock=cert_lock,
                 sniper_gate=sniper_gate,

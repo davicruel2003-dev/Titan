@@ -12,13 +12,13 @@ from pathlib import Path
 import numpy as np
 
 from .auto_paper import AutoPaper
-from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, session_day
+from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, has_live_contiguous_tail, session_day
 from .engine import decide
 from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
 from .protocol import INTERVAL_MS
-from .probability import latest_probability, with_suggestion
+from .probability import MIN_LIVE_CALIBRATION_BARS, latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
 from .scanner import Scanner
@@ -138,7 +138,7 @@ class Hub:
         if status == "RECONECTANDO":
             for builder in self.builders.values():
                 builder.discard_forming_after_disconnect()
-        self.store.audit("ws_status", {"status": status})
+        self._audit_safely("ws_status", {"status": status})
         logging.getLogger("titan.feed").info("titan_event=ws_status status=%s", status)
 
     def add_tick_listener(self, fn) -> None:
@@ -160,7 +160,7 @@ class Hub:
             "high": float(micro["high"]),
             "low": float(micro["low"]),
             "close": float(micro["close"]),
-            "volume": float(micro.get("volume") or 0),
+            "volume": micro.get("volume") if micro.get("volume_present", True) else None,
             "received_at_ms": int(received_at_ms),
             "forming": self.builders[symbol].snapshot_forming(),
         }
@@ -190,7 +190,18 @@ class Hub:
 
     def on_price(self, micro: dict, received_at_ms: int) -> None:
         symbol = micro["symbol"]
+        builder = self.builders[symbol]
+        closed = builder.update(micro, received_at_ms)
+        # Somente eventos aceitos pelo validador renovam frescor, diagnósticos
+        # e interface. Ticks inválidos, duplicados ou fora de ordem não contam.
+        if not builder.last_update_accepted:
+            return
         self.last_rx[symbol] = received_at_ms
+        self.volume_diagnostics[symbol].observe(
+            int(micro["time_ms"]),
+            micro.get("volume") if micro.get("volume_present", True) else None,
+            int(received_at_ms)
+        )
         audit_clock = getattr(self, "_feed_audit_at", None)
         if audit_clock is None:
             audit_clock = self._feed_audit_at = {}
@@ -208,16 +219,10 @@ class Hub:
                         "tick_time_ms": int(micro["time_ms"]),
                         "stored_m1_count": count,
                         "stored_m1_tip_ms": tip,
-                        "builder_gap_count": len(self.builders[symbol].gaps),
+                        "builder_gap_count": len(builder.gaps),
                     },
                 )
             audit_clock[symbol] = now_mono
-        self.volume_diagnostics[symbol].observe(
-            int(micro["time_ms"]),
-            micro.get("volume") if micro.get("volume_present", True) else None,
-            int(received_at_ms)
-        )
-        closed = self.builders[symbol].update(micro, received_at_ms)
         self._emit_tick(micro, received_at_ms)
         stored = [candle for candle in closed if self.store.insert_candle(candle)]
         if not stored:
@@ -286,7 +291,8 @@ class Hub:
             feed_event_is_fresh = -5_000 <= received_lag_ms <= 120_000
             frames_are_current = bool(frames) and frames[-1].open_time_ms + bar == expected_close_at_ms
             frames_are_contiguous = has_contiguous_tail(frames, interval, 30)
-            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and feed_event_is_fresh:
+            frames_are_live = has_live_contiguous_tail(frames, interval, 30)
+            if len(frames) >= 30 and frames_are_current and frames_are_contiguous and frames_are_live and feed_event_is_fresh:
                 quality, fresh = self._quality(candle.symbol)
                 decision = decide(
                     candle.symbol,
@@ -367,7 +373,7 @@ class Hub:
             # Já existe event loop na thread atual; agenda sem bloquear
             return self.market_closed_symbols
         except Exception as exc:
-            self.store.audit("symbols_meta_error", {"error": type(exc).__name__})
+            self._audit_safely("symbols_meta_error", {"error": type(exc).__name__})
             return self.market_closed_symbols
         self._apply_symbols_meta(meta)
         return self.market_closed_symbols
@@ -386,7 +392,7 @@ class Hub:
                 meta = await fetch_symbols_metadata(client)
             self._apply_symbols_meta(meta)
         except Exception as exc:
-            self.store.audit("symbols_meta_error", {"error": type(exc).__name__})
+            self._audit_safely("symbols_meta_error", {"error": type(exc).__name__})
         return self.market_closed_symbols
 
     def _apply_symbols_meta(self, meta: dict[str, dict]) -> None:
@@ -408,7 +414,16 @@ class Hub:
         if not self.auto.store.auto_enabled():
             return
         # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
-        self.auto._settle_due(candle.symbol, candle.close, candle.received_at_ms, "1m")
+        self.auto._settle_due(
+            candle.symbol,
+            candle.close,
+            candle.received_at_ms,
+            "1m",
+            candle_open_time_ms=candle.open_time_ms,
+            candle_source=candle.source,
+            complete=candle.complete,
+            integrity_ok=candle.integrity_ok,
+        )
         try:
             self.scanner.scan(self, candle.received_at_ms, force=True)
         except Exception:
@@ -497,7 +512,7 @@ class Hub:
         for vote in (ollama, gemini):
             vote["weight"] = 0.0
         # Não alteram o sinal. Ficam no registro para validação forward.
-        self.store.audit("llm_votes", {"symbol": symbol, "votes": [ollama, gemini]})
+        self._audit_safely("llm_votes", {"symbol": symbol, "votes": [ollama, gemini]})
 
     async def backfill(self) -> None:
         import httpx
@@ -653,7 +668,7 @@ class Hub:
                 },
             )
         except Exception as exc:
-            self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+            self._audit_safely("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
         finally:
             failed = getattr(self, "_candle_backfill_failed_at", None)
             if failed is None:
@@ -677,12 +692,13 @@ class Hub:
 
     def _scan_once(self) -> None:
         now_ms = int(time.time() * 1000)
-        if not self.auto.store.auto_enabled():
-            return
-        try:
-            self.scanner.scan(self, now_ms)
-        except Exception:
-            return
+        # A atualização de probabilidade ao vivo é independente do AUTO:
+        # manter o AUTO desligado não deve congelar o painel de análise.
+        if self.auto.store.auto_enabled():
+            try:
+                self.scanner.scan(self, now_ms)
+            except Exception:
+                pass
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
@@ -696,39 +712,61 @@ class Hub:
             return
         self._last_live_score = time.monotonic()
         self._scored_tip[symbol] = tip
-        try:
-            frames = self._frames(symbol, "1m")
-            if len(frames) < 80:
-                return
-            row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
-            p_up = latest_probability(
-                np.array([c.open_time_ms for c in frames]),
-                np.array([c.open for c in frames]),
-                np.array([c.high for c in frames]),
-                np.array([c.low for c in frames]),
-                np.array([c.close for c in frames]),
-                np.array([c.volume for c in frames]),
-                row.get("method") or "platt",
-            )
-            key = (symbol, "1m")
-            self._live_p[key] = float(p_up)
-            self._live_p_at[key] = int(time.time() * 1000)
+        updated = False
+        invalidated = False
+        # Cada timeframe usa seu próprio modelo e sua própria série agregada.
+        # Só publicar probabilidade ao vivo quando toda a cauda usada for LIVE_WS,
+        # contínua e íntegra; backfill ou mistura de origens não pode virar previsão.
+        for interval in ("1m", "5m", "15m"):
+            try:
+                frames = self._frames(symbol, interval)
+                if len(frames) < MIN_LIVE_CALIBRATION_BARS or not has_live_contiguous_tail(frames, interval, MIN_LIVE_CALIBRATION_BARS):
+                    key = (symbol, interval)
+                    invalidated = invalidated or key in self._live_p or key in self._live_p_at
+                    self._live_p.pop(key, None)
+                    self._live_p_at.pop(key, None)
+                    continue
+                row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get(interval) or {}
+                p_up = latest_probability(
+                    np.array([c.open_time_ms for c in frames]),
+                    np.array([c.open for c in frames]),
+                    np.array([c.high for c in frames]),
+                    np.array([c.low for c in frames]),
+                    np.array([c.close for c in frames]),
+                    np.array([c.volume for c in frames]),
+                    row.get("method") or "platt",
+                    bar_ms=INTERVAL_MS[interval],
+                )
+                # Nunca publicar NaN, infinito ou probabilidade fora do domínio.
+                if not np.isfinite(p_up) or not 0.0 <= float(p_up) <= 1.0:
+                    raise ValueError("probabilidade ao vivo inválida")
+                key = (symbol, interval)
+                self._live_p[key] = float(p_up)
+                self._live_p_at[key] = int(time.time() * 1000)
+                updated = True
+            except Exception:
+                # Falha isolada de um timeframe não invalida os demais.
+                key = (symbol, interval)
+                invalidated = invalidated or key in self._live_p or key in self._live_p_at
+                self._live_p.pop(key, None)
+                self._live_p_at.pop(key, None)
+        if updated or invalidated:
             self._prob_cache.clear()
-        except Exception:
-            return
 
     async def scan_forever(self) -> None:
         while not self._stop_scan:
             self.loop_ticks = getattr(self, "loop_ticks", 0) + 1
             try:
                 await self.refresh_market_closed_async(ttl_s=30.0)
-                if self.auto.store.auto_enabled():
-                    await asyncio.to_thread(self._scan_once)
-                    await asyncio.sleep(self.scan_cadence_s())
-                    continue
             except Exception as exc:
                 self.boot_error = repr(exc)
-            await asyncio.sleep(min(self.scan_cadence_s(), SCAN_FAST_S))
+            # O ciclo de análise deve rodar mesmo com AUTO desligado. O próprio
+            # _scan_once mantém o scanner de operações condicionado ao AUTO.
+            try:
+                await asyncio.to_thread(self._scan_once)
+            except Exception as exc:
+                self.boot_error = repr(exc)
+            await asyncio.sleep(self.scan_cadence_s())
 
     async def keep_alive(self) -> None:
         base = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
@@ -889,6 +927,8 @@ class Hub:
             live_at = self._live_p_at.get(key)
             is_live = (
                 live is not None
+                and np.isfinite(live)
+                and 0.0 <= float(live) <= 1.0
                 and live_at is not None
                 and 0 <= now_ms - live_at <= 90_000
             )

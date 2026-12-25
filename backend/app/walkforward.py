@@ -26,7 +26,7 @@ def make_folds(t0: int, dev_end: int, interval: str) -> tuple[list[dict], int]:
     step = int(PROTOCOL["step_days"]) * DAY_MS
     cursor = search_end + val_cal + val_tau
     folds = []
-    while cursor + test <= dev_end:
+    while cursor + test <= dev_end and cursor - val_tau - val_cal - train >= t0:
         folds.append(
             {
                 "train": (cursor - val_tau - val_cal - train, cursor - val_tau - val_cal),
@@ -40,9 +40,15 @@ def make_folds(t0: int, dev_end: int, interval: str) -> tuple[list[dict], int]:
 
 
 def purged_mask(times: np.ndarray, start: int, end: int, horizon: int, bar_ms: int, label_before: int | None) -> np.ndarray:
+    """Inclui apenas rótulos cujo candle de vencimento já fechou antes do limite.
+
+    ``times`` marca a abertura do candle de entrada; ``vertical_labels`` compara
+    o fechamento de i com o fechamento de i+horizon. Por isso o resultado só
+    existe em ``open_time + (horizon + 1) * bar_ms``.
+    """
     mask = (times >= start) & (times < end)
     if label_before is not None:
-        mask = mask & (times + horizon * bar_ms < label_before)
+        mask = mask & (times + (horizon + 1) * bar_ms < label_before)
     return mask
 
 
@@ -60,7 +66,7 @@ def walk_forward(dirs: np.ndarray, probs: np.ndarray, y: np.ndarray, times: np.n
     for fold in folds:
         val_cal = purged_mask(times, *fold["val_cal"], horizon, bar, fold["val_tau"][0]) & np.isfinite(y)
         val_tau = purged_mask(times, *fold["val_tau"], horizon, bar, fold["test"][0]) & np.isfinite(y)
-        test = (times >= fold["test"][0]) & (times < fold["test"][1]) & np.isfinite(y)
+        test = purged_mask(times, *fold["test"], horizon, bar, fold["test"][1]) & np.isfinite(y)
         weights = weights_from_hits(dirs, y, val_cal)
         tau = choose_tau(
             dirs, probs, weights, y, val_tau,
@@ -116,11 +122,18 @@ def freeze_on_prefix(dirs, probs, y, times, end_ms: int, interval: str, horizon:
         min_signals=int(PROTOCOL["min_signals_fold"]),
         max_coverage=float(PROTOCOL["max_coverage"]),
     )
-    return {"weights": weights, "tau": tau, "val_cal_start": val_cal_start}
+    return {"weights": weights, "tau": tau, "val_cal_start": val_cal_start, "interval": interval, "horizon": horizon}
 
 
 def apply_frozen(dirs, probs, y, times, start_ms: int, end_ms: int, frozen: dict, names: list[str]) -> dict:
-    mask = (times >= start_ms) & (times < end_ms) & np.isfinite(y)
+    bar = INTERVAL_MS[frozen["interval"]]
+    horizon = int(frozen["horizon"])
+    mask = (
+        (times >= start_ms)
+        & (times < end_ms)
+        & (times + (horizon + 1) * bar < end_ms)
+        & np.isfinite(y)
+    )
     pred = chair_arrays(
         dirs, probs, frozen["weights"], frozen["tau"], float(PROTOCOL["quorum"]), int(PROTOCOL["min_voters"])
     )

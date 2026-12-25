@@ -1,3 +1,4 @@
+// TITAN frontend — syntax validation target
 const ASSETS = ["ADAUSDT.OTC","BTCUSDT.OTC","ETHUSDT.OTC","SOLUSDT.OTC","XRPUSDT.OTC","EURUSD.OTC","GBPUSD.OTC","EURGBP.OTC","USDJPY.OTC","GOOGLUSDT.OTC"];
 const MODES = { Cauteloso: 0.60, Equilibrado: 0.55, Ousado: 0.52 };
 const state = {
@@ -787,8 +788,16 @@ function minuteOpen(bucket, tick) {
 }
 
 function applyDirectTick(tick) {
+  if (!tick || ![tick.time, tick.open, tick.high, tick.low, tick.close].every(Number.isFinite)) return;
+  if (tick.time <= 0 || tick.open <= 0 || tick.high <= 0 || tick.low <= 0 || tick.close <= 0) return;
+  if (tick.high < Math.max(tick.open, tick.close, tick.low) || tick.low > Math.min(tick.open, tick.close, tick.high)) return;
+  state.lastTickEventMs = state.lastTickEventMs || {};
+  const lastEvent = state.lastTickEventMs[state.symbol];
+  if (Number.isFinite(lastEvent) && tick.time < lastEvent) return;
   const bucket = Math.floor(tick.time / 60000) * 60000;
   const prev = state.forming && state.forming.symbol === state.symbol ? state.forming : null;
+  if (prev && bucket < prev.open_time_ms) return;
+  state.lastTickEventMs[state.symbol] = tick.time;
   let bar;
   let fresh = false;
   if (prev && prev.open_time_ms === bucket) {
@@ -868,24 +877,29 @@ function connectPriceFeed() {
 function onTick(msg) {
   if (!msg || msg.type !== "tick" || !msg.symbol) return;
   if (directFeedOpen()) return;
-  state.lastTickAt[msg.symbol] = Date.now();
   if (Number.isFinite(msg.received_at_ms)) {
     const relay = Date.now() - msg.received_at_ms;
     if (relay >= 0 && relay < 5000) state.relayMs = relay;
   }
   if (msg.symbol !== state.symbol || !msg.forming || !msg.forming.open_time_ms) {
+    state.lastTickAt[msg.symbol] = Date.now();
     paintLiveBadge();
     return;
   }
   const forming = {
     symbol: msg.symbol,
-    open_time_ms: msg.forming.open_time_ms,
+    open_time_ms: Number(msg.forming.open_time_ms),
     open: Number(msg.forming.open),
     high: Number(msg.forming.high),
     low: Number(msg.forming.low),
     close: Number(msg.forming.close),
   };
+  if (![forming.open_time_ms, forming.open, forming.high, forming.low, forming.close].every(Number.isFinite)) return;
+  if (forming.open_time_ms <= 0 || [forming.open, forming.high, forming.low, forming.close].some((price) => price <= 0)) return;
+  if (forming.high < Math.max(forming.open, forming.close, forming.low) || forming.low > Math.min(forming.open, forming.close, forming.high)) return;
   const prev = state.forming;
+  if (prev && prev.symbol === msg.symbol && forming.open_time_ms < prev.open_time_ms) return;
+  state.lastTickAt[msg.symbol] = Date.now();
   if (prev && prev.symbol === msg.symbol && forming.open_time_ms > prev.open_time_ms) {
     upsertM1(prev);
     state.seriesStamp = "";
@@ -926,6 +940,11 @@ function paintLiveBadge() {
   }
 }
 
+// Cancelamentos permanecem no histórico, mas não contam como operações liquidadas.
+function isSettledTrade(trade) {
+  return Boolean(trade && ["WIN", "LOSS", "EMPATE"].includes(trade.result));
+}
+
 function weekBars(trades) {
   const days = [];
   for (let i = 6; i >= 0; i--) {
@@ -933,7 +952,7 @@ function weekBars(trades) {
     days.push({ key: spKey(ms), letter: letter(ms), wins: 0, n: 0 });
   }
   (trades || []).forEach((trade) => {
-    if (!trade.closed_at_ms || !trade.result) return;
+    if (!trade.closed_at_ms || !isSettledTrade(trade)) return;
     const key = spKey(trade.closed_at_ms);
     const day = days.find((item) => item.key === key);
     if (!day) return;
@@ -944,7 +963,7 @@ function weekBars(trades) {
 }
 
 function statsOf(trades) {
-  const closed = (trades || []).filter((trade) => trade.result);
+  const closed = (trades || []).filter(isSettledTrade);
   const wins = closed.filter((trade) => trade.result === "WIN").length;
   const pnl = closed.reduce((sum, trade) => sum + (Number(trade.pnl) || 0), 0);
   return { n: closed.length, wins, pnl, rate: closed.length ? wins / closed.length : 0 };
@@ -1200,6 +1219,7 @@ function operarTemplate() {
     <section class="acc ${state.configOpen ? "open" : ""}" id="config">
       <button type="button" id="config-toggle">Configurações <span class="muted">entrada ${money(0.4)} · meta 120 · expira ${state.horizon}</span></button>
       <div class="body">
+        <div class="field"><span>BACKUP DO BANCO</span><a class="btn ghost" id="download-sqlite-backup" href="/api/backup/sqlite">Baixar backup SQLite</a><div class="muted">Baixa uma cópia consistente do banco, incluindo candles, operações e auditoria. Guarde o arquivo fora deste servidor.</div></div>
         <div class="field"><span>ENTRADA</span><b>US$ 0,40 fixos</b><div class="muted">Stake do paper experimental. Não muda com o modo.</div></div>
         <div class="field"><span>META</span><b>US$ 120</b><div class="muted">US$ 1.000 bloqueada.</div></div>
         <div class="field"><span>STOP LOSS (paper)</span><b>pausa por drawdown e perda diária</b><div class="muted">Limites do simulador. Não aumenta a mão.</div></div>
@@ -1756,7 +1776,7 @@ function paintEquityCard() {
   set("equity-pnl", sign(pnl) + deskMoney(Math.abs(pnl)), pnl > 0 ? "up" : pnl < 0 ? "down" : "neutral");
   set("equity-roi", sign(roi) + Math.abs(roi).toFixed(2) + "%", roi > 0 ? "up" : roi < 0 ? "down" : "neutral");
   const settled = (auto.trades || [])
-    .filter((trade) => trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
+    .filter((trade) => isSettledTrade(trade) && trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
     .slice()
     .sort((a, b) => (Number(a.closed_at_ms) - Number(b.closed_at_ms)) || (Number(a.id) - Number(b.id)));
   const points = [{ val: EQUITY_BASE, tag: "S", kind: "start" }];
@@ -1906,7 +1926,7 @@ function paintPositionsAndTrades() {
     const recent = (auto.trades || []).slice(0, 8);
     tradesHost.innerHTML = recent.length ? recent.map((t) => {
       const cls = t.result === "WIN" ? "up" : t.result === "LOSS" ? "down" : "k";
-      const pnlVal = t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl)));
+      const pnlVal = t.result === "CANCELED" ? "CANCELADA" : (t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl))));
       const tm = (t.closed_at_ms || t.opened_at_ms)
         ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(t.closed_at_ms || t.opened_at_ms))
         : "—";

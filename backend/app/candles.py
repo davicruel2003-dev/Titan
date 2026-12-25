@@ -7,6 +7,7 @@ import json
 import math
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from numbers import Integral
 from zoneinfo import ZoneInfo
 
 from .protocol import INTERVAL_MS
@@ -42,6 +43,21 @@ class Candle:
             "close": self.close,
             "volume": self.volume,
             "source": self.source,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(raw).hexdigest()
+
+    def market_content_sha256(self) -> str:
+        """Hash dos dados de mercado, sem misturar a proveniência da vela."""
+        payload = {
+            "symbol": self.symbol,
+            "interval": self.interval,
+            "open_time_ms": self.open_time_ms,
+            "open": self.open,
+            "high": self.high,
+            "low": self.low,
+            "close": self.close,
+            "volume": self.volume,
         }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(raw).hexdigest()
@@ -98,7 +114,11 @@ def check_integrity(candle: Candle, *, now_ms: int | None = None) -> Candle:
 
 
 def _finite_positive(value: float) -> bool:
-    return value is not None and value == value and value > 0 and abs(value) != float("inf")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number) and number > 0
 
 
 def _finite_nonnegative(value: float) -> bool:
@@ -125,7 +145,22 @@ def has_contiguous_tail(candles: list[Candle], interval: str, count: int) -> boo
             return False
         if current.open_time_ms - previous.open_time_ms != bar:
             return False
-    return all(item.interval == interval and item.complete and item.integrity_ok for item in tail)
+    for item in tail:
+        if item.interval != interval or not item.complete or not item.integrity_ok:
+            return False
+        # Flags persistidos não substituem a validação dos dados e do horário
+        # efetivo de recebimento no momento em que a vela foi observada.
+        checked = check_integrity(item, now_ms=item.received_at_ms)
+        if not checked.complete or not checked.integrity_ok:
+            return False
+    return True
+
+
+def has_live_contiguous_tail(candles: list[Candle], interval: str, count: int) -> bool:
+    """Exige cauda temporal contínua composta exclusivamente por candles LIVE_WS."""
+    if not has_contiguous_tail(candles, interval, count):
+        return False
+    return all(c.source == "LIVE_WS" for c in candles[-count:])
 
 
 def aggregate(candles: list[Candle], target: str) -> list[Candle]:
@@ -135,24 +170,38 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     bar = INTERVAL_MS[target]
     base = INTERVAL_MS["1m"]
     need = bar // base
-    usable = [
-        c
-        for c in candles
-        if c.interval == "1m" and c.complete and c.integrity_ok and c.open_time_ms % base == 0
-    ]
-    usable.sort(key=lambda c: c.open_time_ms)
-    buckets: dict[int, list[Candle]] = {}
+    usable: list[Candle] = []
+    for candle in candles:
+        if (
+            candle.interval != "1m"
+            or not candle.complete
+            or not candle.integrity_ok
+            or candle.open_time_ms % base != 0
+        ):
+            continue
+        # Não confiar apenas nos flags persistidos: revalidar OHLCV, origem,
+        # alinhamento e fechamento de cada M1 antes de compor um timeframe maior.
+        checked = check_integrity(candle, now_ms=candle.received_at_ms)
+        if checked.complete and checked.integrity_ok:
+            usable.append(checked)
+    usable.sort(key=lambda c: (c.symbol, c.open_time_ms))
+    # Separar por ativo e início do intervalo: uma lista contendo vários
+    # símbolos deve gerar agregações independentes, nunca misturar nem descartar
+    # um ativo válido por causa de outro.
+    buckets: dict[tuple[str, int], list[Candle]] = {}
     for candle in usable:
-        buckets.setdefault((candle.open_time_ms // bar) * bar, []).append(candle)
+        start = (candle.open_time_ms // bar) * bar
+        buckets.setdefault((candle.symbol, start), []).append(candle)
     out: list[Candle] = []
-    for start, group in sorted(buckets.items()):
+    for (symbol, start), group in sorted(buckets.items()):
         expected = [start + i * base for i in range(need)]
         have = {c.open_time_ms for c in group}
         if have != set(expected) or len(group) != need:
             continue
         group.sort(key=lambda c: c.open_time_ms)
         sources = {c.source for c in group}
-        source = "LIVE_WS" if sources == {"LIVE_WS"} else "REST_HISTORICAL"
+        source = ("LIVE_WS" if sources == {"LIVE_WS"} else
+                  "REST_HISTORICAL" if sources == {"REST_HISTORICAL"} else "MIXED")
         merged = Candle(
             symbol=group[0].symbol,
             interval=target,
@@ -180,17 +229,56 @@ class MinuteBuilder:
         self.current: dict | None = None
         self.gaps: list[int] = []
         self._discard_bucket: int | None = None
+        self._last_event_time_ms: int | None = None
+        self._last_bucket_ms: int | None = None
+        # Reentregas idênticas podem chegar fora de ordem dentro do mesmo minuto.
+        # Guardar fingerprints do balde inteiro evita somar volume duplicado.
+        self._seen_event_fingerprints: set[tuple] = set()
+        self.last_update_accepted = False
 
     def discard_forming_after_disconnect(self) -> None:
         """Descarta a barra parcial e impede completá-la com dados pós-reconexão."""
         if self.current is not None:
             self._discard_bucket = int(self.current["open_time_ms"])
+            self._last_bucket_ms = self._discard_bucket if self._last_bucket_ms is None else max(self._last_bucket_ms, self._discard_bucket)
             self.gaps.append(self._discard_bucket)
             self.current = None
 
     def update(self, micro: dict, received_at_ms: int) -> list[Candle]:
-        bucket = (int(micro["time_ms"]) // 60_000) * 60_000
+        self.last_update_accepted = False
+        try:
+            raw_event_time_ms = micro["time_ms"]
+            if isinstance(raw_event_time_ms, bool) or not isinstance(raw_event_time_ms, Integral):
+                return []
+            event_time_ms = int(raw_event_time_ms)
+            open_px = float(micro["open"])
+            high_px = float(micro["high"])
+            low_px = float(micro["low"])
+            close_px = float(micro["close"])
+            if micro.get("volume_present", True) is False or micro.get("volume") is None:
+                return []
+            volume = float(micro["volume"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return []
+        if event_time_ms < 0 or not all(math.isfinite(v) and v > 0 for v in (open_px, high_px, low_px, close_px)):
+            return []
+        if high_px < max(open_px, close_px) or low_px > min(open_px, close_px) or high_px < low_px:
+            return []
+        if not math.isfinite(volume) or volume < 0:
+            return []
+        fingerprint = (event_time_ms, open_px, high_px, low_px, close_px, volume)
+        bucket = (event_time_ms // 60_000) * 60_000
         closed: list[Candle] = []
+        # Watermarks persistem mesmo quando current é encerrado ou descartado.
+        # Eventos antigos não podem reabrir um minuto anterior nem reescrever OHLCV.
+        if self._last_event_time_ms is not None and event_time_ms < self._last_event_time_ms:
+            return closed
+        if self._last_bucket_ms is not None and bucket < self._last_bucket_ms:
+            return closed
+        # Uma retransmissão idêntica não pode somar volume, mesmo se outro
+        # evento do mesmo minuto tiver chegado entre a primeira cópia e a repetição.
+        if fingerprint in self._seen_event_fingerprints:
+            return closed
         if self._discard_bucket is not None:
             if bucket <= self._discard_bucket:
                 return closed
@@ -215,20 +303,25 @@ class MinuteBuilder:
         if bucket < (self.current["open_time_ms"] if self.current else bucket):
             return closed
         if self.current is None or self.current["open_time_ms"] != bucket:
+            self._seen_event_fingerprints.clear()
             self.current = {
                 "open_time_ms": bucket,
-                "open": float(micro["open"]),
-                "high": float(micro["high"]),
-                "low": float(micro["low"]),
-                "close": float(micro["close"]),
-                "volume": float(micro["volume"]),
+                "open": open_px,
+                "high": high_px,
+                "low": low_px,
+                "close": close_px,
+                "volume": volume,
             }
         else:
             cur = self.current
-            cur["high"] = max(cur["high"], float(micro["high"]))
-            cur["low"] = min(cur["low"], float(micro["low"]))
-            cur["close"] = float(micro["close"])
-            cur["volume"] += float(micro["volume"])
+            cur["high"] = max(cur["high"], high_px)
+            cur["low"] = min(cur["low"], low_px)
+            cur["close"] = close_px
+            cur["volume"] += volume
+        self._seen_event_fingerprints.add(fingerprint)
+        self.last_update_accepted = True
+        self._last_event_time_ms = event_time_ms
+        self._last_bucket_ms = bucket if self._last_bucket_ms is None else max(self._last_bucket_ms, bucket)
         return closed
 
     def _finish(self, received_at_ms: int) -> Candle:

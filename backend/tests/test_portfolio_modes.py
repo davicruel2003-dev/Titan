@@ -31,8 +31,12 @@ def _auth_headers() -> dict[str, str]:
     return {"Authorization": f"Basic {token}"}
 
 
-def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35) -> None:
-    start = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
+def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35, now_ms: int | None = None) -> None:
+    if now_ms is None:
+        start = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
+    else:
+        aligned_now = int(now_ms) - (int(now_ms) % 60_000)
+        start = aligned_now - n * 60_000
     for i in range(n):
         close = 100.0 + i * step
         store.insert_candle(
@@ -45,7 +49,7 @@ def _seed_trend(store: Store, symbol: str, n: int = 80, step: float = 0.35) -> N
                 low=close - abs(step) * 0.6,
                 close=close,
                 volume=1.0,
-                source="REST_HISTORICAL",
+                source="LIVE_WS" if now_ms is not None else "REST_HISTORICAL",
                 received_at_ms=start + (i + 1) * 60_000,
             )
         )
@@ -134,6 +138,7 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
         suggestion="COMPRA",
         fresh=True,
         source="LIVE_WS",
+        integrity_ok=True,
         entry_close=100.0,
         now_ms=1_700_000_000_000,
         market_closed=True,
@@ -150,8 +155,10 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
             suggestion="COMPRA",
             fresh=True,
             source="LIVE_WS",
+            integrity_ok=True,
             entry_close=100.0 + idx,
-            now_ms=1_700_000_000_000,
+            now_ms=1_700_000_040_000,
+            candle_open_time_ms=1_699_999_980_000,
         )
         if res["opened"]["opened"]:
             opened_count += 1
@@ -169,8 +176,10 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
             suggestion="COMPRA",
             fresh=True,
             source="LIVE_WS",
+            integrity_ok=True,
             entry_close=100.0 + idx,
-            now_ms=1_700_000_000_000,
+            now_ms=1_700_000_040_000,
+            candle_open_time_ms=1_699_999_980_000,
         )
         assert res["opened"]["opened"] is True
     assert len(store.open_auto_trades()) == 10
@@ -185,7 +194,7 @@ def test_scanner_ranks_by_probability_and_skips_market_closed(tmp_path):
     hub.auto.set_portfolio_mode(PORTFOLIO_MODE_3)
     now = 1_700_100_000_000
     for sym in ASSETS[:6]:
-        _seed_trend(hub.store, sym, n=80, step=0.4)
+        _seed_trend(hub.store, sym, n=400, step=0.4, now_ms=now)
         hub.last_rx[sym] = now
 
     probs_map = {

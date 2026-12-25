@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import math
+from numbers import Integral
+
 from .protocol import INTERVAL_MS
 from .safety import (
     ASSETS,
@@ -88,6 +92,15 @@ class AutoPaper:
         self._sniper_selected_expiry: str | None = None
         self._sniper_focus_symbol: str | None = None
 
+    def _audit_skip(self, payload: dict) -> None:
+        """Auditoria de veto é best-effort; a falha nunca pode liberar nem derrubar o bloqueio."""
+        try:
+            self.store.audit("auto_skip", payload)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Falha ao persistir auditoria auto_skip; veto mantido"
+            )
+
     def set_market_closed_provider(self, provider) -> None:
         self._market_closed_provider = provider
 
@@ -123,12 +136,10 @@ class AutoPaper:
         normalized = str(mode or "").strip().upper()
         if normalized not in PORTFOLIO_MODES:
             raise ValueError("portfolio_mode inválido; use 'SNIPER', '3_ATIVOS' ou '10_ATIVOS'")
-        self.store.set_auto_portfolio_mode(normalized)
         account = self.store.auto_account()
-        self.store.audit(
-            "auto_portfolio_mode",
-            {
-                "portfolio_mode": normalized,
+        self.store.set_auto_portfolio_mode(
+            normalized,
+            audit_payload={
                 "max_assets_allowed": max_assets_for_mode(normalized, float(account["balance"]), FIXED_STAKE),
                 "paper_only": True,
                 "real_orders": REAL_ORDERS,
@@ -142,27 +153,11 @@ class AutoPaper:
 
     def set_enabled(self, enabled: bool) -> dict:
         flag = bool(enabled)
-        self.store.set_auto_enabled(flag)
-        canceled = []
-        if not flag:
-            canceled = self.store.cancel_open_auto_trades()
-            if canceled:
-                self.store.audit(
-                    "auto_cancel_on_off",
-                    {
-                        "canceled_count": len(canceled),
-                        "canceled_ids": [int(t["id"]) for t in canceled],
-                        "symbols": [t["symbol"] for t in canceled],
-                        "paper_only": True,
-                    },
-                )
-        self.store.audit(
-            "auto_mode",
-            {
+        self.store.set_auto_enabled_and_cancel(
+            flag,
+            audit_payload={
                 "enabled": flag,
                 "status": "ON" if flag else "OFF",
-                "portfolio_mode": self.portfolio_mode(),
-                "canceled_open_trades": len(canceled),
                 "paper_only": True,
                 "live_execution": LIVE_EXECUTION,
                 "real_orders": REAL_ORDERS,
@@ -232,10 +227,21 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
+        candle_open_time_ms: int | None = None,
+        integrity_ok: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
-        settled = self._settle_due(symbol, entry_close, now_ms, interval)
+        settled = self._settle_due(
+            symbol,
+            entry_close,
+            now_ms,
+            interval,
+            candle_open_time_ms=candle_open_time_ms,
+            candle_source=source,
+            complete=complete,
+            integrity_ok=integrity_ok,
+        )
         opened = self._maybe_open(
             symbol=symbol,
             certified_signal=certified_signal,
@@ -253,6 +259,12 @@ class AutoPaper:
             meta_gate=meta_gate,
             cert_lock=cert_lock,
             sniper_gate=sniper_gate,
+            integrity_ok=integrity_ok,
+            entry_time_ms=(
+                int(candle_open_time_ms) + INTERVAL_MS["1m"]
+                if isinstance(candle_open_time_ms, Integral) and not isinstance(candle_open_time_ms, bool)
+                else None
+            ),
         )
         return {"settled": settled, "opened": opened}
 
@@ -275,15 +287,15 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
+        integrity_ok: bool = False,
+        entry_time_ms: int | None = None,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
         if symbol not in ASSETS:
             return {"opened": False, "reason": "ativo fora da lista"}
         if self.is_market_closed(symbol, market_closed):
-            self.store.audit(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": "mercado fechado (trava hard TITAN)",
                     "market_closed": True,
@@ -292,9 +304,7 @@ class AutoPaper:
             return {"opened": False, "reason": "mercado fechado (trava hard TITAN)", "market_closed": True}
         if meta_gate is not None and meta_gate.get("meta_decision") != "ENTER":
             veto_msg = str(meta_gate.get("reason") or "META_VETO: reprovado no meta-labeling")
-            self.store.audit(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": veto_msg,
                     "veto_stage": "VETOED_META",
@@ -308,9 +318,7 @@ class AutoPaper:
                 cert_lock.get("veto_reason")
                 or f"CERT_LOCK: expectativa não positiva em {symbol} {interval}"
             )
-            self.store.audit(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": veto_msg,
                     "veto_stage": "VETOED_CERT",
@@ -326,9 +334,7 @@ class AutoPaper:
             bq = bucket_quarantine_gate(self.store, symbol, interval, bq_direction, int(now_ms))
             if bq.get("quarantined"):
                 veto_msg = str(bq.get("reason") or "BUCKET_QUARANTINE: bucket em quarentena móvel")
-                self.store.audit(
-                    "auto_skip",
-                    {
+                self._audit_skip({
                         "symbol": symbol,
                         "reason": veto_msg,
                         "veto_stage": "VETOED_BUCKET",
@@ -344,9 +350,7 @@ class AutoPaper:
         if self.portfolio_mode() == PORTFOLIO_MODE_SNIPER:
             if interval not in SNIPER_EXPIRIES:
                 veto_msg = f"SNIPER_WAIT: prazo '{interval}' bloqueado no Modo SNIPER (use apenas 5m, 15m ou 30m)"
-                self.store.audit(
-                    "auto_skip",
-                    {
+                self._audit_skip({
                         "symbol": symbol,
                         "reason": veto_msg,
                         "veto_stage": "VETOED_SNIPER",
@@ -356,9 +360,7 @@ class AutoPaper:
                 return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER"}
             if sniper_gate is not None and sniper_gate.get("sniper_decision") != "ENTER":
                 veto_msg = str(sniper_gate.get("reason") or "SNIPER_WAIT: setup fora do padrão cirúrgico")
-                self.store.audit(
-                    "auto_skip",
-                    {
+                self._audit_skip({
                         "symbol": symbol,
                         "reason": veto_msg,
                         "veto_stage": "VETOED_SNIPER",
@@ -366,17 +368,35 @@ class AutoPaper:
                     },
                 )
                 return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER", "sniper_gate": sniper_gate}
-        if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
-            self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
+        try:
+            valid_entry_price = entry_close is not None and math.isfinite(float(entry_close)) and float(entry_close) > 0
+        except (TypeError, ValueError, OverflowError):
+            valid_entry_price = False
+        # A abertura precisa estar ancorada no fechamento M1 que forneceu
+        # o preço. Nunca substituir a origem ausente por now_ms do scheduler.
+        entry_timestamp = entry_time_ms
+        entry_timestamp_valid = (
+            not isinstance(entry_timestamp, bool)
+            and isinstance(entry_timestamp, Integral)
+            and entry_timestamp >= 0
+            and entry_timestamp % INTERVAL_MS["1m"] == 0
+        )
+        if (
+            not fresh
+            or not complete
+            or not integrity_ok
+            or source != "LIVE_WS"
+            or not valid_entry_price
+            or not entry_timestamp_valid
+        ):
+            self._audit_skip({"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
         if not certified and not has_live_probability:
-            self.store.audit("auto_skip", {"symbol": symbol, "reason": "sem probabilidade ao vivo"})
+            self._audit_skip({"symbol": symbol, "reason": "sem probabilidade ao vivo"})
             return {"opened": False, "reason": "sem probabilidade ao vivo"}
         direction, label, is_certified, origin = choose_direction(certified_signal, certified, suggestion)
         if direction not in DIRECTIONAL:
-            self.store.audit(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": "AGUARDAR",
                     "certified_signal": _side(certified_signal),
@@ -399,9 +419,7 @@ class AutoPaper:
             return {"opened": False, "reason": "já existe paper aberto neste ativo"}
         cap = max_assets_for_mode(self.portfolio_mode(), float(account["balance"]), FIXED_STAKE)
         if len(open_trades) >= cap:
-            self.store.audit(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": "limite da carteira atingido",
                     "portfolio_mode": self.portfolio_mode(),
@@ -422,23 +440,14 @@ class AutoPaper:
                 "payout_source": "SUPOSTO_NAO_AUTENTICADO",
                 "payout_rate": ASSUMED_PAYOUT_RATE,
                 "payout_label": ASSUMED_PAYOUT_LABEL,
-                "opened_at_ms": now_ms,
+                "opened_at_ms": entry_timestamp,
                 "horizon": int(horizon) if int(horizon) > 0 else 1,
                 "entry_close": float(entry_close),
                 "interval": interval,
                 "signal_source": origin,
-            }
-        )
-        account["stake"] = FIXED_STAKE
-        self.store.save_auto_account(account)
-        if abs(float(self.store.account()["balance"]) - paper_before) > 1e-9:
-            raise RuntimeError("paper automático alterou o saldo do paper certificado")
-        if abs(float(self.store.experimental_account()["balance"]) - experimental_before) > 1e-9:
-            raise RuntimeError("paper automático alterou o ledger experimental")
-        self.store.audit(
-            "auto_open",
-            {
-                "trade_id": trade_id,
+            },
+            max_assets_allowed=cap,
+            audit_payload={
                 "symbol": symbol,
                 "direction": direction,
                 "stake": FIXED_STAKE,
@@ -450,75 +459,127 @@ class AutoPaper:
                 "payout_autenticado": PAYOUT_LABEL,
             },
         )
+        if trade_id is None:
+            return {"opened": False, "reason": "entrada recusada por revalidação atômica (modo, saldo, ativo ou limite)"}
+        if abs(float(self.store.account()["balance"]) - paper_before) > 1e-9:
+            raise RuntimeError("paper automático alterou o saldo do paper certificado")
+        if abs(float(self.store.experimental_account()["balance"]) - experimental_before) > 1e-9:
+            raise RuntimeError("paper automático alterou o ledger experimental")
         return {"opened": True, "trade_id": trade_id, "label": label, "stake": FIXED_STAKE, "direction": direction}
 
-    def _settle_due(self, symbol: str, exit_close: float | None, now_ms: int, interval: str) -> list[dict]:
-        if not self.store.auto_enabled() or exit_close is None:
+    def _settle_due(
+        self,
+        symbol: str,
+        exit_close: float | None,
+        now_ms: int,
+        interval: str,
+        *,
+        candle_open_time_ms: int | None = None,
+        candle_source: str = "LIVE_WS",
+        complete: bool = True,
+        integrity_ok: bool = False,
+    ) -> list[dict]:
+        """Liquida apenas com o candle M1 íntegro que fecha exatamente no vencimento."""
+        if (
+            not self.store.auto_enabled()
+            or exit_close is None
+            or candle_open_time_ms is None
+            or candle_source != "LIVE_WS"
+            or not complete
+            or not integrity_ok
+        ):
             return []
-        bar = INTERVAL_MS.get(interval, 60_000)
+        if (
+            isinstance(candle_open_time_ms, bool)
+            or not isinstance(candle_open_time_ms, Integral)
+            or isinstance(now_ms, bool)
+            or not isinstance(now_ms, Integral)
+            or interval != "1m"
+        ):
+            return []
+        try:
+            exit_price = float(exit_close)
+            candle_open = int(candle_open_time_ms)
+            observed_at = int(now_ms)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if (
+            candle_open < 0
+            or candle_open % INTERVAL_MS["1m"] != 0
+            or observed_at < 0
+            or not math.isfinite(exit_price)
+            or exit_price <= 0
+        ):
+            return []
+        candle_close_at_ms = candle_open + INTERVAL_MS["1m"]
+        feed_lag_ms = observed_at - candle_close_at_ms
+        if feed_lag_ms < -5_000 or feed_lag_ms > 120_000:
+            return []
         done = []
         for trade in self.store.open_auto_trades():
             if trade["symbol"] != symbol:
                 continue
-            trade_bar = INTERVAL_MS.get(trade.get("interval") or interval, bar)
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * trade_bar
-            if now_ms < due:
+            trade_interval = str(trade.get("interval") or "1m")
+            trade_bar = INTERVAL_MS.get(trade_interval)
+            if trade_bar is None:
                 continue
-            done.append(self._settle_one(trade, float(exit_close), now_ms))
+            opened_raw = trade.get("opened_at_ms")
+            horizon_raw = trade.get("horizon")
+            # Registros legados/malformados não podem ser arredondados para
+            # um candle anterior: a abertura precisa estar no limite exato
+            # do timeframe e o horizonte precisa ser um inteiro positivo.
+            if (
+                isinstance(opened_raw, bool)
+                or not isinstance(opened_raw, Integral)
+                or isinstance(horizon_raw, bool)
+                or not isinstance(horizon_raw, Integral)
+                or opened_raw < 0
+                or opened_raw % INTERVAL_MS["1m"] != 0
+                or horizon_raw <= 0
+            ):
+                continue
+            # A entrada é o fechamento M1 efetivamente usado pelo scanner.
+            # Ela não precisa coincidir com o início do bloco M5/M15:
+            # o vencimento é contado a partir desse fechamento real.
+            due_at_ms = opened_raw + horizon_raw * trade_bar
+            if due_at_ms % INTERVAL_MS["1m"] != 0 or candle_close_at_ms != due_at_ms:
+                continue
+            settled = self._settle_one(trade, exit_price, candle_close_at_ms)
+            if settled is not None:
+                done.append(settled)
         return done
 
-    def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict:
+    def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict | None:
+        if not math.isfinite(float(exit_close)) or float(exit_close) <= 0:
+            return None
         account = self.store.auto_account()
         previous_stake = float(account["stake"])
         entry = float(trade["entry_close"])
-        stake = FIXED_STAKE
-        if abs(float(trade["stake"]) - FIXED_STAKE) > 1e-6:
-            raise RuntimeError("stake do paper automático não é a stake fixa")
-        if exit_close == entry:
-            result, pnl, was_loss = "EMPATE", 0.0, False
-        else:
-            won = (trade["direction"] == "COMPRA" and exit_close > entry) or (trade["direction"] == "VENDA" and exit_close < entry)
-            if won:
-                result, pnl, was_loss = "WIN", stake * ASSUMED_PAYOUT_RATE, False
-            else:
-                result, pnl, was_loss = "LOSS", -stake, True
-        next_stake = assert_no_stake_increase_after_loss(previous_stake if previous_stake > 0 else FIXED_STAKE, FIXED_STAKE, was_loss)
+        was_loss = (trade["direction"] == "COMPRA" and exit_close < entry) or (
+            trade["direction"] == "VENDA" and exit_close > entry
+        )
+        next_stake = assert_no_stake_increase_after_loss(
+            previous_stake if previous_stake > 0 else FIXED_STAKE,
+            FIXED_STAKE,
+            was_loss,
+        )
         if abs(next_stake - FIXED_STAKE) > 1e-9:
             raise RuntimeError("martingale recusado no paper automático")
-        account["balance"] = float(account["balance"]) + pnl
-        account["peak"] = max(float(account["peak"]), float(account["balance"]))
-        account["stake"] = FIXED_STAKE
-        if result == "WIN":
-            account["wins"] = int(account["wins"]) + 1
-        elif result == "LOSS":
-            account["losses"] = int(account["losses"]) + 1
-        else:
-            account["ties"] = int(account["ties"]) + 1
-        if float(account["balance"]) + 1e-9 < FIXED_STAKE:
-            account["status"] = "PAUSA_CAPITAL"
-        elif account["status"] == "PAUSA_CAPITAL" and float(account["balance"]) + 1e-9 >= FIXED_STAKE:
-            account["status"] = "ATIVA"
-        self.store.save_auto_account(account)
-        self.store.settle_auto_trade(int(trade["id"]), result, pnl, float(account["balance"]), now_ms, float(exit_close))
-        self.store.audit(
-            "auto_settle",
-            {
-                "trade_id": trade["id"],
+        result = self.store.settle_auto_trade_atomic(
+            int(trade["id"]),
+            exit_close=float(exit_close),
+            closed_at_ms=int(now_ms),
+            fixed_stake=FIXED_STAKE,
+            payout_rate=ASSUMED_PAYOUT_RATE,
+            audit_payload={
                 "symbol": trade["symbol"],
-                "result": result,
-                "pnl": pnl,
                 "stake": FIXED_STAKE,
                 "label": trade["label"],
                 "payout_label": ASSUMED_PAYOUT_LABEL,
                 "payout_autenticado": PAYOUT_LABEL,
-                "paper_only": True,
             },
         )
-        return {
-            "trade_id": trade["id"],
-            "result": result,
-            "pnl": pnl,
-            "balance": account["balance"],
-            "label": trade["label"],
-            "payout_label": ASSUMED_PAYOUT_LABEL,
-        }
+        if result is None:
+            return None
+        result["payout_label"] = ASSUMED_PAYOUT_LABEL
+        return result

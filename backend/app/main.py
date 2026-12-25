@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import zlib
 import os
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from starlette.background import BackgroundTask
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -353,6 +355,35 @@ def build_app(store: Store | None = None) -> FastAPI:
         return Response("\n".join(lines) + "\n", media_type="text/csv")
 
 
+
+    @app.get("/api/backup/sqlite")
+    def sqlite_backup_download():
+        """Baixa snapshot SQLite íntegro; rota protegida pelo PasswordGate."""
+        fd, snapshot_path = tempfile.mkstemp(prefix="titan-backup-", suffix=".sqlite3")
+        os.close(fd)
+        try:
+            metadata = db.backup_to(snapshot_path)
+        except Exception as exc:
+            try:
+                os.unlink(snapshot_path)
+            except FileNotFoundError:
+                pass
+            raise HTTPException(status_code=500, detail="Não foi possível gerar o backup.") from exc
+
+        return FileResponse(
+            snapshot_path,
+            media_type="application/vnd.sqlite3",
+            filename=f"titan-backup-{int(time.time())}.sqlite3",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Titan-Backup-SHA256": metadata["sha256"],
+                "X-Titan-Backup-Integrity": metadata["integrity"],
+                "X-Titan-Backup-Size": str(metadata["size_bytes"]),
+            },
+            background=BackgroundTask(os.unlink, snapshot_path),
+        )
+
     @app.get("/api/diagnostics/export")
     def diagnostics_export():
         """Exportação integral, somente leitura e protegida pelo PasswordGate."""
@@ -443,7 +474,9 @@ def build_app(store: Store | None = None) -> FastAPI:
                     )
                     continue
                 await socket.send_json(event)
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            # O cliente pode fechar entre o heartbeat e o envio do próximo tick.
+            # Encerra somente esta conexão; a remoção do listener ocorre no finally.
             return
         finally:
             hub.remove_tick_listener(listener)

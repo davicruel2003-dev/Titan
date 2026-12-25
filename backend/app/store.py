@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import sqlite3
 import tempfile
 import threading
 import time
+from numbers import Integral
 from pathlib import Path
 
 from .candles import Candle
-from .safety import SafetyError, assert_candle_source
+from .safety import ASSETS, SafetyError, assert_candle_source
 
 
 class Store:
@@ -21,6 +24,11 @@ class Store:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # WAL permite snapshots consistentes sem bloquear leitores; FULL pede
+        # sincronização durável dos commits no arquivo local disponível.
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=FULL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._init()
 
     def close(self) -> None:
@@ -176,7 +184,8 @@ class Store:
               entry_close REAL NOT NULL,
               interval TEXT NOT NULL,
               signal_source TEXT NOT NULL,
-              exit_close REAL
+              exit_close REAL,
+              status TEXT NOT NULL DEFAULT 'OPEN'
             );
             CREATE TABLE IF NOT EXISTS auto_decisions (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -295,6 +304,10 @@ class Store:
             columns = {info["name"] for info in self._conn.execute(f"PRAGMA table_info({table})")}
             if "session_id" not in columns:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN session_id INTEGER")
+        columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(auto_trades)")}
+        if "status" not in columns:
+            self._conn.execute("ALTER TABLE auto_trades ADD COLUMN status TEXT NOT NULL DEFAULT 'OPEN'")
+        self._conn.execute("UPDATE auto_trades SET status=CASE WHEN result IS NULL THEN 'OPEN' ELSE 'SETTLED' END WHERE status='OPEN' AND result IS NOT NULL")
         self._conn.commit()
 
 
@@ -340,7 +353,7 @@ class Store:
             snapshot = sqlite3.connect(f"file:{snapshot_path}?mode=ro", uri=True, check_same_thread=False)
             snapshot.row_factory = sqlite3.Row
 
-            yield '{"schema_version":1,"tables":{'
+            yield '{"schema_version":2,"tables":{'
             for index, table in enumerate(tables):
                 if index:
                     yield ","
@@ -391,6 +404,56 @@ class Store:
                 self._conn.commit()
                 return True
             except sqlite3.IntegrityError:
+                existing = self._conn.execute(
+                    """SELECT * FROM candles
+                       WHERE symbol=? AND interval=? AND open_time_ms=?""",
+                    (candle.symbol, candle.interval, candle.open_time_ms),
+                ).fetchone()
+                incoming_hash = candle.content_sha256()
+                existing_candle = None
+                if existing is not None:
+                    existing_candle = Candle(
+                        symbol=existing["symbol"],
+                        interval=existing["interval"],
+                        open_time_ms=int(existing["open_time_ms"]),
+                        open=float(existing["open"]),
+                        high=float(existing["high"]),
+                        low=float(existing["low"]),
+                        close=float(existing["close"]),
+                        volume=float(existing["volume"]),
+                        source=existing["source"],
+                        received_at_ms=int(existing["received_at_ms"]),
+                    )
+                if (
+                    existing is not None
+                    and existing_candle is not None
+                    and existing_candle.market_content_sha256() != candle.market_content_sha256()
+                ):
+                    # Não sobrescrever silenciosamente uma vela já usada em análises.
+                    # A origem é metadado; só diferenças OHLCV são conflito de mercado.
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (
+                            int(time.time() * 1000),
+                            "candle_content_conflict",
+                            json.dumps(
+                                {
+                                    "symbol": candle.symbol,
+                                    "interval": candle.interval,
+                                    "open_time_ms": candle.open_time_ms,
+                                    "stored_source": existing["source"],
+                                    "incoming_source": candle.source,
+                                    "stored_received_at_ms": existing["received_at_ms"],
+                                    "incoming_received_at_ms": candle.received_at_ms,
+                                    "stored_sha256": existing["content_sha256"],
+                                    "incoming_sha256": incoming_hash,
+                                },
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                        ),
+                    )
+                    self._conn.commit()
                 return False
 
     def candle_tip(self, symbol: str, interval: str = "1m") -> tuple[int, int]:
@@ -513,44 +576,90 @@ class Store:
         self.ensure_experimental()
         payout = self.account().get("hypothetical_payout")
         with self._lock:
-            current = self._conn.execute(
-                "SELECT id FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            current_id = None if current is None else int(current["id"])
-            if current_id is None:
-                pending = 0
-                for table in ("auto_trades", "paper_trades", "experimental_trades"):
-                    pending += int(self._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id IS NULL").fetchone()[0])
-                if pending:
-                    cur = self._conn.execute(
-                        "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (0, NULL, 20)"
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                current = self._conn.execute(
+                    "SELECT id FROM paper_sessions WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                current_id = None if current is None else int(current["id"])
+                if current_id is None:
+                    pending = 0
+                    for table in ("auto_trades", "paper_trades", "experimental_trades"):
+                        pending += int(self._conn.execute(
+                            f"SELECT COUNT(*) FROM {table} WHERE session_id IS NULL"
+                        ).fetchone()[0])
+                    if pending:
+                        cur = self._conn.execute(
+                            "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (0, NULL, 20)"
+                        )
+                        current_id = int(cur.lastrowid)
+                # Encerrar o AUTO antes de trocar a sessão: nenhuma operação aberta
+                # pode ficar escondida na sessão arquivada nem liquidar contra o novo saldo.
+                auto_open = self._conn.execute(
+                    "SELECT id FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id"
+                ).fetchall()
+                auto_canceled_count = len(auto_open)
+                if auto_canceled_count:
+                    auto_balance = float(self._conn.execute(
+                        "SELECT balance FROM auto_account WHERE id=1"
+                    ).fetchone()[0])
+                    self._conn.execute(
+                        """UPDATE auto_trades
+                           SET status='CANCELED', result='CANCELED', pnl=0.0,
+                               balance_after=?, closed_at_ms=?
+                           WHERE status='OPEN' AND result IS NULL""",
+                        (auto_balance, int(now_ms)),
                     )
-                    current_id = int(cur.lastrowid)
-            archived_id = None
-            if current_id is not None:
-                self._conn.execute("UPDATE paper_sessions SET archived_at_ms=? WHERE id=?", (int(now_ms), current_id))
-                for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
-                    self._conn.execute(f"UPDATE {table} SET session_id=? WHERE session_id IS NULL", (current_id,))
-                archived_id = current_id
-            cur = self._conn.execute(
-                "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (?, NULL, 20)",
-                (int(now_ms),),
-            )
-            new_id = int(cur.lastrowid)
-            self._conn.execute(
-                """UPDATE paper_account SET balance=20, peak=20, stake=1, consecutive_losses=0, status='ATIVA',
-                   wins=0, losses=0, ties=0, day_key=NULL, day_pnl=0, reserved=6, exposure=0, last_was_loss=0,
-                   hypothetical_payout=? WHERE id=1""",
-                (payout,),
-            )
-            self._conn.execute(
-                "UPDATE experimental_account SET balance=20, stake=0.4, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
-            )
-            self._conn.execute(
-                "UPDATE auto_account SET balance=20, peak=20, stake=1, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
-            )
-            self._conn.commit()
-        self.audit("paper_session", {"session_id": new_id, "archived_session_id": archived_id, "deleted": False})
+                self._conn.execute("UPDATE auto_mode SET enabled=0 WHERE id=1")
+                archived_id = None
+                if current_id is not None:
+                    self._conn.execute(
+                        "UPDATE paper_sessions SET archived_at_ms=? WHERE id=?",
+                        (int(now_ms), current_id),
+                    )
+                    for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
+                        self._conn.execute(
+                            f"UPDATE {table} SET session_id=? WHERE session_id IS NULL",
+                            (current_id,),
+                        )
+                    archived_id = current_id
+                cur = self._conn.execute(
+                    "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (?, NULL, 20)",
+                    (int(now_ms),),
+                )
+                new_id = int(cur.lastrowid)
+                self._conn.execute(
+                    """UPDATE paper_account SET balance=20, peak=20, stake=1, consecutive_losses=0, status='ATIVA',
+                       wins=0, losses=0, ties=0, day_key=NULL, day_pnl=0, reserved=6, exposure=0, last_was_loss=0,
+                       hypothetical_payout=? WHERE id=1""",
+                    (payout,),
+                )
+                self._conn.execute(
+                    "UPDATE experimental_account SET balance=20, stake=0.4, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
+                )
+                self._conn.execute(
+                    "UPDATE auto_account SET balance=20, peak=20, stake=1, wins=0, losses=0, ties=0, status='ATIVA' WHERE id=1"
+                )
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(now_ms), "auto_cancel_on_session_reset", json.dumps({
+                        "canceled_open_trades": auto_canceled_count,
+                        "auto_enabled_after_reset": False,
+                        "archived_session_id": archived_id,
+                        "new_session_id": new_id,
+                    }, ensure_ascii=False)),
+                )
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(now_ms), "paper_session", json.dumps({
+                        "session_id": new_id, "archived_session_id": archived_id, "deleted": False,
+                    }, ensure_ascii=False)),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        self._remember_operar(False)
         return {
             "session_id": new_id,
             "archived_session_id": archived_id,
@@ -737,7 +846,15 @@ class Store:
         return os.environ.get("TITAN_OPERAR", "").strip().lower() in {"1", "on", "true", "yes"}
 
     def _remember_operar(self, enabled: bool) -> None:
-        self._operar_flag().write_text("1" if enabled else "0", encoding="utf-8")
+        """Atualiza o espelho legado; o estado persistido em auto_mode é a fonte da verdade."""
+        try:
+            self._operar_flag().write_text("1" if enabled else "0", encoding="utf-8")
+        except OSError:
+            # A transação do banco já foi confirmada. Não retornar erro enganoso
+            # ao chamador nem sugerir rollback quando apenas o espelho falhou.
+            logging.getLogger(__name__).exception(
+                "Falha ao atualizar o espelho operar.on; auto_mode no SQLite permanece autoritativo"
+            )
 
     def auto_enabled(self) -> bool:
         self.ensure_auto()
@@ -745,12 +862,70 @@ class Store:
             row = self._conn.execute("SELECT enabled FROM auto_mode WHERE id=1").fetchone()
         return bool(int(row["enabled"]))
 
-    def set_auto_enabled(self, enabled: bool) -> None:
+    def set_auto_enabled_and_cancel(
+        self, enabled: bool, *, audit_payload: dict | None = None
+    ) -> list[dict]:
+        """Atualiza o modo, registra auditoria e cancela operações na mesma transação."""
         self.ensure_auto()
+        canceled: list[dict] = []
         with self._lock:
-            self._conn.execute("UPDATE auto_mode SET enabled=? WHERE id=1", (1 if enabled else 0,))
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "UPDATE auto_mode SET enabled=? WHERE id=1",
+                    (1 if enabled else 0,),
+                )
+                if not enabled:
+                    rows = self._conn.execute(
+                        "SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id"
+                    ).fetchall()
+                    canceled = [dict(row) for row in rows]
+                    if canceled:
+                        now_ms = int(time.time() * 1000)
+                        balance_row = self._conn.execute(
+                            "SELECT balance FROM auto_account WHERE id=1"
+                        ).fetchone()
+                        balance = float(balance_row["balance"])
+                        self._conn.execute(
+                            """UPDATE auto_trades
+                               SET status='CANCELED', result='CANCELED', pnl=0.0,
+                                   balance_after=?, closed_at_ms=?
+                               WHERE status='OPEN' AND result IS NULL""",
+                            (balance, now_ms),
+                        )
+                    payload = {
+                        "canceled_count": len(canceled),
+                        "canceled_ids": [int(t["id"]) for t in canceled],
+                        "symbols": [t["symbol"] for t in canceled],
+                        "paper_only": True,
+                    }
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (int(time.time() * 1000), "auto_cancel_on_off", json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
+                    )
+                if audit_payload is not None:
+                    mode_payload = dict(audit_payload)
+                    mode_payload.update({
+                        "canceled_open_trades": len(canceled),
+                        "canceled_ids": [int(t["id"]) for t in canceled],
+                        "portfolio_mode": str(self._conn.execute(
+                            "SELECT portfolio_mode FROM auto_mode WHERE id=1"
+                        ).fetchone()["portfolio_mode"]),
+                    })
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (int(time.time() * 1000), "auto_mode", json.dumps(mode_payload, ensure_ascii=False, default=str, allow_nan=False)),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         self._remember_operar(bool(enabled))
+        return canceled
+
+    def set_auto_enabled(self, enabled: bool) -> None:
+        """Compatibilidade: usa a mesma transação segura de desligamento/cancelamento."""
+        self.set_auto_enabled_and_cancel(bool(enabled))
 
     def auto_portfolio_mode(self) -> str:
         self.ensure_auto()
@@ -759,14 +934,28 @@ class Store:
         raw = str(row["portfolio_mode"] if row and row["portfolio_mode"] else "10_ATIVOS").strip().upper()
         return raw if raw in ("SNIPER", "3_ATIVOS", "10_ATIVOS") else "10_ATIVOS"
 
-    def set_auto_portfolio_mode(self, mode: str) -> None:
+    def set_auto_portfolio_mode(
+        self, mode: str, *, audit_payload: dict | None = None
+    ) -> None:
         normalized = str(mode or "").strip().upper()
         if normalized not in ("SNIPER", "3_ATIVOS", "10_ATIVOS"):
             raise ValueError("portfolio_mode inválido; use 'SNIPER', '3_ATIVOS' ou '10_ATIVOS'")
         self.ensure_auto()
         with self._lock:
-            self._conn.execute("UPDATE auto_mode SET portfolio_mode=? WHERE id=1", (normalized,))
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("UPDATE auto_mode SET portfolio_mode=? WHERE id=1", (normalized,))
+                if audit_payload is not None:
+                    payload = dict(audit_payload)
+                    payload["portfolio_mode"] = normalized
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (int(time.time() * 1000), "auto_portfolio_mode", json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def auto_account(self) -> dict:
         self.ensure_auto()
@@ -786,37 +975,167 @@ class Store:
             )
             self._conn.commit()
 
-    def add_auto_trade(self, trade: dict) -> int:
+    def add_auto_trade(
+        self,
+        trade: dict,
+        *,
+        max_assets_allowed: int | None = None,
+        audit_payload: dict | None = None,
+    ) -> int | None:
+        """Insere trade histórico ou, para entrada aberta, valida todos os limites atomicamente."""
         self.ensure_auto()
         session_id = trade.get("session_id")
-        if session_id is None:
-            session_id = self.current_session_id()
+        raw_symbol = trade.get("symbol")
+        result_value = trade.get("result")
+        is_open_trade = result_value not in ("WIN", "LOSS", "EMPATE", "CANCELED")
+        symbol = (
+            str(raw_symbol).strip()
+            if is_open_trade and isinstance(raw_symbol, str)
+            else str(trade["symbol"])
+        )
+        if is_open_trade:
+            # A camada de persistência também protege a entrada: não confiar
+            # apenas na validação feita pelo scanner/chamador.
+            direction = str(trade.get("direction", "")).strip().upper()
+            interval = str(trade.get("interval", "")).strip().lower()
+            if symbol not in ASSETS:
+                raise ValueError("símbolo da operação PAPER fora da lista permitida")
+            if audit_payload is not None and not isinstance(audit_payload, dict):
+                raise ValueError("payload de auditoria PAPER inválido")
+            if direction not in ("COMPRA", "VENDA"):
+                raise ValueError("direção da operação PAPER inválida")
+            if interval not in ("1m", "5m", "15m", "30m", "1h"):
+                raise ValueError("timeframe da operação PAPER inválido")
+            opened_at_ms = trade.get("opened_at_ms")
+            horizon = trade.get("horizon")
+            if (
+                isinstance(opened_at_ms, bool)
+                or not isinstance(opened_at_ms, Integral)
+                or opened_at_ms < 0
+                or opened_at_ms % 60_000 != 0
+            ):
+                raise ValueError("timestamp de abertura PAPER inválido ou fora do limite M1")
+            if isinstance(horizon, bool) or not isinstance(horizon, Integral) or horizon <= 0:
+                raise ValueError("horizonte da operação PAPER inválido")
+            try:
+                entry_close = float(trade.get("entry_close"))
+                payout_rate = float(trade.get("payout_rate"))
+                requested_stake = float(trade.get("stake"))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("valores numéricos da operação PAPER inválidos") from exc
+            if not math.isfinite(entry_close) or entry_close <= 0:
+                raise ValueError("preço de entrada PAPER inválido")
+            if not math.isfinite(payout_rate) or not 0 <= payout_rate <= 1:
+                raise ValueError("payout PAPER inválido")
+            if not math.isfinite(requested_stake) or requested_stake <= 0:
+                raise ValueError("stake PAPER inválida")
         with self._lock:
-            cur = self._conn.execute(
-                """INSERT INTO auto_trades (
-                    symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
-                    result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    trade["symbol"], trade["direction"], trade["stake"], trade["label"],
-                    1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
-                    trade["payout_label"], trade.get("result"), trade.get("pnl"), trade.get("balance_after"),
-                    trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
-                    trade["interval"], trade["signal_source"], session_id,
-                ),
-            )
-            self._conn.commit()
-            return int(cur.lastrowid)
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                mode = self._conn.execute(
+                    "SELECT enabled, portfolio_mode FROM auto_mode WHERE id=1"
+                ).fetchone()
+                if is_open_trade:
+                    if mode is None or not bool(int(mode["enabled"])):
+                        self._conn.rollback()
+                        return None
+                    account = self._conn.execute(
+                        "SELECT balance FROM auto_account WHERE id=1"
+                    ).fetchone()
+                    stake = float(trade["stake"])
+                    if account is None or not math.isfinite(stake) or stake <= 0:
+                        self._conn.rollback()
+                        return None
+                    current_balance = float(account["balance"])
+                    if not math.isfinite(current_balance) or current_balance + 1e-9 < stake:
+                        self._conn.rollback()
+                        return None
+                    # Revalida banca e modo de carteira com os valores protegidos pelo lock.
+                    bankroll_cap = min(10, int(current_balance // (stake * 5.0)))
+                    portfolio_mode = str(mode["portfolio_mode"] or "10_ATIVOS").strip().upper()
+                    mode_cap = 1 if portfolio_mode == "SNIPER" else (
+                        3 if portfolio_mode == "3_ATIVOS" else 10
+                    )
+                    effective_cap = min(
+                        mode_cap,
+                        bankroll_cap,
+                        max(0, int(max_assets_allowed)) if max_assets_allowed is not None else 10,
+                    )
+                else:
+                    stake = float(trade["stake"])
+                if session_id is None:
+                    session_row = self._conn.execute(
+                        """SELECT id FROM paper_sessions
+                           WHERE archived_at_ms IS NULL ORDER BY id DESC LIMIT 1"""
+                    ).fetchone()
+                    session_id = None if session_row is None else int(session_row["id"])
+                if is_open_trade:
+                    if session_id is None:
+                        duplicate = self._conn.execute(
+                            "SELECT 1 FROM auto_trades WHERE symbol=? AND status='OPEN' AND result IS NULL LIMIT 1",
+                            (symbol,),
+                        ).fetchone()
+                        active = self._conn.execute(
+                            "SELECT COUNT(*) AS n FROM auto_trades WHERE status='OPEN' AND result IS NULL"
+                        ).fetchone()
+                    else:
+                        duplicate = self._conn.execute(
+                            """SELECT 1 FROM auto_trades
+                               WHERE symbol=? AND session_id=? AND status='OPEN' AND result IS NULL LIMIT 1""",
+                            (symbol, session_id),
+                        ).fetchone()
+                        active = self._conn.execute(
+                            """SELECT COUNT(*) AS n FROM auto_trades
+                               WHERE session_id=? AND status='OPEN' AND result IS NULL""",
+                            (session_id,),
+                        ).fetchone()
+                    if duplicate is not None or int(active["n"]) >= effective_cap:
+                        self._conn.rollback()
+                        return None
+                cur = self._conn.execute(
+                    """INSERT INTO auto_trades (
+                        symbol, direction, stake, label, certified, payout_source, payout_rate, payout_label,
+                        result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close, interval, signal_source, session_id, status
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        symbol, direction if is_open_trade else trade["direction"], stake, trade["label"],
+                        1 if trade.get("certified") else 0, trade["payout_source"], trade.get("payout_rate"),
+                        trade["payout_label"], result_value, trade.get("pnl"), trade.get("balance_after"),
+                        trade["opened_at_ms"], trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
+                        interval if is_open_trade else trade["interval"], trade["signal_source"], session_id,
+                        "SETTLED" if result_value in ("WIN", "LOSS", "EMPATE") else ("CANCELED" if result_value == "CANCELED" else "OPEN"),
+                    ),
+                )
+                if is_open_trade:
+                    self._conn.execute(
+                        "UPDATE auto_account SET stake=? WHERE id=1", (stake,)
+                    )
+                if is_open_trade and audit_payload is not None:
+                    payload = dict(audit_payload)
+                    payload["trade_id"] = int(cur.lastrowid)
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (
+                            int(time.time() * 1000),
+                            "auto_open",
+                            json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False),
+                        ),
+                    )
+                self._conn.commit()
+                return int(cur.lastrowid)
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def open_auto_trades(self) -> list[dict]:
         self.ensure_auto()
         session_id = self.current_session_id()
         with self._lock:
             if session_id is None:
-                rows = self._conn.execute("SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id").fetchall()
+                rows = self._conn.execute("SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id").fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT * FROM auto_trades WHERE result IS NULL AND session_id=? ORDER BY id",
+                    "SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL AND session_id=? ORDER BY id",
                     (session_id,),
                 ).fetchall()
         return [dict(row) for row in rows]
@@ -830,12 +1149,23 @@ class Store:
         return [dict(row) for row in rows]
 
     def cancel_open_auto_trades(self) -> list[dict]:
+        """Marca operações abertas como canceladas sem apagar seu histórico."""
         self.ensure_auto()
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM auto_trades WHERE result IS NULL ORDER BY id").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM auto_trades WHERE status='OPEN' AND result IS NULL ORDER BY id"
+            ).fetchall()
             canceled = [dict(row) for row in rows]
             if canceled:
-                self._conn.execute("DELETE FROM auto_trades WHERE result IS NULL")
+                now_ms = int(time.time() * 1000)
+                balance = float(self._conn.execute("SELECT balance FROM auto_account WHERE id=1").fetchone()[0])
+                self._conn.execute(
+                    """UPDATE auto_trades
+                       SET status='CANCELED', result='CANCELED', pnl=0.0,
+                           balance_after=?, closed_at_ms=?
+                       WHERE status='OPEN' AND result IS NULL""",
+                    (balance, now_ms),
+                )
                 self._conn.commit()
         return canceled
 
@@ -848,12 +1178,146 @@ class Store:
         closed_at_ms: int,
         exit_close: float | None = None,
     ) -> None:
+        """Compatibilidade para replay histórico; não liquida operações automáticas ativas."""
         with self._lock:
             self._conn.execute(
-                "UPDATE auto_trades SET result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=? WHERE id=?",
-                (result, pnl, balance_after, closed_at_ms, exit_close, trade_id),
+                """UPDATE auto_trades
+                   SET status='SETTLED', result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=?
+                   WHERE id=? AND (status='OPEN' OR (status='SETTLED' AND exit_close IS NULL))""",
+                (result, pnl, balance_after, int(closed_at_ms), exit_close, int(trade_id)),
             )
             self._conn.commit()
+
+    def settle_auto_trade_atomic(
+        self,
+        trade_id: int,
+        *,
+        exit_close: float,
+        closed_at_ms: int,
+        fixed_stake: float,
+        payout_rate: float,
+        audit_payload: dict,
+    ) -> dict | None:
+        """Liquida trade, atualiza banca e grava auditoria numa única transação.
+
+        A condição status='OPEN' e result IS NULL torna a operação idempotente:
+        uma segunda chamada para o mesmo trade não altera banca nem contadores.
+        """
+        self.ensure_auto()
+        if isinstance(trade_id, bool) or not isinstance(trade_id, Integral) or trade_id <= 0:
+            raise ValueError("trade_id PAPER inválido")
+        if isinstance(closed_at_ms, bool) or not isinstance(closed_at_ms, Integral) or closed_at_ms < 0:
+            raise ValueError("timestamp de liquidação PAPER inválido")
+        try:
+            exit_price_input = float(exit_close)
+            stake_input = float(fixed_stake)
+            payout_input = float(payout_rate)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("valores numéricos de liquidação PAPER inválidos") from exc
+        if not math.isfinite(exit_price_input) or exit_price_input <= 0:
+            raise ValueError("preço de saída PAPER inválido")
+        if not math.isfinite(stake_input) or stake_input <= 0:
+            raise ValueError("stake PAPER inválida")
+        if not math.isfinite(payout_input) or not 0 <= payout_input <= 1:
+            raise ValueError("payout PAPER fora do intervalo permitido")
+        if not isinstance(audit_payload, dict):
+            raise ValueError("payload de auditoria PAPER inválido")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                mode = self._conn.execute("SELECT enabled FROM auto_mode WHERE id=1").fetchone()
+                if mode is None or not bool(int(mode["enabled"])):
+                    self._conn.rollback()
+                    return None
+                row = self._conn.execute(
+                    "SELECT * FROM auto_trades WHERE id=? AND status='OPEN' AND result IS NULL",
+                    (int(trade_id),),
+                ).fetchone()
+                if row is None:
+                    self._conn.rollback()
+                    return None
+                trade = dict(row)
+                interval_ms = {
+                    "1m": 60_000,
+                    "5m": 300_000,
+                    "15m": 900_000,
+                    "30m": 1_800_000,
+                    "1h": 3_600_000,
+                }.get(str(trade.get("interval") or "").lower())
+                opened_at_ms = trade.get("opened_at_ms")
+                horizon = trade.get("horizon")
+                if (
+                    interval_ms is None
+                    or isinstance(opened_at_ms, bool)
+                    or not isinstance(opened_at_ms, Integral)
+                    or opened_at_ms < 0
+                    or isinstance(horizon, bool)
+                    or not isinstance(horizon, Integral)
+                    or horizon <= 0
+                    or opened_at_ms % 60_000 != 0
+                    or int(closed_at_ms) != opened_at_ms + horizon * interval_ms
+                ):
+                    raise RuntimeError("liquidação PAPER fora do vencimento exato da operação")
+                stake = stake_input
+                stored_stake = float(trade["stake"])
+                entry = float(trade["entry_close"])
+                exit_price = exit_price_input
+                if (
+                    not math.isfinite(stored_stake)
+                    or abs(stored_stake - stake) > 1e-6
+                    or not math.isfinite(entry)
+                    or entry <= 0
+                    or trade["direction"] not in ("COMPRA", "VENDA")
+                ):
+                    raise RuntimeError("operação PAPER persistida possui dados inválidos")
+                if exit_price == entry:
+                    result, pnl = "EMPATE", 0.0
+                else:
+                    won = (trade["direction"] == "COMPRA" and exit_price > entry) or (
+                        trade["direction"] == "VENDA" and exit_price < entry
+                    )
+                    result, pnl = ("WIN", stake * payout_input) if won else ("LOSS", -stake)
+                account = self._conn.execute("SELECT * FROM auto_account WHERE id=1").fetchone()
+                if account is None:
+                    raise RuntimeError("conta PAPER automática inexistente")
+                current_balance = float(account["balance"])
+                current_peak = float(account["peak"])
+                if not math.isfinite(current_balance) or not math.isfinite(current_peak):
+                    raise RuntimeError("saldo ou pico da conta PAPER inválido")
+                balance = current_balance + pnl
+                if not math.isfinite(balance):
+                    raise RuntimeError("liquidação PAPER produziria saldo não finito")
+                wins = int(account["wins"]) + (1 if result == "WIN" else 0)
+                losses = int(account["losses"]) + (1 if result == "LOSS" else 0)
+                ties = int(account["ties"]) + (1 if result == "EMPATE" else 0)
+                status = "PAUSA_CAPITAL" if balance + 1e-9 < stake else (
+                    "ATIVA" if account["status"] == "PAUSA_CAPITAL" else account["status"]
+                )
+                cur = self._conn.execute(
+                    """UPDATE auto_trades
+                       SET status='SETTLED', result=?, pnl=?, balance_after=?, closed_at_ms=?, exit_close=?
+                       WHERE id=? AND status='OPEN' AND result IS NULL""",
+                    (result, pnl, balance, int(closed_at_ms), exit_price, int(trade_id)),
+                )
+                if cur.rowcount != 1:
+                    self._conn.rollback()
+                    return None
+                self._conn.execute(
+                    """UPDATE auto_account SET balance=?, peak=?, stake=?, wins=?, losses=?, ties=?, status=?
+                       WHERE id=1""",
+                    (balance, max(current_peak, balance), stake, wins, losses, ties, status),
+                )
+                payload = dict(audit_payload)
+                payload.update({"trade_id": int(trade_id), "result": result, "pnl": pnl, "paper_only": True})
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(closed_at_ms), "auto_settle", json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
+                )
+                self._conn.commit()
+                return {"trade_id": int(trade_id), "result": result, "pnl": pnl, "balance": balance, "label": trade["label"]}
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def add_auto_decision(self, row: dict) -> int:
         with self._lock:
@@ -1015,7 +1479,7 @@ class Store:
         self.ensure_auto()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM auto_trades WHERE result IS NOT NULL ORDER BY closed_at_ms, id"
+                "SELECT * FROM auto_trades WHERE status='SETTLED' AND result IN ('WIN','LOSS','EMPATE') ORDER BY closed_at_ms, id"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1023,7 +1487,7 @@ class Store:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                (int(time.time() * 1000), kind, json.dumps(payload, ensure_ascii=False, default=str)),
+                (int(time.time() * 1000), kind, json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
             )
             self._conn.commit()
 
@@ -1187,3 +1651,48 @@ class Store:
                 (int(limit),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def backup_to(self, destination: str | Path) -> dict:
+        """Cria snapshot consistente do SQLite, incluindo transações em WAL.
+
+        O backup é escrito em arquivo temporário no mesmo diretório e só é
+        publicado após passar em integrity_check. Não altera o banco ativo.
+        """
+        import hashlib
+
+        target = Path(destination).expanduser().resolve()
+        source = self.path.expanduser().resolve()
+        if target == source:
+            raise ValueError("O destino do backup não pode ser o banco ativo.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with self._lock:
+                backup_conn = sqlite3.connect(temporary)
+                try:
+                    # Snapshots podem conter candles, operações e trilhas de auditoria.
+                    # Restringe leitura ao usuário do processo antes de gravar qualquer página.
+                    os.chmod(temporary, 0o600)
+                    self._conn.backup(backup_conn)
+                    check = backup_conn.execute("PRAGMA integrity_check").fetchone()
+                    integrity = check[0] if check else "no_result"
+                    if integrity != "ok":
+                        raise sqlite3.DatabaseError(f"Backup SQLite inválido: {integrity}")
+                finally:
+                    backup_conn.close()
+            digest = hashlib.sha256()
+            with temporary.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            os.replace(temporary, target)
+            return {
+                "path": str(target),
+                "size_bytes": target.stat().st_size,
+                "sha256": digest.hexdigest(),
+                "integrity": integrity,
+            }
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass

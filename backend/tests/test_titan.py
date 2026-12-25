@@ -305,7 +305,7 @@ def test_diagnostic_export_is_authenticated_and_read_only(tmp_path, monkeypatch)
         assert "attachment" in response.headers["content-disposition"]
         payload = json.loads(gzip.decompress(response.content))
 
-        assert payload["schema_version"] == 1
+        assert payload["schema_version"] == 2
         assert payload["tables"]["candles"]["row_count"] == 1
         assert payload["tables"]["candles"]["rows"][0]["symbol"] == "BTCUSDT.OTC"
         assert payload["tables"]["decisions"]["row_count"] == 1
@@ -328,7 +328,7 @@ def test_diagnostic_export_snapshot_does_not_block_writes(tmp_path):
 
     export = store.iter_diagnostic_export()
     first_chunk = next(export)
-    assert first_chunk.startswith('{"schema_version":1')
+    assert first_chunk.startswith('{"schema_version":2')
 
     # A gravação precisa terminar enquanto o exportador ainda está aberto.
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1008,4 +1008,202 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
     assert events["backfill_completed"]["tail_contiguous"] is True
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
+    store.close()
+
+
+def test_live_probability_scoring_runs_with_auto_disabled(tmp_path, monkeypatch):
+    store = Store(tmp_path / "live-score.db")
+    hub = Hub(store)
+    scored = []
+    monkeypatch.setattr(store, "auto_enabled", lambda: False)
+    monkeypatch.setattr(hub, "_score_one_changed_asset", lambda: scored.append(True))
+    monkeypatch.setattr(
+        hub.scanner,
+        "scan",
+        lambda *_args: pytest.fail("scanner não deve executar com AUTO desligado"),
+    )
+
+    hub._scan_once()
+
+    assert scored == [True]
+    store.close()
+
+
+def test_probability_panel_rejects_non_finite_live_probability(tmp_path):
+    import time
+    from app.safety import ASSETS
+
+    store = Store(tmp_path / "invalid-live-probability.db")
+    hub = Hub(store)
+    symbol = ASSETS[0]
+    hub.probabilities = {
+        "assets": {symbol: {"1m": {"p_up": 0.8, "threshold": 0.55}}},
+        "generated_at_ms": 1,
+    }
+    hub._live_p[(symbol, "1m")] = float("nan")
+    hub._live_p_at[(symbol, "1m")] = int(time.time() * 1000)
+
+    row = next(item for item in hub.probability_panel("1m")["rows"] if item["symbol"] == symbol)
+
+    assert row["live_probability"] is False
+    assert row["probability_source"] == "HISTORICA"
+    assert row["suggestion"] == "AGUARDAR"
+    store.close()
+
+
+def test_scan_forever_runs_analysis_cycle_when_auto_is_disabled(tmp_path, monkeypatch):
+    store = Store(tmp_path / "scan-loop-auto-off.db")
+    hub = Hub(store)
+    monkeypatch.setattr(store, "auto_enabled", lambda: False)
+    calls = []
+
+    async def refresh_market_closed_async(*, ttl_s):
+        return None
+
+    def scan_once():
+        calls.append("analysis")
+        hub._stop_scan = True
+
+    monkeypatch.setattr(hub, "refresh_market_closed_async", refresh_market_closed_async)
+    monkeypatch.setattr(hub, "_scan_once", scan_once)
+    monkeypatch.setattr(hub, "scan_cadence_s", lambda: 0)
+
+    asyncio.run(hub.scan_forever())
+
+    assert calls == ["analysis"]
+    store.close()
+
+
+def test_live_probability_scoring_passes_each_timeframe_bar_duration(tmp_path, monkeypatch):
+    import app.service as service_module
+    from app.protocol import INTERVAL_MS
+
+    store = Store(tmp_path / "live-timeframe-bars.db")
+    hub = Hub(store)
+    symbol = "ADAUSDT.OTC"
+    monkeypatch.setattr(store, "candle_tip", lambda *_args: (120, 1))
+    monkeypatch.setattr(service_module, "has_live_contiguous_tail", lambda *_args: True)
+    monkeypatch.setattr(hub, "_frames", lambda *_args: [
+        Candle(
+            symbol=symbol,
+            interval="1m",
+            open_time_ms=i * 60_000,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=10.0,
+            source="LIVE_WS",
+            received_at_ms=(i + 1) * 60_000,
+        )
+        for i in range(102)
+    ])
+    seen = []
+    def fake_latest(*args, **kwargs):
+        seen.append(kwargs["bar_ms"])
+        return 0.6
+    monkeypatch.setattr(service_module, "latest_probability", fake_latest)
+
+    hub._score_one_changed_asset()
+
+    assert seen == [INTERVAL_MS["1m"], INTERVAL_MS["5m"], INTERVAL_MS["15m"]]
+    assert all((symbol, interval) in hub._live_p for interval in ("1m", "5m", "15m"))
+    store.close()
+
+
+def test_live_probability_cache_is_cleared_when_history_becomes_insufficient(tmp_path, monkeypatch):
+    store = Store(tmp_path / "live-probability-invalidation.db")
+    hub = Hub(store)
+    symbol = "ADAUSDT.OTC"
+    monkeypatch.setattr(store, "candle_tip", lambda *_args: (120, 1))
+    monkeypatch.setattr(hub, "_frames", lambda *_args: [])
+    hub._live_p.update({(symbol, interval): 0.7 for interval in ("1m", "5m", "15m")})
+    hub._live_p_at.update({(symbol, interval): 1 for interval in ("1m", "5m", "15m")})
+    hub._prob_cache["stale"] = {"value": True}
+
+    hub._score_one_changed_asset()
+
+    assert not any(key[0] == symbol for key in hub._live_p)
+    assert not any(key[0] == symbol for key in hub._live_p_at)
+    assert hub._prob_cache == {}
+    store.close()
+
+def test_backfill_failure_audit_cannot_mask_original_error(tmp_path, monkeypatch):
+    import app.service as service
+
+    store = Store(tmp_path / "backfill-audit.db")
+    hub = Hub(store)
+
+    async def fail_fetch(*args, **kwargs):
+        raise RuntimeError("feed indisponível")
+
+    def fail_audit(*args, **kwargs):
+        raise OSError("auditoria indisponível")
+
+    monkeypatch.setattr(service, "fetch_candles", fail_fetch)
+    monkeypatch.setattr(store, "audit", fail_audit)
+    hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
+
+    asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
+    assert "BTCUSDT.OTC" in hub._candle_backfill_failed_at
+    store.close()
+
+def test_live_tick_keeps_missing_volume_unknown(tmp_path):
+    store = Store(tmp_path / "tick-volume.db")
+    hub = Hub(store)
+    received = []
+    hub.add_tick_listener(received.append)
+
+    hub._emit_tick(
+        {
+            "symbol": "BTCUSDT.OTC",
+            "time_ms": 1_700_000_040_000,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": None,
+            "volume_present": False,
+        },
+        1_700_000_041_000,
+    )
+
+    assert len(received) == 1
+    assert received[0]["volume"] is None
+    store.close()
+
+def test_websocket_status_survives_audit_storage_failure(tmp_path, monkeypatch):
+    store = Store(tmp_path / "ws-status-audit.db")
+    hub = Hub(store)
+
+    def fail_audit(*args, **kwargs):
+        raise OSError("banco indisponível")
+
+    monkeypatch.setattr(store, "audit", fail_audit)
+
+    hub.on_status("RECONECTANDO")
+
+    assert hub.status == "RECONECTANDO"
+    store.close()
+
+def test_market_metadata_failure_audit_cannot_break_async_refresh(tmp_path, monkeypatch):
+    import app.service as service
+
+    store = Store(tmp_path / "market-meta-audit.db")
+    hub = Hub(store)
+
+    async def fail_metadata(_client):
+        raise RuntimeError("metadata indisponível")
+
+    def fail_audit(*args, **kwargs):
+        raise OSError("banco indisponível")
+
+    monkeypatch.setattr(service, "fetch_symbols_metadata", fail_metadata)
+    monkeypatch.setattr(store, "audit", fail_audit)
+
+    result = asyncio.run(hub.refresh_market_closed_async(force=True))
+
+    assert result == set()
     store.close()
