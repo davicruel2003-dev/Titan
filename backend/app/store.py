@@ -924,7 +924,11 @@ class Store:
             self._conn.commit()
 
     def add_auto_trade(
-        self, trade: dict, *, max_assets_allowed: int | None = None
+        self,
+        trade: dict,
+        *,
+        max_assets_allowed: int | None = None,
+        audit_payload: dict | None = None,
     ) -> int | None:
         """Insere trade histórico ou, para entrada aberta, valida todos os limites atomicamente."""
         self.ensure_auto()
@@ -1012,6 +1016,15 @@ class Store:
                 if is_open_trade:
                     self._conn.execute(
                         "UPDATE auto_account SET stake=? WHERE id=1", (stake,)
+                    )
+                if is_open_trade and audit_payload is not None:
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (
+                            int(time.time() * 1000),
+                            "auto_open",
+                            json.dumps(audit_payload, ensure_ascii=False, default=str),
+                        ),
                     )
                 self._conn.commit()
                 return int(cur.lastrowid)
