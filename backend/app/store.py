@@ -1507,7 +1507,10 @@ class Store:
             self._conn.commit()
 
 
-    def open_paper_trade_atomic(self, trade: dict, account_fields: dict, audit_payload: dict) -> int:
+    def open_paper_trade_atomic(
+        self, trade: dict, account_fields: dict, audit_payload: dict,
+        expected_account: dict | None = None,
+    ) -> int:
         """Grava trade, conta e auditoria PAPER em uma única transação."""
         self.ensure_account()
         audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
@@ -1518,6 +1521,10 @@ class Store:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                if expected_account is not None:
+                    current = self._conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+                    if current is None or any(current[key] != expected_account.get(key) for key in keys):
+                        raise RuntimeError("conta PAPER mudou durante a preparação da abertura")
                 cur = self._conn.execute(
                     """INSERT INTO paper_trades (
                         decision_id, symbol, direction, stake, payout_source, payout_rate,
@@ -1554,6 +1561,7 @@ class Store:
     def settle_paper_trade_atomic(
         self, trade_id: int, result: str, pnl: float | None, balance_after: float,
         closed_at_ms: int, account_fields: dict, audit_payload: dict,
+        expected_account: dict | None = None,
     ) -> None:
         """Liquida trade, atualiza conta e audita com rollback integral."""
         audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
@@ -1564,6 +1572,10 @@ class Store:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                if expected_account is not None:
+                    current = self._conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+                    if current is None or any(current[key] != expected_account.get(key) for key in keys):
+                        raise RuntimeError("conta PAPER mudou durante a preparação da liquidação")
                 cur = self._conn.execute(
                     """UPDATE paper_trades
                        SET result=?, pnl=?, balance_after=?, closed_at_ms=?
@@ -1587,13 +1599,28 @@ class Store:
                 self._conn.rollback()
                 raise
 
-    def open_experimental_trade_atomic(self, trade: dict, account_fields: dict, audit_payload: dict) -> int:
+    def open_experimental_trade_atomic(
+        self, trade: dict, account_fields: dict, audit_payload: dict,
+        expected_account: dict | None = None,
+    ) -> int:
         """Grava trade, conta e auditoria experimental em uma transação."""
         self.ensure_experimental()
         audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                account_keys = ("balance", "stake", "wins", "losses", "ties", "status")
+                current = self._conn.execute("SELECT * FROM experimental_account WHERE id=1").fetchone()
+                if expected_account is not None and (
+                    current is None or any(current[key] != expected_account.get(key) for key in account_keys)
+                ):
+                    raise RuntimeError("conta experimental mudou durante a preparação da abertura")
+                duplicate = self._conn.execute(
+                    "SELECT 1 FROM experimental_trades WHERE symbol=? AND result IS NULL LIMIT 1",
+                    (trade["symbol"],),
+                ).fetchone()
+                if duplicate is not None:
+                    raise RuntimeError("já existe sugestão experimental aberta neste ativo")
                 cur = self._conn.execute(
                     """INSERT INTO experimental_trades (
                         symbol, direction, stake, payout_source, payout_rate, result, pnl, balance_after,
@@ -1633,12 +1660,19 @@ class Store:
     def settle_experimental_trade_atomic(
         self, trade_id: int, result: str, pnl: float, balance_after: float,
         closed_at_ms: int, account_fields: dict, audit_payload: dict,
+        expected_account: dict | None = None,
     ) -> None:
         """Liquida trade, atualiza conta e audita com rollback integral."""
         audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                account_keys = ("balance", "stake", "wins", "losses", "ties", "status")
+                current = self._conn.execute("SELECT * FROM experimental_account WHERE id=1").fetchone()
+                if expected_account is not None and (
+                    current is None or any(current[key] != expected_account.get(key) for key in account_keys)
+                ):
+                    raise RuntimeError("conta experimental mudou durante a preparação da liquidação")
                 cur = self._conn.execute(
                     """UPDATE experimental_trades
                        SET result=?, pnl=?, balance_after=?, closed_at_ms=?
