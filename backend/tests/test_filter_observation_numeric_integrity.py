@@ -49,6 +49,10 @@ def test_store_rejects_invalid_shadow_horizon_and_timestamps(tmp_path):
             store.add_filter_observation(_row(horizon=0))
         with pytest.raises(ValueError, match="timestamps e horizonte"):
             store.add_filter_observation(_row(due_at_ms=-1))
+        with pytest.raises(ValueError, match="campos numéricos"):
+            store.add_filter_observation(_row(horizon=1.5))
+        with pytest.raises(ValueError, match="campos numéricos"):
+            store.add_filter_observation(_row(decided_at_ms=60_000.5))
         assert store.filter_observations_with_count(limit=10) == ([], 0)
     finally:
         store.close()
