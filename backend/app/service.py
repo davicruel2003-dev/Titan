@@ -138,7 +138,7 @@ class Hub:
         if status == "RECONECTANDO":
             for builder in self.builders.values():
                 builder.discard_forming_after_disconnect()
-        self.store.audit("ws_status", {"status": status})
+        self._audit_safely("ws_status", {"status": status})
         logging.getLogger("titan.feed").info("titan_event=ws_status status=%s", status)
 
     def add_tick_listener(self, fn) -> None:
