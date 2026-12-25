@@ -50,7 +50,9 @@ def record_filter_observation(
             raise ValueError("horizonte da observação deve ser inteiro positivo")
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("preço, timestamp ou horizonte da observação inválido") from exc
-    bar_ms = INTERVAL_MS.get(timeframe, 60_000)
+    if timeframe not in INTERVAL_MS:
+        raise ValueError(f"timeframe inválido para observação: {timeframe!r}")
+    bar_ms = INTERVAL_MS[timeframe]
     decided_at_ms = int(decided_at_ms)
     horizon = int(horizon)
     bucket_ms = decided_at_ms - (decided_at_ms % bar_ms)
