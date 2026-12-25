@@ -47,12 +47,15 @@ def _xy(n=360, seed=3):
 
 def test_calibration_ignores_the_future():
     X, y = _xy()
-    before = calibrated_at(X, y, 240, "platt")
+    t = 240
+    before = calibrated_at(X, y, t, "platt")
     changed_x = X.copy()
-    changed_x[250:] = 0
+    # Future feature rows must not affect the prediction at t.
+    changed_x[t + 1 :] = 0
     changed_y = y.copy()
-    changed_y[250:] = 1
-    after = calibrated_at(changed_x, changed_y, 240, "platt")
+    # Labels whose outcome window reaches t or later are not eligible for training.
+    changed_y[t - 1 :] = 1 - changed_y[t - 1 :]
+    after = calibrated_at(changed_x, changed_y, t, "platt")
     assert before == after
     assert 0.0 <= before <= 1.0
 
