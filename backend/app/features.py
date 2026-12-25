@@ -168,7 +168,12 @@ def chart_channels(matrix: np.ndarray) -> np.ndarray:
 
 def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
     """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
-    close = np.asarray(close, dtype=float)
+    try:
+        close = np.asarray(close, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return np.array([], dtype=float)
+    if close.ndim != 1:
+        return np.full(close.shape[0] if close.ndim else 0, np.nan, dtype=float)
     y = np.full(len(close), np.nan)
     if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)):
         return y
