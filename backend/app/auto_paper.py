@@ -295,9 +295,7 @@ class AutoPaper:
         if symbol not in ASSETS:
             return {"opened": False, "reason": "ativo fora da lista"}
         if self.is_market_closed(symbol, market_closed):
-            self._audit_skip(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": "mercado fechado (trava hard TITAN)",
                     "market_closed": True,
@@ -306,9 +304,7 @@ class AutoPaper:
             return {"opened": False, "reason": "mercado fechado (trava hard TITAN)", "market_closed": True}
         if meta_gate is not None and meta_gate.get("meta_decision") != "ENTER":
             veto_msg = str(meta_gate.get("reason") or "META_VETO: reprovado no meta-labeling")
-            self._audit_skip(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": veto_msg,
                     "veto_stage": "VETOED_META",
@@ -322,9 +318,7 @@ class AutoPaper:
                 cert_lock.get("veto_reason")
                 or f"CERT_LOCK: expectativa não positiva em {symbol} {interval}"
             )
-            self._audit_skip(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": veto_msg,
                     "veto_stage": "VETOED_CERT",
@@ -340,9 +334,7 @@ class AutoPaper:
             bq = bucket_quarantine_gate(self.store, symbol, interval, bq_direction, int(now_ms))
             if bq.get("quarantined"):
                 veto_msg = str(bq.get("reason") or "BUCKET_QUARANTINE: bucket em quarentena móvel")
-                self._audit_skip(
-                    "auto_skip",
-                    {
+                self._audit_skip({
                         "symbol": symbol,
                         "reason": veto_msg,
                         "veto_stage": "VETOED_BUCKET",
@@ -358,9 +350,7 @@ class AutoPaper:
         if self.portfolio_mode() == PORTFOLIO_MODE_SNIPER:
             if interval not in SNIPER_EXPIRIES:
                 veto_msg = f"SNIPER_WAIT: prazo '{interval}' bloqueado no Modo SNIPER (use apenas 5m, 15m ou 30m)"
-                self._audit_skip(
-                    "auto_skip",
-                    {
+                self._audit_skip({
                         "symbol": symbol,
                         "reason": veto_msg,
                         "veto_stage": "VETOED_SNIPER",
@@ -370,9 +360,7 @@ class AutoPaper:
                 return {"opened": False, "reason": veto_msg, "veto_stage": "VETOED_SNIPER"}
             if sniper_gate is not None and sniper_gate.get("sniper_decision") != "ENTER":
                 veto_msg = str(sniper_gate.get("reason") or "SNIPER_WAIT: setup fora do padrão cirúrgico")
-                self._audit_skip(
-                    "auto_skip",
-                    {
+                self._audit_skip({
                         "symbol": symbol,
                         "reason": veto_msg,
                         "veto_stage": "VETOED_SNIPER",
@@ -402,16 +390,14 @@ class AutoPaper:
             or not valid_entry_price
             or not entry_timestamp_valid
         ):
-            self._audit_skip("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
+            self._audit_skip({"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
         if not certified and not has_live_probability:
-            self._audit_skip("auto_skip", {"symbol": symbol, "reason": "sem probabilidade ao vivo"})
+            self._audit_skip({"symbol": symbol, "reason": "sem probabilidade ao vivo"})
             return {"opened": False, "reason": "sem probabilidade ao vivo"}
         direction, label, is_certified, origin = choose_direction(certified_signal, certified, suggestion)
         if direction not in DIRECTIONAL:
-            self._audit_skip(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": "AGUARDAR",
                     "certified_signal": _side(certified_signal),
@@ -434,9 +420,7 @@ class AutoPaper:
             return {"opened": False, "reason": "já existe paper aberto neste ativo"}
         cap = max_assets_for_mode(self.portfolio_mode(), float(account["balance"]), FIXED_STAKE)
         if len(open_trades) >= cap:
-            self._audit_skip(
-                "auto_skip",
-                {
+            self._audit_skip({
                     "symbol": symbol,
                     "reason": "limite da carteira atingido",
                     "portfolio_mode": self.portfolio_mode(),
