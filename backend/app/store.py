@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -844,7 +845,15 @@ class Store:
         return os.environ.get("TITAN_OPERAR", "").strip().lower() in {"1", "on", "true", "yes"}
 
     def _remember_operar(self, enabled: bool) -> None:
-        self._operar_flag().write_text("1" if enabled else "0", encoding="utf-8")
+        """Atualiza o espelho legado; o estado persistido em auto_mode é a fonte da verdade."""
+        try:
+            self._operar_flag().write_text("1" if enabled else "0", encoding="utf-8")
+        except OSError:
+            # A transação do banco já foi confirmada. Não retornar erro enganoso
+            # ao chamador nem sugerir rollback quando apenas o espelho falhou.
+            logging.getLogger(__name__).exception(
+                "Falha ao atualizar o espelho operar.on; auto_mode no SQLite permanece autoritativo"
+            )
 
     def auto_enabled(self) -> bool:
         self.ensure_auto()
