@@ -31,6 +31,20 @@ def guard_rest(url: str) -> None:
         raise SafetyError("pedido REST fora do agregador público de candles")
 
 
+def _strict_timestamp_ms(value) -> int:
+    if isinstance(value, bool):
+        raise ValueError("timestamp booleano")
+    if isinstance(value, Integral):
+        timestamp = int(value)
+    elif isinstance(value, str) and value.isdecimal():
+        timestamp = int(value)
+    else:
+        raise ValueError("timestamp não inteiro")
+    if timestamp < 0:
+        raise ValueError("timestamp negativo")
+    return timestamp
+
+
 def parse_ws_message(raw: str) -> dict | None:
     try:
         message = json.loads(raw)
@@ -52,17 +66,7 @@ def parse_ws_message(raw: str) -> dict | None:
         if payload.get("slot") != SLOT or payload.get("type") != MARKET:
             return {"kind": "ignored", "reason": "slot ou tipo divergente"}
         try:
-            raw_time = payload["time"]
-            if isinstance(raw_time, bool):
-                raise ValueError("timestamp booleano")
-            if isinstance(raw_time, Integral):
-                event_time_ms = int(raw_time)
-            elif isinstance(raw_time, str) and raw_time.isdecimal():
-                event_time_ms = int(raw_time)
-            else:
-                raise ValueError("timestamp não inteiro")
-            if event_time_ms < 0:
-                raise ValueError("timestamp negativo")
+            event_time_ms = _strict_timestamp_ms(payload["time"])
             micro = {
                 "kind": "price",
                 "symbol": pair,
@@ -95,7 +99,7 @@ def rest_candle(row: dict, symbol: str, interval: str, received_at_ms: int) -> C
     candle = Candle(
         symbol=symbol,
         interval=interval,
-        open_time_ms=int(row["time"]),
+        open_time_ms=_strict_timestamp_ms(row["time"]),
         open=float(row["openPrice"]),
         high=float(row["highPrice"]),
         low=float(row["lowPrice"]),
