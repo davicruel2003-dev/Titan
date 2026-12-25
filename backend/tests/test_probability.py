@@ -83,7 +83,10 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
         probability_module, "_rows",
         lambda *_args: (np.ones((100, 1)), np.tile([0.0, 1.0], 50)),
     )
-    monkeypatch.setattr(probability_module, "_choose_method", lambda *_args: "platt")
+    monkeypatch.setattr(
+        probability_module, "_choose_method",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("val_tau não pode selecionar o calibrador")),
+    )
     monkeypatch.setattr(
         probability_module, "_fit_pair",
         lambda *_args: (lambda x: np.full(len(x), 0.7)),
