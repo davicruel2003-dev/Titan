@@ -1009,3 +1009,21 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
     store.close()
+
+
+def test_live_probability_scoring_runs_with_auto_disabled(tmp_path, monkeypatch):
+    store = Store(tmp_path / "live-score.db")
+    hub = Hub(store)
+    scored = []
+    monkeypatch.setattr(store, "auto_enabled", lambda: False)
+    monkeypatch.setattr(hub, "_score_one_changed_asset", lambda: scored.append(True))
+    monkeypatch.setattr(
+        hub.scanner,
+        "scan",
+        lambda *_args: pytest.fail("scanner não deve executar com AUTO desligado"),
+    )
+
+    hub._scan_once()
+
+    assert scored == [True]
+    store.close()
