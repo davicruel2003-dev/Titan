@@ -1049,3 +1049,26 @@ def test_probability_panel_rejects_non_finite_live_probability(tmp_path):
     assert row["probability_source"] == "HISTORICA"
     assert row["suggestion"] == "AGUARDAR"
     store.close()
+
+
+def test_scan_forever_runs_analysis_cycle_when_auto_is_disabled(tmp_path, monkeypatch):
+    store = Store(tmp_path / "scan-loop-auto-off.db")
+    hub = Hub(store)
+    monkeypatch.setattr(store, "auto_enabled", lambda: False)
+    calls = []
+
+    async def refresh_market_closed_async(*, ttl_s):
+        return None
+
+    def scan_once():
+        calls.append("analysis")
+        hub._stop_scan = True
+
+    monkeypatch.setattr(hub, "refresh_market_closed_async", refresh_market_closed_async)
+    monkeypatch.setattr(hub, "_scan_once", scan_once)
+    monkeypatch.setattr(hub, "scan_cadence_s", lambda: 0)
+
+    asyncio.run(hub.scan_forever())
+
+    assert calls == ["analysis"]
+    store.close()
