@@ -408,9 +408,42 @@ class Store:
                     (candle.symbol, candle.interval, candle.open_time_ms),
                 ).fetchone()
                 incoming_hash = candle.content_sha256()
-                if existing is not None and existing["content_sha256"] != incoming_hash:
+                existing_candle = None
+                if existing is not None:
+                    existing_candle = Candle(
+                        symbol=candle.symbol,
+                        interval=candle.interval,
+                        open_time_ms=candle.open_time_ms,
+                        open=float(self._conn.execute(
+                            "SELECT open FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?",
+                            (candle.symbol, candle.interval, candle.open_time_ms),
+                        ).fetchone()[0]),
+                        high=float(self._conn.execute(
+                            "SELECT high FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?",
+                            (candle.symbol, candle.interval, candle.open_time_ms),
+                        ).fetchone()[0]),
+                        low=float(self._conn.execute(
+                            "SELECT low FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?",
+                            (candle.symbol, candle.interval, candle.open_time_ms),
+                        ).fetchone()[0]),
+                        close=float(self._conn.execute(
+                            "SELECT close FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?",
+                            (candle.symbol, candle.interval, candle.open_time_ms),
+                        ).fetchone()[0]),
+                        volume=float(self._conn.execute(
+                            "SELECT volume FROM candles WHERE symbol=? AND interval=? AND open_time_ms=?",
+                            (candle.symbol, candle.interval, candle.open_time_ms),
+                        ).fetchone()[0]),
+                        source=existing["source"],
+                        received_at_ms=int(existing["received_at_ms"]),
+                    )
+                if (
+                    existing is not None
+                    and existing_candle is not None
+                    and existing_candle.market_content_sha256() != candle.market_content_sha256()
+                ):
                     # Não sobrescrever silenciosamente uma vela já usada em análises.
-                    # Registrar divergência de proveniência/conteúdo para auditoria.
+                    # A origem é metadado; só diferenças OHLCV são conflito de mercado.
                     self._conn.execute(
                         "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
                         (
