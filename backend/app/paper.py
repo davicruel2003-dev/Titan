@@ -50,14 +50,19 @@ class PaperEngine:
 
     def set_hypothetical_payout(self, percent: float | None) -> dict:
         account = self.store.account()
+        expected_account = dict(account)
         if percent is None:
             account["hypothetical_payout"] = None
         else:
             if percent <= 0 or percent > 200:
                 raise ValueError("payout hipotético deve estar entre 0 e 200 por cento de lucro")
             account["hypothetical_payout"] = float(percent) / 100.0
-        self.store.save_account(account)
-        self.store.audit("hypothetical_payout", {"payout_profit_fraction": account["hypothetical_payout"], "label": "HIPOTÉTICO — NÃO AUTENTICADO"})
+        self.store.set_paper_account_atomic(
+            account,
+            "hypothetical_payout",
+            {"payout_profit_fraction": account["hypothetical_payout"], "label": "HIPOTÉTICO — NÃO AUTENTICADO"},
+            expected_account=expected_account,
+        )
         return hypothetical_ev(None, account["hypothetical_payout"], account["stake"])
 
     def try_open(
