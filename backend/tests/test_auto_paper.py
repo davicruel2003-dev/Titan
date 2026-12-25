@@ -603,3 +603,23 @@ def test_session_reset_cancels_open_auto_trade_and_persists_off(tmp_path):
     assert store.auto_account()["balance"] == 20.0
     assert store._operar_flag().read_text(encoding="utf-8") == "0"
     assert len(store.recent_audit("auto_cancel_on_session_reset")) == 1
+
+
+def test_auto_settlement_rejects_malformed_observation_timestamp(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", now_ms=opened_at)
+    assert opened["opened"]["opened"] is True
+
+    # Timestamp de observação inválido não pode derrubar o scanner nem liquidar.
+    assert auto._settle_due(
+        "BTCUSDT.OTC",
+        110.0,
+        "timestamp-invalido",
+        "1m",
+        candle_open_time_ms=opened_at,
+        integrity_ok=True,
+    ) == []
+    assert store.open_auto_trades()
+    assert store.auto_account()["balance"] == 20.0
