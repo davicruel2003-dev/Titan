@@ -69,8 +69,8 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
     close = np.linspace(100.0, 120.0, n)
     values = np.ones(n)
     folds = [
-        {"train": (0, 1), "val_cal": (1, 2), "val_tau": (2, 3), "test": (0, 10)},
-        {"train": (0, 1), "val_cal": (1, 2), "val_tau": (2, 3), "test": (20, 30)},
+        {"train": (0, 60_000), "val_cal": (60_000, 120_000), "val_tau": (120_000, 180_000), "test": (0, 600_000)},
+        {"train": (0, 60_000), "val_cal": (60_000, 120_000), "val_tau": (120_000, 180_000), "test": (1_200_000, 1_800_000)},
     ]
     monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
     monkeypatch.setattr(probability_module, "HORIZON", 1)
@@ -98,10 +98,11 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
         times, values, values, values, close, values, "1m"
     )
 
-    # The second fold's stricter threshold must not rewrite earlier OOS decisions.
-    assert len(trades) == 10
+    # The boundary candle is purged because its one-bar result closes at test_end.
+    # The second fold threshold must not rewrite earlier OOS decisions.
+    assert len(trades) == 9
     assert all(row["direction"] == "COMPRA" for row in trades)
-    assert all(row["time_ms"] < 10 * 60_000 for row in trades)
+    assert all(row["time_ms"] < 9 * 60_000 for row in trades)
 
 
 
