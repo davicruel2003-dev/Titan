@@ -404,7 +404,7 @@ def _holdout_predictions(X, y, times, dev_end, confirm_end, bar, method):
     tau_start = dev_end - DAY_MS
     tr = (times < cal_start) & (times + HORIZON * bar < cal_start)
     cal = purged_mask(times, cal_start, tau_start, HORIZON, bar, tau_start)
-    te = (times >= dev_end) & (times < confirm_end) & np.isfinite(y)
+    te = (times >= dev_end) & (times < confirm_end) & (times + HORIZON * bar < confirm_end) & np.isfinite(y)
     x_tr, y_tr = _rows(X, y, tr)
     x_cal, y_cal = _rows(X, y, cal)
     x_te, y_te = _rows(X, y, te)
