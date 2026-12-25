@@ -16,6 +16,7 @@ on:
     branches:
       - main
       - audit/candle-settlement-mainline-2026-12-21
+      - fix/critical-data-integrity-2026-12
       - fix/atomic-paper-experimental-ledgers
   workflow_dispatch:
 
