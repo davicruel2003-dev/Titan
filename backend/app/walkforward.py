@@ -42,7 +42,7 @@ def make_folds(t0: int, dev_end: int, interval: str) -> tuple[list[dict], int]:
 def purged_mask(times: np.ndarray, start: int, end: int, horizon: int, bar_ms: int, label_before: int | None) -> np.ndarray:
     mask = (times >= start) & (times < end)
     if label_before is not None:
-        mask = mask & (times + horizon * bar_ms < label_before)
+        mask = mask & (times + (horizon + 1) * bar_ms < label_before)
     return mask
 
 
