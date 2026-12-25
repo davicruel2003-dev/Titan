@@ -370,3 +370,11 @@ def test_holdout_predictions_stop_at_confirmation_boundary(monkeypatch):
     assert np.array_equal(np.flatnonzero(masks[0]), np.array([0, 1]))
     assert np.array_equal(np.flatnonzero(masks[-1]), np.array([6]))
     assert len(probabilities) == len(labels) == 1
+
+
+def test_suggest_rejects_neutral_threshold_at_half():
+    result = suggest(0.99, 0.5, None)
+    assert result["suggestion"] == "AGUARDAR"
+    assert result["certified"] is False
+    assert result["p_up"] == pytest.approx(0.5)
+    assert result["p_down"] == pytest.approx(0.5)
