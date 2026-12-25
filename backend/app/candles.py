@@ -142,12 +142,21 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     bar = INTERVAL_MS[target]
     base = INTERVAL_MS["1m"]
     need = bar // base
-    usable = [
-        c
-        for c in candles
-        if c.interval == "1m" and c.complete and c.integrity_ok and c.open_time_ms % base == 0
-    ]
-    usable.sort(key=lambda c: c.open_time_ms)
+    usable: list[Candle] = []
+    for candle in candles:
+        if (
+            candle.interval != "1m"
+            or not candle.complete
+            or not candle.integrity_ok
+            or candle.open_time_ms % base != 0
+        ):
+            continue
+        # Não confiar apenas nos flags persistidos: revalidar OHLCV, origem,
+        # alinhamento e fechamento de cada M1 antes de compor um timeframe maior.
+        checked = check_integrity(candle, now_ms=candle.received_at_ms)
+        if checked.complete and checked.integrity_ok:
+            usable.append(checked)
+    usable.sort(key=lambda c: (c.symbol, c.open_time_ms))
     # Separar por ativo e início do intervalo: uma lista contendo vários
     # símbolos deve gerar agregações independentes, nunca misturar nem descartar
     # um ativo válido por causa de outro.
