@@ -401,9 +401,14 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
 
 def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: np.ndarray) -> dict:
     """Mede decisões OOS com o limiar que estava disponível em cada fold."""
-    prob = np.asarray(prob, dtype=float)
-    y = np.asarray(y, dtype=float)
-    thresholds = np.asarray(thresholds, dtype=float)
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+        thresholds = np.asarray(thresholds, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        prob = y = thresholds = np.array([], dtype=float)
+    if prob.ndim != 1 or y.ndim != 1 or thresholds.ndim != 1:
+        raise ValueError("prob, y e thresholds precisam ser vetores")
     if not (prob.shape == y.shape == thresholds.shape):
         raise ValueError("prob, y e thresholds precisam ter o mesmo formato")
     valid = np.isfinite(prob) & np.isfinite(y) & np.isfinite(thresholds)
