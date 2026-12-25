@@ -236,3 +236,20 @@ def test_minute_builder_deduplicates_replayed_event_after_another_same_timestamp
     assert builder.current["high"] == 102.0
     assert builder.current["close"] == 100.8
     assert builder.last_update_accepted is False
+
+
+
+def test_minute_builder_rejects_boolean_and_fractional_event_timestamps():
+    for invalid_time in (True, 1_700_000_040_000.5):
+        builder = MinuteBuilder("BTCUSDT.OTC")
+        event = {
+            "time_ms": invalid_time,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": 1.0,
+        }
+        assert builder.update(event, 1_700_000_041_000) == []
+        assert builder.current is None
+        assert builder.last_update_accepted is False
