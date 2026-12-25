@@ -60,7 +60,7 @@ def walk_forward(dirs: np.ndarray, probs: np.ndarray, y: np.ndarray, times: np.n
     for fold in folds:
         val_cal = purged_mask(times, *fold["val_cal"], horizon, bar, fold["val_tau"][0]) & np.isfinite(y)
         val_tau = purged_mask(times, *fold["val_tau"], horizon, bar, fold["test"][0]) & np.isfinite(y)
-        test = (times >= fold["test"][0]) & (times < fold["test"][1]) & np.isfinite(y)
+        test = purged_mask(times, *fold["test"], horizon, bar, fold["test"][1]) & np.isfinite(y)
         weights = weights_from_hits(dirs, y, val_cal)
         tau = choose_tau(
             dirs, probs, weights, y, val_tau,
