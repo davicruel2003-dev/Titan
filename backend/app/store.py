@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from numbers import Integral
 from pathlib import Path
 
 from .candles import Candle
@@ -1162,6 +1163,24 @@ class Store:
         uma segunda chamada para o mesmo trade não altera banca nem contadores.
         """
         self.ensure_auto()
+        if isinstance(trade_id, bool) or not isinstance(trade_id, Integral) or trade_id <= 0:
+            raise ValueError("trade_id PAPER inválido")
+        if isinstance(closed_at_ms, bool) or not isinstance(closed_at_ms, Integral) or closed_at_ms < 0:
+            raise ValueError("timestamp de liquidação PAPER inválido")
+        try:
+            exit_price_input = float(exit_close)
+            stake_input = float(fixed_stake)
+            payout_input = float(payout_rate)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("valores numéricos de liquidação PAPER inválidos") from exc
+        if not math.isfinite(exit_price_input) or exit_price_input <= 0:
+            raise ValueError("preço de saída PAPER inválido")
+        if not math.isfinite(stake_input) or stake_input <= 0:
+            raise ValueError("stake PAPER inválida")
+        if not math.isfinite(payout_input) or not 0 <= payout_input <= 1:
+            raise ValueError("payout PAPER fora do intervalo permitido")
+        if not isinstance(audit_payload, dict):
+            raise ValueError("payload de auditoria PAPER inválido")
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1177,22 +1196,35 @@ class Store:
                     self._conn.rollback()
                     return None
                 trade = dict(row)
-                stake = float(fixed_stake)
-                if abs(float(trade["stake"]) - stake) > 1e-6:
-                    raise RuntimeError("stake do paper automático não é a stake fixa")
+                stake = stake_input
+                stored_stake = float(trade["stake"])
                 entry = float(trade["entry_close"])
-                exit_price = float(exit_close)
+                exit_price = exit_price_input
+                if (
+                    not math.isfinite(stored_stake)
+                    or abs(stored_stake - stake) > 1e-6
+                    or not math.isfinite(entry)
+                    or entry <= 0
+                    or trade["direction"] not in ("COMPRA", "VENDA")
+                ):
+                    raise RuntimeError("operação PAPER persistida possui dados inválidos")
                 if exit_price == entry:
                     result, pnl = "EMPATE", 0.0
                 else:
                     won = (trade["direction"] == "COMPRA" and exit_price > entry) or (
                         trade["direction"] == "VENDA" and exit_price < entry
                     )
-                    result, pnl = ("WIN", stake * float(payout_rate)) if won else ("LOSS", -stake)
+                    result, pnl = ("WIN", stake * payout_input) if won else ("LOSS", -stake)
                 account = self._conn.execute("SELECT * FROM auto_account WHERE id=1").fetchone()
                 if account is None:
                     raise RuntimeError("conta PAPER automática inexistente")
-                balance = float(account["balance"]) + pnl
+                current_balance = float(account["balance"])
+                current_peak = float(account["peak"])
+                if not math.isfinite(current_balance) or not math.isfinite(current_peak):
+                    raise RuntimeError("saldo ou pico da conta PAPER inválido")
+                balance = current_balance + pnl
+                if not math.isfinite(balance):
+                    raise RuntimeError("liquidação PAPER produziria saldo não finito")
                 wins = int(account["wins"]) + (1 if result == "WIN" else 0)
                 losses = int(account["losses"]) + (1 if result == "LOSS" else 0)
                 ties = int(account["ties"]) + (1 if result == "EMPATE" else 0)
@@ -1211,7 +1243,7 @@ class Store:
                 self._conn.execute(
                     """UPDATE auto_account SET balance=?, peak=?, stake=?, wins=?, losses=?, ties=?, status=?
                        WHERE id=1""",
-                    (balance, max(float(account["peak"]), balance), stake, wins, losses, ties, status),
+                    (balance, max(current_peak, balance), stake, wins, losses, ties, status),
                 )
                 payload = dict(audit_payload)
                 payload.update({"trade_id": int(trade_id), "result": result, "pnl": pnl, "paper_only": True})
