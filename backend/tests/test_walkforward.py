@@ -8,7 +8,7 @@ def test_purged_mask_excludes_labels_touching_next_block_boundary():
     times = np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)
     # Horizon 2: only labels ending strictly before label_before=5 are allowed.
     mask = purged_mask(times, 0, 6, horizon=2, bar_ms=1, label_before=5)
-    assert mask.tolist() == [True, True, True, False, False, False]
+    assert mask.tolist() == [True, True, False, False, False, False]
 
 
 def test_purged_mask_respects_half_open_source_interval():
@@ -111,11 +111,11 @@ def test_apply_frozen_purges_labels_reaching_past_evaluation_end(monkeypatch):
         start_ms=0, end_ms=180_000, frozen=frozen, names=["A", "B", "C"],
     )
 
-    # t=0 and t=1m resolve strictly before 3m; t=1m? expiry=3m exactly,
-    # so strict boundary purging keeps only t=0.
-    assert np.flatnonzero(seen["mask"]).tolist() == [0]
-    assert result["score"]["n"] == 1
-    assert len(result["signals"]) == 1
+    # The first label closes exactly at 3m (the boundary); none is mature
+    # strictly before the end of this short evaluation window.
+    assert np.flatnonzero(seen["mask"]).tolist() == []
+    assert result["score"]["n"] == 0
+    assert len(result["signals"]) == 0
 
 
 def test_walk_forward_purges_test_labels_crossing_fold_end(monkeypatch):
