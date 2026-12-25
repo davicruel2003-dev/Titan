@@ -420,3 +420,26 @@ def test_session_reset_rolls_back_all_ledger_cancellations_when_audit_fails(tmp_
     assert store.account()["exposure"] == paper_before["exposure"]
     assert store.experimental_account()["balance"] == experimental_before["balance"]
     store.close()
+
+
+
+def test_paper_settlement_requires_fresh_complete_integrity_checked_live_m1():
+    from app.service import is_valid_paper_settlement_candle
+
+    opened = 1_800_000_000_000
+    close_at = opened + 60_000
+    valid = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at)
+    assert is_valid_paper_settlement_candle(valid) is True
+
+    historical = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "BACKFILL", close_at)
+    assert is_valid_paper_settlement_candle(historical) is False
+    wrong_interval = Candle("BTCUSDT.OTC", "5m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at)
+    assert is_valid_paper_settlement_candle(wrong_interval) is False
+    incomplete = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at, complete=False)
+    assert is_valid_paper_settlement_candle(incomplete) is False
+    invalid = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at, integrity_ok=False)
+    assert is_valid_paper_settlement_candle(invalid) is False
+    too_late = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at + 120_001)
+    assert is_valid_paper_settlement_candle(too_late) is False
+    too_early = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at - 5_001)
+    assert is_valid_paper_settlement_candle(too_early) is False
