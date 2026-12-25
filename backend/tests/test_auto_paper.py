@@ -795,3 +795,70 @@ def test_auto_open_audit_contains_persisted_trade_id(tmp_path):
     audit = store.recent_audit("auto_open", limit=1)[0]
     assert audit["payload"]["trade_id"] == trade_id
     assert store.open_auto_trades()[0]["id"] == trade_id
+
+
+def test_auto_mode_change_and_audit_roll_back_together(tmp_path):
+    store, auto = _book(tmp_path)
+    with store._lock:
+        store._conn.execute(
+            """CREATE TRIGGER reject_auto_mode_audit
+               BEFORE INSERT ON audit
+               WHEN NEW.kind='auto_mode'
+               BEGIN SELECT RAISE(ABORT, 'mode audit unavailable'); END"""
+        )
+        store._conn.commit()
+
+    try:
+        auto.set_enabled(True)
+        raise AssertionError("A falha de auditoria deveria abortar a alteração de modo")
+    except sqlite3.IntegrityError as exc:
+        assert "mode audit unavailable" in str(exc)
+
+    assert store.auto_enabled() is False
+    assert store.recent_audit("auto_mode", limit=5) == []
+
+
+def test_auto_disable_audit_failure_preserves_mode_and_open_trades(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened = _open(auto, suggestion="COMPRA")
+    assert opened["opened"] is True
+    with store._lock:
+        store._conn.execute(
+            """CREATE TRIGGER reject_auto_mode_audit
+               BEFORE INSERT ON audit
+               WHEN NEW.kind='auto_mode'
+               BEGIN SELECT RAISE(ABORT, 'mode audit unavailable'); END"""
+        )
+        store._conn.commit()
+
+    try:
+        auto.set_enabled(False)
+        raise AssertionError("A falha de auditoria deveria reverter o desligamento")
+    except sqlite3.IntegrityError as exc:
+        assert "mode audit unavailable" in str(exc)
+
+    assert store.auto_enabled() is True
+    assert len(store.open_auto_trades()) == 1
+    assert store.recent_audit("auto_cancel_on_off", limit=5) == []
+
+
+def test_portfolio_mode_change_and_audit_roll_back_together(tmp_path):
+    store, auto = _book(tmp_path)
+    with store._lock:
+        store._conn.execute(
+            """CREATE TRIGGER reject_portfolio_audit
+               BEFORE INSERT ON audit
+               WHEN NEW.kind='auto_portfolio_mode'
+               BEGIN SELECT RAISE(ABORT, 'portfolio audit unavailable'); END"""
+        )
+        store._conn.commit()
+
+    try:
+        auto.set_portfolio_mode("SNIPER")
+        raise AssertionError("A falha de auditoria deveria reverter o modo de carteira")
+    except sqlite3.IntegrityError as exc:
+        assert "portfolio audit unavailable" in str(exc)
+
+    assert store.auto_portfolio_mode() == "10_ATIVOS"
+    assert store.recent_audit("auto_portfolio_mode", limit=5) == []
