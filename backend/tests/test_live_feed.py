@@ -343,3 +343,56 @@ def test_rest_candle_rejects_non_object_rows():
 
     with pytest.raises(ValueError, match="linha histórica inválida"):
         rest_candle([], "BTCUSDT.OTC", "1m", 1_700_000_101_000)
+
+def test_ws_parser_rejects_non_finite_or_impossible_market_values():
+    import json
+
+    base = {
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "otc",
+            "time": 1_700_000_040_000,
+            "openPrice": 100,
+            "highPrice": 101,
+            "lowPrice": 99,
+            "closePrice": 100.5,
+            "volume": 1,
+        },
+    }
+    invalid_payloads = [
+        {"closePrice": float("nan")},
+        {"highPrice": float("inf")},
+        {"lowPrice": -1},
+        {"highPrice": 100, "closePrice": 100.5},
+        {"lowPrice": 100.6, "closePrice": 100.5},
+        {"volume": -1},
+        {"volume": float("inf")},
+    ]
+    for changes in invalid_payloads:
+        message = {**base, "payload": {**base["payload"], **changes}}
+        parsed = parse_ws_message(json.dumps(message))
+        assert parsed["kind"] == "error", changes
+
+
+def test_ws_parser_accepts_finite_ohlc_with_missing_volume():
+    import json
+
+    message = {
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "otc",
+            "time": 1_700_000_040_000,
+            "openPrice": 100,
+            "highPrice": 101,
+            "lowPrice": 99,
+            "closePrice": 100.5,
+        },
+    }
+    parsed = parse_ws_message(json.dumps(message))
+    assert parsed["kind"] == "price"
+    assert parsed["volume_present"] is False
+
