@@ -71,7 +71,12 @@ class ExperimentalLedger:
             account["stake"] = FIXED_STAKE
         if float(account["balance"]) < FIXED_STAKE:
             account["status"] = "PAUSA_CAPITAL"
-            self.store.save_experimental_account(account)
+            self.store.set_experimental_account_atomic(
+                account,
+                "experimental_capital_pause",
+                {"reason": "saldo experimental abaixo da stake fixa", "balance": account["balance"], "required_stake": FIXED_STAKE},
+                expected_account=expected_account,
+            )
             return {"opened": False, "reason": "saldo experimental abaixo da stake fixa"}
         if any(trade["symbol"] == symbol for trade in self.store.open_experimental()):
             return {"opened": False, "reason": "já existe sugestão aberta neste ativo"}
