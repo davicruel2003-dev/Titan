@@ -122,3 +122,23 @@ def test_experimental_due_requires_exact_complete_integrity_checked_m1_close():
     assert is_exact_due_candle(trade, incomplete) is False
     invalid = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000, integrity_ok=False)
     assert is_exact_due_candle(trade, invalid) is False
+
+
+def test_open_audit_records_the_committed_trade_id(tmp_path):
+    paper_store = Store(tmp_path / "paper-audit-id.db")
+    paper_engine = PaperEngine(paper_store)
+    paper_opened = _paper_open(paper_engine)
+    paper_audit = paper_store.recent_audit("paper_open", limit=1)[0]
+    assert paper_audit["payload"]["trade_id"] == paper_opened["trade_id"]
+    paper_store.close()
+
+    experimental_store = Store(tmp_path / "experimental-audit-id.db")
+    ledger = ExperimentalLedger(experimental_store)
+    opened = ledger.try_open(
+        symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )
+    audit = experimental_store.recent_audit("experimental_open", limit=1)[0]
+    assert audit["payload"]["trade_id"] == opened["trade_id"]
+    experimental_store.close()
