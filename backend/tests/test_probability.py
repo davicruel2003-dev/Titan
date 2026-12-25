@@ -156,7 +156,7 @@ def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
     times = np.arange(n, dtype=np.int64) * 60_000
     close = np.arange(n, dtype=float) + 100.0
     monkeypatch.setattr(model, "causal_matrix", lambda *args: np.zeros((n, len(model.NAMES))))
-    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon: np.resize(np.array([0.0, 1.0]), n))
+    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon, **kwargs: np.resize(np.array([0.0, 1.0]), n))
     monkeypatch.setattr(model, "split_bounds", lambda values: (0, 230 * 60_000, 240 * 60_000, int(values[-1])))
     folds = [
         {"train": (0, 80 * 60_000), "val_cal": (80 * 60_000, 100 * 60_000),
@@ -268,3 +268,27 @@ def test_neural_architecture_search_purges_labels_before_validation(monkeypatch)
     for train_idx in captured:
         assert len(train_idx) > 0
         assert np.all(times[train_idx] + horizon_ms < validation_start)
+
+
+
+def test_vertical_labels_rejects_horizons_crossing_missing_candles():
+    close = np.array([100.0, 101.0, 99.0, 102.0, 103.0])
+    times = np.array([0, 60_000, 120_000, 240_000, 300_000], dtype=np.int64)
+
+    one_minute = vertical_labels(close, 1, times=times, bar_ms=60_000)
+    assert np.isnan(one_minute[2])  # 02:00 -> 04:00 crosses the missing 03:00 candle.
+    assert one_minute[0] == 1.0
+    assert one_minute[1] == 0.0
+
+    two_minute = vertical_labels(close, 2, times=times, bar_ms=60_000)
+    assert np.isnan(two_minute[1])  # The two-step label crosses the same gap.
+    assert np.isnan(two_minute[2])
+
+
+def test_vertical_labels_rejects_duplicate_or_misaligned_timestamp_steps():
+    close = np.array([100.0, 101.0, 102.0, 103.0])
+    times = np.array([0, 60_000, 60_000, 180_000], dtype=np.int64)
+    labels = vertical_labels(close, 1, times=times, bar_ms=60_000)
+    assert labels[0] == 1.0
+    assert np.isnan(labels[1])
+    assert np.isnan(labels[2])
