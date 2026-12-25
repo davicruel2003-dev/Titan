@@ -157,7 +157,7 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
 
     if len(np.unique(y_train)) < 2 or len(x_train) < 40:
         return None
-    base = LogisticRegression(max_iter=400, alpha=2.0)
+    base = LogisticRegression(max_iter=400, C=2.0)
     base.fit(x_train, y_train.astype(int))
     raw_cal = base.predict_proba(x_cal)[:, 1]
     if method == "isotonic" and len(np.unique(y_cal)) > 1 and len(y_cal) >= 80:
@@ -173,7 +173,7 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
             return np.clip(base.predict_proba(x)[:, 1], 0.01, 0.99)
 
         return apply_raw
-    platt = LogisticRegression(max_iter=200, alpha=1.0)
+    platt = LogisticRegression(max_iter=200, C=1.0)
     platt.fit(raw_cal.reshape(-1, 1), y_cal.astype(int))
 
     def apply_platt(x):
