@@ -54,6 +54,19 @@ def _finite_probability(value) -> float | None:
     return probability
 
 
+def _finite_threshold(value) -> float | None:
+    """Limiar inválido não pode ser convertido em autorização implícita."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(threshold) or not 0.5 < threshold <= 1.0:
+        return None
+    return threshold
+
+
 def _pnl(trades: list[dict], symbol: str) -> float | None:
     rows = [trade for trade in trades if trade.get("symbol") == symbol and trade.get("result") and trade.get("pnl") is not None]
     if not rows:
@@ -379,18 +392,12 @@ class Scanner:
             raw = found.get("p_up")
             probs[interval] = _finite_probability(raw)
             if interval == "1m" and found.get("threshold") is not None:
-                try:
-                    candidate_threshold = float(found["threshold"])
-                except (TypeError, ValueError, OverflowError):
-                    candidate_threshold = float("nan")
-                threshold = (
-                    candidate_threshold
-                    if math.isfinite(candidate_threshold) and 0.5 < candidate_threshold <= 1.0
-                    else 0.55
-                )
-                if threshold == 0.55 and candidate_threshold != 0.55:
+                candidate_threshold = _finite_threshold(found["threshold"])
+                if candidate_threshold is None:
                     # Um limiar malformado não pode liberar uma entrada por fallback.
                     probs["1m"] = None
+                else:
+                    threshold = candidate_threshold
         closed_set = getattr(hub, "market_closed_symbols", None) or set()
         if symbol in closed_set:
             market_closed = True
