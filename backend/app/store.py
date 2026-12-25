@@ -839,8 +839,10 @@ class Store:
             row = self._conn.execute("SELECT enabled FROM auto_mode WHERE id=1").fetchone()
         return bool(int(row["enabled"]))
 
-    def set_auto_enabled_and_cancel(self, enabled: bool) -> list[dict]:
-        """Atualiza o modo e, ao desligar, cancela operações abertas numa transação."""
+    def set_auto_enabled_and_cancel(
+        self, enabled: bool, *, audit_payload: dict | None = None
+    ) -> list[dict]:
+        """Atualiza o modo, registra auditoria e cancela operações na mesma transação."""
         self.ensure_auto()
         canceled: list[dict] = []
         with self._lock:
@@ -878,6 +880,19 @@ class Store:
                         "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
                         (int(time.time() * 1000), "auto_cancel_on_off", json.dumps(payload, ensure_ascii=False, default=str)),
                     )
+                if audit_payload is not None:
+                    mode_payload = dict(audit_payload)
+                    mode_payload.update({
+                        "canceled_open_trades": len(canceled),
+                        "canceled_ids": [int(t["id"]) for t in canceled],
+                        "portfolio_mode": str(self._conn.execute(
+                            "SELECT portfolio_mode FROM auto_mode WHERE id=1"
+                        ).fetchone()["portfolio_mode"]),
+                    })
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (int(time.time() * 1000), "auto_mode", json.dumps(mode_payload, ensure_ascii=False, default=str)),
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -896,14 +911,28 @@ class Store:
         raw = str(row["portfolio_mode"] if row and row["portfolio_mode"] else "10_ATIVOS").strip().upper()
         return raw if raw in ("SNIPER", "3_ATIVOS", "10_ATIVOS") else "10_ATIVOS"
 
-    def set_auto_portfolio_mode(self, mode: str) -> None:
+    def set_auto_portfolio_mode(
+        self, mode: str, *, audit_payload: dict | None = None
+    ) -> None:
         normalized = str(mode or "").strip().upper()
         if normalized not in ("SNIPER", "3_ATIVOS", "10_ATIVOS"):
             raise ValueError("portfolio_mode inválido; use 'SNIPER', '3_ATIVOS' ou '10_ATIVOS'")
         self.ensure_auto()
         with self._lock:
-            self._conn.execute("UPDATE auto_mode SET portfolio_mode=? WHERE id=1", (normalized,))
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("UPDATE auto_mode SET portfolio_mode=? WHERE id=1", (normalized,))
+                if audit_payload is not None:
+                    payload = dict(audit_payload)
+                    payload["portfolio_mode"] = normalized
+                    self._conn.execute(
+                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                        (int(time.time() * 1000), "auto_portfolio_mode", json.dumps(payload, ensure_ascii=False, default=str)),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def auto_account(self) -> dict:
         self.ensure_auto()
