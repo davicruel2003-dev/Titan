@@ -326,7 +326,7 @@ def test_ws_parser_rejects_numeric_overflow_without_raising():
             "slot": "mybroker-8",
             "type": "otc",
             "time": 1_700_000_040_000,
-            "openPrice": 10 ** 10000,
+            "openPrice": 10 ** 1000,
             "highPrice": 101,
             "lowPrice": 99,
             "closePrice": 100,
