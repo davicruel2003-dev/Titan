@@ -56,3 +56,9 @@ def test_vertical_labels_fail_closed_on_invalid_horizons():
     for horizon in (0, -1, 1.5, None, True):
         labels = vertical_labels(close, horizon=horizon)
         assert np.isnan(labels).all()
+
+
+def test_vertical_labels_fail_closed_on_malformed_close_input():
+    assert vertical_labels(np.array([[100.0, 101.0], [102.0, 103.0]]), 1).shape == (2,)
+    assert np.isnan(vertical_labels(np.array([[100.0, 101.0], [102.0, 103.0]]), 1)).all()
+    assert vertical_labels(np.array(["bad", "data"]), 1).size == 0
