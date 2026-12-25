@@ -707,3 +707,27 @@ def test_auto_settlement_allows_m5_entry_at_real_m1_close_not_m5_boundary(tmp_pa
     )
     assert len(settled) == 1
     assert settled[0]["result"] == "WIN"
+
+
+
+def test_auto_entry_rejects_invalid_explicit_entry_candle_timestamp(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened = auto._maybe_open(
+        symbol="BTCUSDT.OTC",
+        certified_signal="AGUARDAR",
+        certified=False,
+        suggestion="COMPRA",
+        fresh=True,
+        source="LIVE_WS",
+        entry_close=100.0,
+        now_ms=1_700_000_040_000,
+        entry_time_ms=1_700_000_040_001,
+        interval="1m",
+        horizon=1,
+        complete=True,
+        has_live_probability=True,
+        integrity_ok=True,
+    )
+    assert opened["opened"] is False
+    assert store.open_auto_trades() == []
