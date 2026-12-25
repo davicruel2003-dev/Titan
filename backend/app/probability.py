@@ -235,6 +235,12 @@ def calibrated_at(X: np.ndarray, y: np.ndarray, t: int, method: str = "platt") -
     if len(cal_idx) < 20:
         cal_idx = train_idx[-20:]
         train_idx = train_idx[:-20]
+    if len(cal_idx) == 0:
+        return 0.5
+    # O último rótulo do treino precisa terminar antes da primeira amostra de calibração.
+    train_idx = train_idx[train_idx + HORIZON < int(cal_idx[0])]
+    if len(train_idx) < 40:
+        return 0.5
     apply = _fit_pair(X[train_idx], y[train_idx], X[cal_idx], y[cal_idx], method)
     if apply is None:
         return 0.5
