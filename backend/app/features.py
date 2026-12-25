@@ -174,8 +174,10 @@ def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
         return y
     future = close[horizon:]
     base = close[:-horizon]
+    valid = np.isfinite(base) & np.isfinite(future) & (base > 0.0) & (future > 0.0)
     diff = future - base
-    y[:-horizon] = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    labels = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    y[:-horizon] = np.where(valid, labels, np.nan)
     return y
 
 
