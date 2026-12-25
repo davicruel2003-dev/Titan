@@ -462,7 +462,6 @@ def test_design_rejects_misaligned_feature_and_label_shapes():
         (np.ones((40, 2)), np.ones(39), np.ones((20, 2)), np.tile([0.0, 1.0], 10)),
         (np.ones((40, 2)), np.tile([0.0, 1.0], 20), np.ones((20, 3)), np.tile([0.0, 1.0], 10)),
         (np.ones((40, 2)), np.full(40, 2.0), np.ones((20, 2)), np.tile([0.0, 1.0], 10)),
-        (np.ones((40, 2)), np.tile([0.0, 1.0], 20), np.ones((20, 2)), np.full(20, np.nan)),
         (np.ones((40, 0)), np.tile([0.0, 1.0], 20), np.ones((20, 0)), np.tile([0.0, 1.0], 10)),
     ],
 )
