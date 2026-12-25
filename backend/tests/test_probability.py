@@ -292,3 +292,23 @@ def test_vertical_labels_rejects_duplicate_or_misaligned_timestamp_steps():
     assert labels[0] == 1.0
     assert np.isnan(labels[1])
     assert np.isnan(labels[2])
+
+
+def test_calibration_purges_training_labels_that_cross_calibration_boundary(monkeypatch):
+    from app import probability as model
+
+    n = 120
+    X = np.column_stack([np.arange(n, dtype=float)] * len(model.FEATURE_INDEX))
+    y = np.resize(np.array([0.0, 1.0]), n)
+    captured = {}
+
+    def capture_fit(x_train, y_train, x_cal, y_cal, method):
+        captured["train_last"] = int(x_train[-1, 0])
+        captured["cal_first"] = int(x_cal[0, 0])
+        return lambda x: np.full(len(x), 0.6)
+
+    monkeypatch.setattr(model, "_fit_pair", capture_fit)
+    value = model.calibrated_at(X, y, 100, "platt")
+
+    assert value == pytest.approx(0.6)
+    assert captured["train_last"] + model.HORIZON < captured["cal_first"]
