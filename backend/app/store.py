@@ -1455,6 +1455,9 @@ class Store:
             with self._lock:
                 backup_conn = sqlite3.connect(temporary)
                 try:
+                    # Snapshots podem conter candles, operações e trilhas de auditoria.
+                    # Restringe leitura ao usuário do processo antes de gravar qualquer página.
+                    os.chmod(temporary, 0o600)
                     self._conn.backup(backup_conn)
                     check = backup_conn.execute("PRAGMA integrity_check").fetchone()
                     integrity = check[0] if check else "no_result"
