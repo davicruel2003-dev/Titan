@@ -789,6 +789,41 @@ class Store:
             )
             self._conn.commit()
 
+    def set_paper_account_atomic(
+        self, account_fields: dict, audit_kind: str, audit_payload: dict,
+        expected_account: dict | None = None,
+    ) -> None:
+        """Atualiza a conta PAPER e sua auditoria em uma única transação."""
+        self.ensure_account()
+        keys = [
+            "balance", "peak", "stake", "consecutive_losses", "status", "wins", "losses",
+            "ties", "hypothetical_payout", "day_key", "day_pnl", "reserved", "exposure", "last_was_loss",
+        ]
+        audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                current = self._conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+                if expected_account is not None and (
+                    current is None or any(current[key] != expected_account.get(key) for key in keys)
+                ):
+                    raise RuntimeError("conta PAPER mudou durante a preparação da atualização")
+                sets = ", ".join(f"{key}=?" for key in keys)
+                updated = self._conn.execute(
+                    f"UPDATE paper_account SET {sets} WHERE id=1",
+                    [account_fields.get(key) for key in keys],
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("conta PAPER indisponível durante atualização")
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(time.time() * 1000), audit_kind, audit_json),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def add_trade(self, trade: dict) -> int:
         with self._lock:
             cur = self._conn.execute(
@@ -1779,6 +1814,37 @@ class Store:
                 (fields["balance"], fields["stake"], fields["wins"], fields["losses"], fields["ties"], fields["status"]),
             )
             self._conn.commit()
+
+    def set_experimental_account_atomic(
+        self, account_fields: dict, audit_kind: str, audit_payload: dict,
+        expected_account: dict | None = None,
+    ) -> None:
+        """Atualiza a conta experimental e sua auditoria em uma única transação."""
+        self.ensure_experimental()
+        keys = ("balance", "stake", "wins", "losses", "ties", "status")
+        audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                current = self._conn.execute("SELECT * FROM experimental_account WHERE id=1").fetchone()
+                if expected_account is not None and (
+                    current is None or any(current[key] != expected_account.get(key) for key in keys)
+                ):
+                    raise RuntimeError("conta experimental mudou durante a preparação da atualização")
+                updated = self._conn.execute(
+                    "UPDATE experimental_account SET balance=?, stake=?, wins=?, losses=?, ties=?, status=? WHERE id=1",
+                    [account_fields[key] for key in keys],
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("conta experimental indisponível durante atualização")
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(time.time() * 1000), audit_kind, audit_json),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def add_experimental_trade(self, trade: dict) -> int:
         with self._lock:
