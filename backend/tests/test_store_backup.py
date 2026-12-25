@@ -9,8 +9,10 @@ from app.store import Store
 
 def test_backup_to_is_consistent_and_restorable(tmp_path):
     source = Store(tmp_path / "live" / "titan.db")
-    # Garante que o backup capture também páginas ainda mantidas no WAL.
-    assert source._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
+    # O Store deve ativar WAL e sincronização FULL por padrão.
+    assert source._conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    assert source._conn.execute("PRAGMA synchronous").fetchone()[0] == 2
+    assert source._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
     candle = check_integrity(
         Candle(
             "BTCUSDT.OTC", "1m", 1_700_000_040_000,
