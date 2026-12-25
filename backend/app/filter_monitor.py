@@ -38,6 +38,8 @@ def record_filter_observation(
     """Registra uma observação de entrada ou sombra vetada (sem duplicar no mesmo candle)."""
     if direction not in ("COMPRA", "VENDA"):
         return None
+    if isinstance(entry_close, bool):
+        raise ValueError("preço de entrada da observação não pode ser booleano")
     bar_ms = INTERVAL_MS.get(timeframe, 60_000)
     bucket_ms = int(decided_at_ms) - (int(decided_at_ms) % bar_ms)
     due_at_ms = int(decided_at_ms) + max(1, int(horizon)) * bar_ms
