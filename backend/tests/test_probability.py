@@ -34,6 +34,20 @@ from app.safety import (
 from app.store import Store
 
 
+def test_labels_require_contiguous_candles_across_the_full_horizon():
+    times = np.array([0, 60_000, 180_000, 240_000, 300_000], dtype=np.int64)
+    close = np.array([100.0, 101.0, 102.0, 103.0, 104.0])
+
+    one_bar = probability_module._labels_on_contiguous_bars(times, close, 1, 60_000)
+    two_bars = probability_module._labels_on_contiguous_bars(times, close, 2, 60_000)
+
+    assert np.isfinite(one_bar[0])
+    assert np.isnan(one_bar[1])
+    assert np.isnan(two_bars[0])
+    assert np.isnan(two_bars[1])
+    assert np.isfinite(two_bars[2])
+
+
 def _xy(n=360, seed=3):
     rng = np.random.default_rng(seed)
     close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
