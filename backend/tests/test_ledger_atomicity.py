@@ -187,3 +187,90 @@ def test_experimental_open_rolls_back_when_account_update_fails(tmp_path):
     assert store.recent_audit("experimental_open") == []
     store.close()
 
+def test_paper_open_rejects_stale_account_snapshot(tmp_path):
+    store = Store(tmp_path / "paper-stale-open.db")
+    expected = store.account()
+    changed = dict(expected)
+    changed["day_pnl"] = float(changed["day_pnl"]) + 1.0
+    store.save_account(changed)
+    account_fields = dict(expected)
+    account_fields["exposure"] = float(account_fields["exposure"]) + 0.4
+    with pytest.raises(RuntimeError, match="conta PAPER mudou"):
+        store.open_paper_trade_atomic(
+            {
+                "decision_id": None, "symbol": "BTCUSDT.OTC", "direction": "COMPRA",
+                "stake": 0.4, "payout_source": "HIPOTETICO", "payout_rate": 0.8,
+                "result": None, "pnl": None, "balance_after": None,
+                "opened_at_ms": 1_700_000_040_000, "closed_at_ms": None,
+                "horizon": 1, "entry_close": 100.0,
+            },
+            account_fields, {"symbol": "BTCUSDT.OTC"}, expected_account=expected,
+        )
+    assert store.open_trades() == []
+    assert store.account()["day_pnl"] == changed["day_pnl"]
+    store.close()
+
+
+def test_paper_settlement_rejects_stale_account_snapshot(tmp_path):
+    store = Store(tmp_path / "paper-stale-settle.db")
+    engine = PaperEngine(store)
+    assert _paper_open(engine)["opened"] is True
+    trade = store.open_trades()[0]
+    expected = store.account()
+    changed = dict(expected)
+    changed["day_pnl"] = float(changed["day_pnl"]) + 1.0
+    store.save_account(changed)
+    with pytest.raises(RuntimeError, match="conta PAPER mudou"):
+        store.settle_paper_trade_atomic(
+            trade["id"], "WIN", 0.32, float(changed["balance"]) + 0.32,
+            trade["opened_at_ms"] + 60_000, dict(expected),
+            {"trade_id": trade["id"], "result": "WIN"}, expected_account=expected,
+        )
+    assert len(store.open_trades()) == 1
+    store.close()
+
+
+def test_experimental_open_rejects_stale_account_snapshot(tmp_path):
+    store = Store(tmp_path / "experimental-stale-open.db")
+    expected = store.experimental_account()
+    changed = dict(expected)
+    changed["balance"] = float(changed["balance"]) + 1.0
+    store.save_experimental_account(changed)
+    with pytest.raises(RuntimeError, match="conta experimental mudou"):
+        store.open_experimental_trade_atomic(
+            {
+                "symbol": "BTCUSDT.OTC", "direction": "COMPRA", "stake": 0.4,
+                "payout_source": "HIPOTETICO", "payout_rate": 0.8, "result": None,
+                "pnl": None, "balance_after": None, "opened_at_ms": 1_700_000_040_000,
+                "closed_at_ms": None, "horizon": 1, "entry_close": 100.0, "interval": "1m",
+            },
+            dict(expected), {"symbol": "BTCUSDT.OTC"}, expected_account=expected,
+        )
+    assert store.open_experimental() == []
+    assert store.experimental_account()["balance"] == changed["balance"]
+    store.close()
+
+
+def test_experimental_settlement_rejects_stale_account_snapshot(tmp_path):
+    store = Store(tmp_path / "experimental-stale-settle.db")
+    ledger = ExperimentalLedger(store)
+    opened = ledger.try_open(
+        symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )
+    trade = store.open_experimental()[0]
+    expected = store.experimental_account()
+    changed = dict(expected)
+    changed["balance"] = float(changed["balance"]) + 1.0
+    store.save_experimental_account(changed)
+    with pytest.raises(RuntimeError, match="conta experimental mudou"):
+        store.settle_experimental_trade_atomic(
+            trade["id"], "WIN", 0.0, float(expected["balance"]),
+            trade["opened_at_ms"] + 60_000, dict(expected),
+            {"trade_id": trade["id"], "result": "WIN"}, expected_account=expected,
+        )
+    assert len(store.open_experimental()) == 1
+    assert opened["opened"] is True
+    store.close()
+
