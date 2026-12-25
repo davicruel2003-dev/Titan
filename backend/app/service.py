@@ -713,6 +713,7 @@ class Hub:
         self._last_live_score = time.monotonic()
         self._scored_tip[symbol] = tip
         updated = False
+        invalidated = False
         # Cada timeframe usa seu próprio modelo e sua própria série agregada.
         # Só publicar probabilidade ao vivo quando toda a cauda usada for LIVE_WS,
         # contínua e íntegra; backfill ou mistura de origens não pode virar previsão.
@@ -720,8 +721,10 @@ class Hub:
             try:
                 frames = self._frames(symbol, interval)
                 if len(frames) < 80 or not has_live_contiguous_tail(frames, interval, 80):
-                    self._live_p.pop((symbol, interval), None)
-                    self._live_p_at.pop((symbol, interval), None)
+                    key = (symbol, interval)
+                    invalidated = invalidated or key in self._live_p or key in self._live_p_at
+                    self._live_p.pop(key, None)
+                    self._live_p_at.pop(key, None)
                     continue
                 row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get(interval) or {}
                 p_up = latest_probability(
@@ -742,9 +745,11 @@ class Hub:
                 updated = True
             except Exception:
                 # Falha isolada de um timeframe não invalida os demais.
-                self._live_p.pop((symbol, interval), None)
-                self._live_p_at.pop((symbol, interval), None)
-        if updated:
+                key = (symbol, interval)
+                invalidated = invalidated or key in self._live_p or key in self._live_p_at
+                self._live_p.pop(key, None)
+                self._live_p_at.pop(key, None)
+        if updated or invalidated:
             self._prob_cache.clear()
 
     async def scan_forever(self) -> None:
