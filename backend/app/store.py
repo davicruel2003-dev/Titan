@@ -1018,12 +1018,14 @@ class Store:
                         "UPDATE auto_account SET stake=? WHERE id=1", (stake,)
                     )
                 if is_open_trade and audit_payload is not None:
+                    payload = dict(audit_payload)
+                    payload["trade_id"] = int(cur.lastrowid)
                     self._conn.execute(
                         "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
                         (
                             int(time.time() * 1000),
                             "auto_open",
-                            json.dumps(audit_payload, ensure_ascii=False, default=str),
+                            json.dumps(payload, ensure_ascii=False, default=str),
                         ),
                     )
                 self._conn.commit()
