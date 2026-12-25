@@ -611,6 +611,37 @@ class Store:
                         (auto_balance, int(now_ms)),
                     )
                 self._conn.execute("UPDATE auto_mode SET enabled=0 WHERE id=1")
+                # Encerrar também os ledgers PAPER/experimental antes de zerar as contas.
+                # Caso contrário, as operações da sessão arquivada deixam de ser visíveis
+                # aos leitores que filtram pela sessão ativa e nunca mais são liquidadas.
+                paper_open = self._conn.execute(
+                    "SELECT id FROM paper_trades WHERE result IS NULL ORDER BY id"
+                ).fetchall()
+                experimental_open = self._conn.execute(
+                    "SELECT id FROM experimental_trades WHERE result IS NULL ORDER BY id"
+                ).fetchall()
+                paper_canceled_count = len(paper_open)
+                experimental_canceled_count = len(experimental_open)
+                paper_balance = float(self._conn.execute(
+                    "SELECT balance FROM paper_account WHERE id=1"
+                ).fetchone()[0])
+                experimental_balance = float(self._conn.execute(
+                    "SELECT balance FROM experimental_account WHERE id=1"
+                ).fetchone()[0])
+                if paper_canceled_count:
+                    self._conn.execute(
+                        """UPDATE paper_trades
+                           SET result='CANCELED', pnl=0.0, balance_after=?, closed_at_ms=?
+                           WHERE result IS NULL""",
+                        (paper_balance, int(now_ms)),
+                    )
+                if experimental_canceled_count:
+                    self._conn.execute(
+                        """UPDATE experimental_trades
+                           SET result='CANCELED', pnl=0.0, balance_after=?, closed_at_ms=?
+                           WHERE result IS NULL""",
+                        (experimental_balance, int(now_ms)),
+                    )
                 archived_id = None
                 if current_id is not None:
                     self._conn.execute(
@@ -645,6 +676,15 @@ class Store:
                     (int(now_ms), "auto_cancel_on_session_reset", json.dumps({
                         "canceled_open_trades": auto_canceled_count,
                         "auto_enabled_after_reset": False,
+                        "archived_session_id": archived_id,
+                        "new_session_id": new_id,
+                    }, ensure_ascii=False)),
+                )
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(now_ms), "paper_ledgers_cancel_on_session_reset", json.dumps({
+                        "paper_canceled_open_trades": paper_canceled_count,
+                        "experimental_canceled_open_trades": experimental_canceled_count,
                         "archived_session_id": archived_id,
                         "new_session_id": new_id,
                     }, ensure_ascii=False)),
