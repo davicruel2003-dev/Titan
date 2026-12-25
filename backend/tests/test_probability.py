@@ -150,6 +150,22 @@ def test_calibration_ignores_the_future():
     assert 0.0 <= before <= 1.0
 
 
+@pytest.mark.parametrize(
+    "X,y,t",
+    [
+        (np.ones((3, 2)), np.ones(2), 1),
+        (np.ones((3, 2)), np.ones(3), -1),
+        (np.ones((3, 2)), np.ones(3), 3),
+        (np.ones((3, 2)), np.ones(3), True),
+        (np.ones((3, 2)), np.ones(3), 1.5),
+        (np.ones((3, 2)), np.array(["bad", "1", "0"]), 1),
+        (np.ones((3, 2)), np.ones(3), "1"),
+    ],
+)
+def test_calibrated_at_fails_closed_on_malformed_inputs(X, y, t):
+    assert calibrated_at(X, y, t, "platt") == 0.5
+
+
 
 def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
     n = 220
