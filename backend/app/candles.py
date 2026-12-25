@@ -98,7 +98,11 @@ def check_integrity(candle: Candle, *, now_ms: int | None = None) -> Candle:
 
 
 def _finite_positive(value: float) -> bool:
-    return value is not None and value == value and value > 0 and abs(value) != float("inf")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number) and number > 0
 
 
 def _finite_nonnegative(value: float) -> bool:
