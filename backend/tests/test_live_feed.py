@@ -108,15 +108,8 @@ def test_ws_missing_volume_remains_unknown_and_is_not_built_into_candle():
             "closePrice": 100.5,
         },
     }))
-    assert parsed["kind"] == "price"
-    assert parsed["volume"] is None
-    assert parsed["volume_present"] is False
-
-    builder = MinuteBuilder("BTCUSDT.OTC")
-    accepted = builder.update(parsed, 1_700_000_040_100)
-    assert accepted == []
-    assert builder.last_update_accepted is False
-    assert builder.current is None
+    assert parsed["kind"] == "error"
+    assert "sem volume" in parsed["message"]
 
 
 def test_ws_present_zero_volume_is_distinct_from_missing_volume():
@@ -376,7 +369,7 @@ def test_ws_parser_rejects_non_finite_or_impossible_market_values():
         assert parsed["kind"] == "error", changes
 
 
-def test_ws_parser_accepts_finite_ohlc_with_missing_volume():
+def test_ws_parser_rejects_finite_ohlc_with_missing_volume():
     import json
 
     message = {
@@ -393,6 +386,6 @@ def test_ws_parser_accepts_finite_ohlc_with_missing_volume():
         },
     }
     parsed = parse_ws_message(json.dumps(message))
-    assert parsed["kind"] == "price"
-    assert parsed["volume_present"] is False
+    assert parsed["kind"] == "error"
+    assert "sem volume" in parsed["message"]
 
