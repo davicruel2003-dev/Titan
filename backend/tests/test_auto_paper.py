@@ -329,6 +329,50 @@ def test_auto_settlement_requires_exact_candle_and_is_idempotent(tmp_path):
     assert len(store.recent_audit("auto_settle")) == 1
 
 
+
+def test_auto_settlement_normalizes_live_websocket_source(tmp_path):
+    for index, source in enumerate(("live_ws", " LIVE_WS ")):
+        store, auto = _book(tmp_path / str(index))
+        auto.set_enabled(True)
+        opened_at = 1_700_000_040_000
+        opened = _open(auto, suggestion="COMPRA", now_ms=opened_at)
+        assert opened["opened"]["opened"] is True
+
+        settled = auto._settle_due(
+            "BTCUSDT.OTC",
+            110.0,
+            opened_at + 60_000,
+            "1m",
+            candle_open_time_ms=opened_at,
+            candle_source=source,
+            integrity_ok=True,
+        )
+        assert len(settled) == 1
+        assert settled[0]["result"] == "WIN"
+        store.close()
+
+
+def test_auto_settlement_still_rejects_non_live_candle_source(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", now_ms=opened_at)
+    assert opened["opened"]["opened"] is True
+
+    settled = auto._settle_due(
+        "BTCUSDT.OTC",
+        110.0,
+        opened_at + 60_000,
+        "1m",
+        candle_open_time_ms=opened_at,
+        candle_source="BACKFILL",
+        integrity_ok=True,
+    )
+    assert settled == []
+    assert len(store.open_auto_trades()) == 1
+    assert store.auto_account()["balance"] == 20.0
+    store.close()
+
 def test_cancelled_auto_trades_are_retained_but_not_learned(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
