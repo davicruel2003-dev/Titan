@@ -340,3 +340,49 @@ def test_atomic_paper_and_experimental_open_are_attached_to_active_session(tmp_p
     assert store.trades(limit=1)[0]["session_id"] == session_id
     assert store.experimental_trades(limit=1)[0]["session_id"] == session_id
     store.close()
+
+
+
+def test_session_reset_cancels_open_paper_and_experimental_trades_atomically(tmp_path):
+    store = Store(tmp_path / "session-reset-cancels-ledgers.db")
+    first = store.archive_and_open_session(1_800_000_000_000)
+    session_id = first["session_id"]
+
+    paper_engine = PaperEngine(store)
+    paper = _paper_open(paper_engine)
+    assert paper["opened"] is True
+
+    experimental = ExperimentalLedger(store)
+    exp = experimental.try_open(
+        symbol="ETHUSDT.OTC", direction="COMPRA", now_ms=1_800_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )
+    assert exp["opened"] is True
+    assert len(store.open_trades()) == 1
+    assert len(store.open_experimental()) == 1
+
+    reset_at = 1_800_000_120_000
+    second = store.archive_and_open_session(reset_at)
+    assert second["archived_session_id"] == session_id
+    assert store.open_trades() == []
+    assert store.open_experimental() == []
+
+    paper_row = store.trades(limit=1)[0]
+    experimental_row = store.experimental_trades(limit=1)[0]
+    assert paper_row["result"] == "CANCELED"
+    assert paper_row["pnl"] == 0.0
+    assert paper_row["closed_at_ms"] == reset_at
+    assert paper_row["session_id"] == session_id
+    assert experimental_row["result"] == "CANCELED"
+    assert experimental_row["pnl"] == 0.0
+    assert experimental_row["closed_at_ms"] == reset_at
+    assert experimental_row["session_id"] == session_id
+
+    audit = store.recent_audit("paper_ledgers_cancel_on_session_reset", limit=1)[0]
+    assert audit["payload"]["paper_canceled_open_trades"] == 1
+    assert audit["payload"]["experimental_canceled_open_trades"] == 1
+    assert store.account()["balance"] == 20.0
+    assert store.account()["exposure"] == 0.0
+    assert store.experimental_account()["balance"] == 20.0
+    store.close()
