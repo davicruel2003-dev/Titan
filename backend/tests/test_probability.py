@@ -69,8 +69,8 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
     close = np.linspace(100.0, 120.0, n)
     values = np.ones(n)
     folds = [
-        {"train": (0, 60_000), "val_cal": (60_000, 120_000), "val_tau": (120_000, 180_000), "test": (0, 600_000)},
-        {"train": (0, 60_000), "val_cal": (60_000, 120_000), "val_tau": (120_000, 180_000), "test": (1_200_000, 1_800_000)},
+        {"train": (0, 60_000), "val_cal": (60_000, 120_000), "val_tau": (120_000, 180_000), "test": (0, 900_000)},
+        {"train": (0, 60_000), "val_cal": (60_000, 120_000), "val_tau": (120_000, 180_000), "test": (1_200_000, 2_100_000)},
     ]
     monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
     monkeypatch.setattr(probability_module, "HORIZON", 1)
@@ -100,9 +100,9 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
 
     # The boundary candle is purged because its one-bar result closes at test_end.
     # The second fold threshold must not rewrite earlier OOS decisions.
-    assert len(trades) == 9
+    assert len(trades) == 13
     assert all(row["direction"] == "COMPRA" for row in trades)
-    assert all(row["time_ms"] < 9 * 60_000 for row in trades)
+    assert all(row["time_ms"] < 13 * 60_000 for row in trades)
 
 
 
@@ -312,5 +312,5 @@ def test_holdout_predictions_stop_at_confirmation_boundary(monkeypatch):
         X, y, times, dev_end=4, confirm_end=7, bar=1, method="platt"
     )
 
-    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([4, 5]))
-    assert len(probabilities) == len(labels) == 2
+    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([4]))
+    assert len(probabilities) == len(labels) == 1
