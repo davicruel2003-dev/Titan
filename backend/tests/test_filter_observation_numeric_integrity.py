@@ -101,3 +101,26 @@ def test_record_filter_observation_rejects_invalid_values_before_coercion(tmp_pa
     finally:
         store.close()
 
+
+def test_record_filter_observation_rejects_unsupported_timeframe(tmp_path):
+    store = Store(tmp_path / "invalid-timeframe.sqlite3")
+    base = {
+        "decided_at_ms": 60_000,
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stage": "OBSERVATION_ONLY",
+        "veto_reason": None,
+        "meta_label_score": None,
+        "mtf_score": None,
+        "regime_state": None,
+        "cert_positive": None,
+        "cert_expectancy": None,
+        "entry_close": 100.0,
+    }
+    try:
+        with pytest.raises(ValueError, match="timeframe inválido"):
+            record_filter_observation(store, **base, timeframe="2m")
+        assert store.filter_observations_with_count(limit=10) == ([], 0)
+    finally:
+        store.close()
+
