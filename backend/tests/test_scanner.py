@@ -2,6 +2,8 @@
 
 import base64
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from app.auto_paper import UNCERTIFIED_LABEL
@@ -11,7 +13,7 @@ from app.scanner import PAUSE_MS, _finite_probability, _finite_threshold, pause_
 from app.service import Hub
 from app.store import Store
 
-@__import__("pytest").mark.parametrize(
+@pytest.mark.parametrize(
     ("value", "expected"),
     [
         (0, 0.0),
