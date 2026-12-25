@@ -467,13 +467,31 @@ def _empty(interval: str, reason: str) -> dict:
 
 def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.ndarray:
     """Só rotula vencimentos quando todos os candles do horizonte são adjacentes."""
-    times = np.asarray(times, dtype=np.int64)
-    close = np.asarray(close, dtype=float)
-    if times.ndim != 1 or close.ndim != 1 or len(times) != len(close):
+    raw_times = np.asarray(times)
+    raw_close = np.asarray(close)
+    if raw_times.ndim != 1 or raw_close.ndim != 1 or len(raw_times) != len(raw_close):
         raise ValueError("times e close precisam ser vetores alinhados")
-    if horizon <= 0 or bar_ms <= 0:
-        raise ValueError("horizon e bar_ms precisam ser positivos")
-    y = vertical_labels(close, horizon)
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)) or horizon <= 0:
+        raise ValueError("horizon precisa ser um inteiro positivo")
+    if isinstance(bar_ms, (bool, np.bool_)) or not isinstance(bar_ms, (int, np.integer)) or bar_ms <= 0:
+        raise ValueError("bar_ms precisa ser um inteiro positivo")
+    # Não truncar timestamps fracionários nem aceitar NaN/strings/bools como tempo.
+    try:
+        numeric_times = raw_times.astype(np.float64)
+        close = raw_close.astype(float)
+    except (TypeError, ValueError, OverflowError):
+        return np.full(len(raw_close), np.nan, dtype=float)
+    int64 = np.iinfo(np.int64)
+    if (
+        raw_times.dtype.kind == "b"
+        or not np.isfinite(numeric_times).all()
+        or not np.equal(numeric_times, np.floor(numeric_times)).all()
+        or np.any(numeric_times < int64.min)
+        or np.any(numeric_times >= 2**63)
+    ):
+        return np.full(len(raw_close), np.nan, dtype=float)
+    times = numeric_times.astype(np.int64)
+    y = vertical_labels(close, int(horizon))
     if len(times) > 1 and np.any(np.diff(times) <= 0):
         return np.full(len(close), np.nan, dtype=float)
     if len(times) <= horizon:
