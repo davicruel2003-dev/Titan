@@ -1118,7 +1118,7 @@ class Store:
                         (
                             int(time.time() * 1000),
                             "auto_open",
-                            json.dumps(payload, ensure_ascii=False, default=str),
+                            json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False),
                         ),
                     )
                 self._conn.commit()
@@ -1311,7 +1311,7 @@ class Store:
                 payload.update({"trade_id": int(trade_id), "result": result, "pnl": pnl, "paper_only": True})
                 self._conn.execute(
                     "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                    (int(closed_at_ms), "auto_settle", json.dumps(payload, ensure_ascii=False, default=str)),
+                    (int(closed_at_ms), "auto_settle", json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
                 )
                 self._conn.commit()
                 return {"trade_id": int(trade_id), "result": result, "pnl": pnl, "balance": balance, "label": trade["label"]}
