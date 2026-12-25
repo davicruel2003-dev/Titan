@@ -314,7 +314,8 @@ def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: 
     if not (prob.shape == y.shape == thresholds.shape):
         raise ValueError("prob, y e thresholds precisam ter o mesmo formato")
     valid = np.isfinite(prob) & np.isfinite(y) & np.isfinite(thresholds)
-    valid &= (prob >= 0.0) & (prob <= 1.0) & (thresholds > 0.5) & (thresholds <= 1.0)
+    valid &= (prob >= 0.0) & (prob <= 1.0) & np.isin(y, (0.0, 1.0))
+    valid &= (thresholds > 0.5) & (thresholds <= 1.0)
     side_up = prob >= thresholds
     side_down = prob <= (1.0 - thresholds)
     acted = valid & (side_up | side_down)
