@@ -148,3 +148,12 @@ def test_suggest_fails_closed_on_non_finite_probability_or_threshold():
         assert result["certified"] is False
         assert result["p_up"] == pytest.approx(0.5)
         assert result["p_down"] == pytest.approx(0.5)
+
+
+def test_suggest_fails_closed_on_invalid_payout():
+    for payout in (0, -0.1, float("nan"), float("inf"), "invalid"):
+        result = suggest(0.9, 0.55, payout)
+        assert result["suggestion"] == "AGUARDAR"
+        assert result["certified"] is False
+        assert result["p_up"] == pytest.approx(0.5)
+        assert result["payout_profit_fraction"] is None
