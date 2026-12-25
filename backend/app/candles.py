@@ -148,20 +148,20 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
         if c.interval == "1m" and c.complete and c.integrity_ok and c.open_time_ms % base == 0
     ]
     usable.sort(key=lambda c: c.open_time_ms)
-    buckets: dict[int, list[Candle]] = {}
+    # Separar por ativo e início do intervalo: uma lista contendo vários
+    # símbolos deve gerar agregações independentes, nunca misturar nem descartar
+    # um ativo válido por causa de outro.
+    buckets: dict[tuple[str, int], list[Candle]] = {}
     for candle in usable:
-        buckets.setdefault((candle.open_time_ms // bar) * bar, []).append(candle)
+        start = (candle.open_time_ms // bar) * bar
+        buckets.setdefault((candle.symbol, start), []).append(candle)
     out: list[Candle] = []
-    for start, group in sorted(buckets.items()):
+    for (symbol, start), group in sorted(buckets.items()):
         expected = [start + i * base for i in range(need)]
         have = {c.open_time_ms for c in group}
         if have != set(expected) or len(group) != need:
             continue
         group.sort(key=lambda c: c.open_time_ms)
-        # Uma janela M1 não pode combinar ativos diferentes e gerar um
-        # agregado aparentemente válido com OHLCV de símbolos distintos.
-        if len({c.symbol for c in group}) != 1:
-            continue
         sources = {c.source for c in group}
         source = ("LIVE_WS" if sources == {"LIVE_WS"} else
                   "REST_HISTORICAL" if sources == {"REST_HISTORICAL"} else "MIXED")
