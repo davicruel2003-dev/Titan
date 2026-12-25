@@ -306,6 +306,32 @@ def test_suggestion_is_not_the_certified_signal():
     assert expected_value(0.5, 0.8) == pytest.approx(-0.1)
 
 
+@pytest.mark.parametrize("payout", [0.0, -0.1, float("nan"), float("inf"), None, "bad"])
+def test_break_even_rejects_invalid_payout(payout):
+    from app.probability import break_even
+
+    with pytest.raises(ValueError):
+        break_even(payout)
+
+
+@pytest.mark.parametrize(
+    ("probability", "payout"),
+    [
+        (-0.01, 0.8),
+        (1.01, 0.8),
+        (float("nan"), 0.8),
+        (float("inf"), 0.8),
+        (0.5, 0.0),
+        (0.5, float("nan")),
+        (0.5, float("inf")),
+        (0.5, None),
+    ],
+)
+def test_expected_value_rejects_invalid_inputs(probability, payout):
+    with pytest.raises(ValueError):
+        expected_value(probability, payout)
+
+
 def test_experimental_ledger_is_separate(tmp_path):
     store = Store(tmp_path / "sep.db")
     paper = PaperEngine(store)
