@@ -986,9 +986,13 @@ class Store:
         self.ensure_auto()
         session_id = trade.get("session_id")
         raw_symbol = trade.get("symbol")
-        symbol = str(raw_symbol).strip() if isinstance(raw_symbol, str) else ""
         result_value = trade.get("result")
         is_open_trade = result_value not in ("WIN", "LOSS", "EMPATE", "CANCELED")
+        symbol = (
+            str(raw_symbol).strip()
+            if is_open_trade and isinstance(raw_symbol, str)
+            else str(trade["symbol"])
+        )
         if is_open_trade:
             # A camada de persistência também protege a entrada: não confiar
             # apenas na validação feita pelo scanner/chamador.
