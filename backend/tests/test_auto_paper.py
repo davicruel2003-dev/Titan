@@ -913,11 +913,10 @@ def test_session_reset_rolls_back_all_state_when_audit_fails(tmp_path):
         initial_paper = store.account()
         with store._lock:
             store._conn.execute(
-                """CREATE TRIGGER reject_session_reset_audit
-                   BEFORE INSERT ON audit
-                   WHEN NEW.kind=? 
-                   BEGIN SELECT RAISE(ABORT, 'session audit unavailable'); END""",
-                (rejected_kind,),
+                f"""CREATE TRIGGER reject_session_reset_audit
+                    BEFORE INSERT ON audit
+                    WHEN NEW.kind='{rejected_kind}'
+                    BEGIN SELECT RAISE(ABORT, 'session audit unavailable'); END"""
             )
             store._conn.commit()
 
