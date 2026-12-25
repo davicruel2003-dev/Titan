@@ -116,11 +116,12 @@ def freeze_on_prefix(dirs, probs, y, times, end_ms: int, interval: str, horizon:
         min_signals=int(PROTOCOL["min_signals_fold"]),
         max_coverage=float(PROTOCOL["max_coverage"]),
     )
-    return {"weights": weights, "tau": tau, "val_cal_start": val_cal_start}
+    return {"weights": weights, "tau": tau, "val_cal_start": val_cal_start, "interval": interval, "horizon": horizon}
 
 
-def apply_frozen(dirs, probs, y, times, start_ms: int, end_ms: int, frozen: dict, names: list[str], interval: str, horizon: int) -> dict:
-    bar = INTERVAL_MS[interval]
+def apply_frozen(dirs, probs, y, times, start_ms: int, end_ms: int, frozen: dict, names: list[str]) -> dict:
+    bar = INTERVAL_MS[frozen["interval"]]
+    horizon = int(frozen["horizon"])
     mask = (
         (times >= start_ms)
         & (times < end_ms)
