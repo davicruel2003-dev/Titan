@@ -1180,3 +1180,42 @@ def test_auto_entry_fails_closed_without_candle_timestamp(tmp_path):
     assert store.open_auto_trades() == []
     assert store.recent_audit("auto_open", limit=5) == []
     store.close()
+
+
+
+def test_auto_settlement_enforces_feed_lag_boundaries(tmp_path):
+    # O fechamento do candle é opened_at + 60s. O recebimento pode ocorrer
+    # no máximo 5s antes e 120s depois; fora dessa janela, não liquida.
+    cases = (
+        (-5_001, False),
+        (-5_000, True),
+        (120_000, True),
+        (120_001, False),
+    )
+    for index, (lag_ms, should_settle) in enumerate(cases):
+        store, auto = _book(tmp_path / str(index))
+        auto.set_enabled(True)
+        opened_at = 1_700_000_040_000
+        opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
+        assert opened["opened"]["opened"] is True
+
+        observed_at = opened_at + 60_000 + lag_ms
+        settled = auto._settle_due(
+            "BTCUSDT.OTC",
+            110.0,
+            observed_at,
+            "1m",
+            candle_open_time_ms=opened_at,
+            candle_source="LIVE_WS",
+            complete=True,
+            integrity_ok=True,
+        )
+        if should_settle:
+            assert len(settled) == 1
+            assert settled[0]["result"] == "WIN"
+            assert store.auto_account()["balance"] == 20.8
+        else:
+            assert settled == []
+            assert len(store.open_auto_trades()) == 1
+            assert store.auto_account()["balance"] == 20.0
+        store.close()
