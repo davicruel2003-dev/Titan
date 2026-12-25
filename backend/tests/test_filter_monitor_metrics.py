@@ -54,9 +54,6 @@ def test_store_reports_total_filter_observation_count(tmp_path):
         sample, total = store.filter_observations_with_count(limit=0)
         assert sample == []
         assert total == 1
-        sample, total = store.filter_observations_with_count(limit=0)
-        assert sample == []
-        assert total == 1
     finally:
         store.close()
 
