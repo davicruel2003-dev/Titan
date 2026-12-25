@@ -907,7 +907,7 @@ def test_session_reset_rolls_back_all_state_when_audit_fails(tmp_path):
         store, auto = _book(case_dir)
         auto.set_enabled(True)
         opened = _open(auto, suggestion="COMPRA", entry_close=100.0)
-        assert opened["opened"] is True
+        assert opened["opened"]["opened"] is True
         initial_session = store.current_session_id()
         initial_auto = store.auto_account()
         initial_paper = store.account()
