@@ -156,7 +156,9 @@ def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
     times = np.arange(n, dtype=np.int64) * 60_000
     close = np.arange(n, dtype=float) + 100.0
     monkeypatch.setattr(model, "causal_matrix", lambda *args: np.zeros((n, len(model.NAMES))))
-    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon, **kwargs: np.resize(np.array([0.0, 1.0]), n))
+    labels = np.resize(np.array([0.0, 1.0]), n)
+    labels[125] = np.nan  # candle de saída atravessa uma lacuna no histórico
+    monkeypatch.setattr(model, "vertical_labels", lambda values, horizon, **kwargs: labels.copy())
     monkeypatch.setattr(model, "split_bounds", lambda values: (0, 230 * 60_000, 240 * 60_000, int(values[-1])))
     folds = [
         {"train": (0, 80 * 60_000), "val_cal": (80 * 60_000, 100 * 60_000),
@@ -180,8 +182,9 @@ def test_oos_trades_use_the_threshold_fitted_inside_each_fold(monkeypatch):
 
     trades = model.oos_trades(times, close, close + 1, close - 1, close, np.ones(n), "1m")
     trade_times = [row["time_ms"] for row in trades]
-    assert len(trades) == 12
-    assert trade_times == list(times[120:132])
+    expected_times = [int(times[i]) for i in range(120, 132) if i != 125]
+    assert len(trades) == 11
+    assert trade_times == expected_times
     assert all(row["direction"] == "COMPRA" for row in trades)
 
 
