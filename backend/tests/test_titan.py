@@ -103,7 +103,7 @@ def test_causality_purge_and_hmm():
     changed[-1] = close[-1] * 3
     perturbed = causal_matrix(times, open_, high, low, changed, volume)
     assert np.allclose(full[:-1], perturbed[:-1], equal_nan=True)
-    y = vertical_labels(close, 3)
+    y = vertical_labels(close, 3, times=times, bar_ms=60_000)
     assert np.isnan(y[-3:]).all()
     mask = purged_mask(times, int(times[0]), int(times[40]), 3, 60_000, int(times[40]))
     assert not mask[37:].any()
