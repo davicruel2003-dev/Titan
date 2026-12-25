@@ -10,12 +10,14 @@ on:
       - audit/backfill-repair-history-continuity-2026-12-21
       - fix/critical-data-integrity-2026-12
       - fix/atomic-paper-experimental-ledgers
+      - fix/filter-monitor-metrics-2026-12-25
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - main
       - audit/candle-settlement-mainline-2026-12-21
       - fix/critical-data-integrity-2026-12
+      - fix/atomic-paper-experimental-ledgers
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
