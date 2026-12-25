@@ -333,8 +333,14 @@ def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
 
 
 def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
-    prob = np.asarray(prob, dtype=float)
-    y = np.asarray(y, dtype=float)
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+        tau = float(tau)
+    except (TypeError, ValueError, OverflowError):
+        prob = np.array([], dtype=float)
+        y = np.array([], dtype=float)
+        tau = float("nan")
     try:
         tau = float(tau)
     except (TypeError, ValueError, OverflowError):
