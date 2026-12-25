@@ -862,3 +862,39 @@ def test_portfolio_mode_change_and_audit_roll_back_together(tmp_path):
 
     assert store.auto_portfolio_mode() == "10_ATIVOS"
     assert store.recent_audit("auto_portfolio_mode", limit=5) == []
+
+
+def test_auto_veto_survives_skip_audit_storage_failure(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    with store._lock:
+        store._conn.execute(
+            """CREATE TRIGGER reject_auto_skip_audit
+               BEFORE INSERT ON audit
+               WHEN NEW.kind='auto_skip'
+               BEGIN SELECT RAISE(ABORT, 'skip audit unavailable'); END"""
+        )
+        store._conn.commit()
+
+    result = auto._maybe_open(
+        symbol="BTCUSDT.OTC",
+        certified_signal="AGUARDAR",
+        certified=False,
+        suggestion="COMPRA",
+        fresh=True,
+        source="LIVE_WS",
+        entry_close=100.0,
+        now_ms=1_700_000_040_000,
+        entry_time_ms=1_700_000_040_000,
+        interval="1m",
+        horizon=1,
+        complete=True,
+        has_live_probability=True,
+        market_closed=True,
+        integrity_ok=True,
+    )
+
+    assert result["opened"] is False
+    assert result["market_closed"] is True
+    assert "mercado fechado" in result["reason"]
+    assert store.open_auto_trades() == []
