@@ -214,7 +214,7 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
 
 def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     hub = _hub(tmp_path)
-    start = 1_700_000_000_000
+    start = 1_700_000_040_000
     _rising(hub.store, "BTCUSDT.OTC", now_ms=start)
     hub.auto.set_enabled(True)
     for i in range(3):
@@ -227,6 +227,7 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
             source="LIVE_WS",
             entry_close=100.0,
             now_ms=start + i * 120_000,
+            candle_open_time_ms=start + i * 120_000 - 60_000,
             interval="1m",
             horizon=1,
             complete=True,
