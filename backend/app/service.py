@@ -14,7 +14,7 @@ import numpy as np
 from .auto_paper import AutoPaper
 from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, has_live_contiguous_tail, session_day
 from .engine import decide
-from .experimental import ExperimentalLedger
+from .experimental import ExperimentalLedger, is_exact_due_candle
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
 from .protocol import INTERVAL_MS
@@ -434,9 +434,9 @@ class Hub:
         for trade in self.store.open_experimental():
             if trade["symbol"] != candle.symbol:
                 continue
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * bars.get(trade["interval"], 60_000)
-            if candle.received_at_ms >= due:
-                self.experimental.settle(trade, candle.close, candle.received_at_ms)
+            if is_exact_due_candle(trade, candle):
+                due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * bars.get(trade["interval"], 60_000)
+                self.experimental.settle(trade, candle.close, due)
         bar = bars.get(self.interval, 60_000)
         if (candle.open_time_ms + 60_000) % bar != 0:
             return
