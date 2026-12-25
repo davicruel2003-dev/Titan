@@ -85,6 +85,42 @@ def test_labels_reject_non_monotonic_or_duplicate_timestamps():
     assert np.isnan(out_of_order).all()
 
 
+@pytest.mark.parametrize(
+    "times",
+    [
+        np.array([0.0, 60_000.5, 120_000.0]),
+        np.array([0.0, np.nan, 120_000.0]),
+        np.array([0.0, np.inf, 120_000.0]),
+        np.array(["0", "bad", "120000"]),
+        np.array([False, True, False]),
+    ],
+)
+def test_labels_fail_closed_on_malformed_timestamps(times):
+    close = np.array([100.0, 101.0, 102.0])
+    result = probability_module._labels_on_contiguous_bars(times, close, 1, 60_000)
+    assert np.isnan(result).all()
+
+
+@pytest.mark.parametrize(
+    "horizon,bar_ms",
+    [
+        (0, 60_000),
+        (-1, 60_000),
+        (True, 60_000),
+        (1.5, 60_000),
+        (1, 0),
+        (1, -60_000),
+        (1, False),
+        (1, 60_000.5),
+    ],
+)
+def test_labels_reject_invalid_horizon_or_bar_duration(horizon, bar_ms):
+    with pytest.raises(ValueError):
+        probability_module._labels_on_contiguous_bars(
+            np.array([0, 60_000, 120_000]), np.array([100.0, 101.0, 102.0]), horizon, bar_ms
+        )
+
+
 def _xy(n=360, seed=3):
     rng = np.random.default_rng(seed)
     close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
