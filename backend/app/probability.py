@@ -357,7 +357,9 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
         x_te, y_te = _rows(X, y, te)
         if len(y_tr) < 80 or len(y_cal) < 20 or len(y_te) < 10:
             continue
-        method = _choose_method(x_tr, y_tr, x_cal, y_cal, x_tau, y_tau)
+        # Não selecionar o calibrador usando val_tau: esse mesmo bloco escolhe o limiar.
+        # Até existir um bloco independente para seleção do método, manter Platt fixo.
+        method = "platt"
         apply = _fit_pair(x_tr, y_tr, x_cal, y_cal, method)
         if apply is None:
             continue
@@ -502,7 +504,9 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         idx = idx[(idx + HORIZON) < len(close)]
         if len(y_tr) < 80 or len(y_cal) < 20 or len(idx) < 10:
             continue
-        method = _choose_method(x_tr, y_tr, x_cal, y_cal, x_tau, y_tau)
+        # Não selecionar o calibrador usando val_tau: esse mesmo bloco escolhe o limiar.
+        # Até existir um bloco independente para seleção do método, manter Platt fixo.
+        method = "platt"
         apply = _fit_pair(x_tr, y_tr, x_cal, y_cal, method)
         if apply is None:
             continue
