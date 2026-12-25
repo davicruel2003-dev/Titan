@@ -914,7 +914,7 @@ class Store:
                     })
                     self._conn.execute(
                         "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                        (int(time.time() * 1000), "auto_mode", json.dumps(mode_payload, ensure_ascii=False, default=str)),
+                        (int(time.time() * 1000), "auto_mode", json.dumps(mode_payload, ensure_ascii=False, default=str, allow_nan=False)),
                     )
                 self._conn.commit()
             except Exception:
@@ -950,7 +950,7 @@ class Store:
                     payload["portfolio_mode"] = normalized
                     self._conn.execute(
                         "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                        (int(time.time() * 1000), "auto_portfolio_mode", json.dumps(payload, ensure_ascii=False, default=str)),
+                        (int(time.time() * 1000), "auto_portfolio_mode", json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
                     )
                 self._conn.commit()
             except Exception:
@@ -1487,7 +1487,7 @@ class Store:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                (int(time.time() * 1000), kind, json.dumps(payload, ensure_ascii=False, default=str)),
+                (int(time.time() * 1000), kind, json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
             )
             self._conn.commit()
 
