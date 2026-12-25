@@ -124,3 +124,12 @@ def test_aggregate_rejects_gaps_for_every_protocol_timeframe():
         ]
 
         assert aggregate(candles, target) == [], target
+
+
+def test_aggregate_rejects_non_numeric_nan_and_infinite_prices():
+    import math
+
+    for field, invalid in (("open", "not-a-price"), ("close", math.nan), ("high", math.inf)):
+        candles = [_m1("BTCUSDT.OTC", minute, 100 + minute) for minute in range(5)]
+        setattr(candles[2], field, invalid)
+        assert aggregate(candles, "5m") == [], field
