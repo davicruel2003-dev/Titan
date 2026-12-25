@@ -139,7 +139,6 @@ def test_conflicting_duplicate_candle_is_audited_without_overwriting(tmp_path):
         assert "LIVE_WS" in audit["payload_json"]
     finally:
         store.close()
-\n
 
 def test_same_market_candle_from_another_source_is_not_a_content_conflict(tmp_path):
     store = Store(tmp_path / "same-market.db")
@@ -168,4 +167,3 @@ def test_same_market_candle_from_another_source_is_not_a_content_conflict(tmp_pa
         assert rows[0]["source"] == "REST_HISTORICAL"
     finally:
         store.close()
-\n
