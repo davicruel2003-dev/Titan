@@ -19,7 +19,7 @@ DATA = ROOT / "backend" / "data"
 OUT = DATA / "m1.npz"
 
 RETRYABLE_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
-ALLOWED_HISTORY_DAYS = (40, 60, 90)
+ALLOWED_HISTORY_DAYS = (30, 40, 60, 90)
 
 
 def requested_history_days() -> int:
@@ -28,7 +28,7 @@ def requested_history_days() -> int:
     try:
         days = int(raw)
     except ValueError as exc:
-        raise ValueError("TITAN_RESEARCH_DAYS deve ser 40, 60 ou 90") from exc
+        raise ValueError("TITAN_RESEARCH_DAYS deve ser 30, 40, 60 ou 90") from exc
     if days not in ALLOWED_HISTORY_DAYS:
         raise ValueError("TITAN_RESEARCH_DAYS deve ser 40, 60 ou 90")
     return days
@@ -117,7 +117,7 @@ def validate_history_coverage(
 async def download(days: int | None = None) -> Path:
     days = requested_history_days() if days is None else int(days)
     if days not in ALLOWED_HISTORY_DAYS:
-        raise ValueError("days deve ser 40, 60 ou 90")
+        raise ValueError("days deve ser 30, 40, 60 ou 90")
     DATA.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
     start = now - days * 86_400_000
