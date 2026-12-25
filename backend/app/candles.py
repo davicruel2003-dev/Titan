@@ -7,6 +7,7 @@ import json
 import math
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from numbers import Integral
 from zoneinfo import ZoneInfo
 
 from .protocol import INTERVAL_MS
@@ -231,7 +232,10 @@ class MinuteBuilder:
     def update(self, micro: dict, received_at_ms: int) -> list[Candle]:
         self.last_update_accepted = False
         try:
-            event_time_ms = int(micro["time_ms"])
+            raw_event_time_ms = micro["time_ms"]
+            if isinstance(raw_event_time_ms, bool) or not isinstance(raw_event_time_ms, Integral):
+                return []
+            event_time_ms = int(raw_event_time_ms)
             open_px = float(micro["open"])
             high_px = float(micro["high"])
             low_px = float(micro["low"])
