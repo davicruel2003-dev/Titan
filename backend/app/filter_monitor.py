@@ -143,8 +143,10 @@ def _metrics(rows: list[dict]) -> dict[str, Any]:
     losses = sum(1 for r in settled if r["result"] == "LOSS")
     ties = sum(1 for r in settled if r["result"] == "EMPATE")
     total = len(settled)
+    directional_total = wins + losses
     pnl = sum(float(r.get("hypothetical_pnl") or 0.0) for r in settled)
-    win_rate = (wins / total) if total > 0 else None
+    directional_accuracy = (wins / directional_total) if directional_total > 0 else None
+    tie_rate = (ties / total) if total > 0 else None
     expectancy = (pnl / total) if total > 0 else None
     return {
         "trades": total,
@@ -152,7 +154,11 @@ def _metrics(rows: list[dict]) -> dict[str, Any]:
         "wins": wins,
         "losses": losses,
         "ties": ties,
-        "win_rate": None if win_rate is None else round(win_rate, 4),
+        "directional_trades": directional_total,
+        "directional_accuracy": None if directional_accuracy is None else round(directional_accuracy, 4),
+        # Compatibilidade: win_rate agora representa acerto direcional, sem empates.
+        "win_rate": None if directional_accuracy is None else round(directional_accuracy, 4),
+        "tie_rate": None if tie_rate is None else round(tie_rate, 4),
         "pnl": round(pnl, 4),
         "expectancy": None if expectancy is None else round(expectancy, 4),
     }
@@ -223,7 +229,9 @@ def build_filter_monitor_report(
     market_closed_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     """Monta o relatório completo Antes vs. Depois por ativo e por timeframe."""
-    rows = store.filter_observations(limit=2000)
+    sample_limit = 2000
+    rows = store.filter_observations(limit=sample_limit)
+    total_observations = store.filter_observation_count()
     overall = _group_report(rows)
 
     by_asset_rows: dict[str, list[dict]] = defaultdict(list)
@@ -245,6 +253,13 @@ def build_filter_monitor_report(
         "holdout": HOLDOUT,
         "governance": governance_snapshot(),
         "summary": overall,
+        "observation_history": {
+            "total_records": total_observations,
+            "sampled_records": len(rows),
+            "sample_limit": sample_limit,
+            "truncated": total_observations > len(rows),
+            "ordering": "newest_first",
+        },
         "before_filters": overall["before_filters"],
         "after_filters": overall["after_filters"],
         "vetoed_shadow": overall["vetoed_shadow"],
