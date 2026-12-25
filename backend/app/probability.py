@@ -46,14 +46,27 @@ def brier_score(prob: np.ndarray, y: np.ndarray) -> float | None:
 
 
 def break_even(payout_profit_fraction: float) -> float:
-    if payout_profit_fraction <= 0:
+    try:
+        payout = float(payout_profit_fraction)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("payout hipotético inválido") from exc
+    if not np.isfinite(payout) or payout <= 0.0:
         raise ValueError("payout hipotético inválido")
-    return 1.0 / (1.0 + payout_profit_fraction)
+    return 1.0 / (1.0 + payout)
 
 
 def expected_value(p_win: float, payout_profit_fraction: float) -> float:
     """EV por unidade de stake: p * payout - (1 - p). Não é lucro autenticado."""
-    return p_win * payout_profit_fraction - (1.0 - p_win)
+    try:
+        probability = float(p_win)
+        payout = float(payout_profit_fraction)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("probabilidade ou payout hipotético inválido") from exc
+    if not np.isfinite(probability) or not 0.0 <= probability <= 1.0:
+        raise ValueError("probabilidade fora de [0, 1]")
+    if not np.isfinite(payout) or payout <= 0.0:
+        raise ValueError("payout hipotético inválido")
+    return probability * payout - (1.0 - probability)
 
 
 def suggest(p_up: float, threshold: float, payout_profit_fraction: float | None) -> dict:
