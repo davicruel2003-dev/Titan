@@ -163,9 +163,10 @@ def run_protocol(snapshot: dict) -> dict:
     fresh = snapshot.get("fresh", True)
     price = snapshot.get("price")
     market_closed = bool(snapshot.get("market_closed", False))
+    observation_only = bool(snapshot.get("observation_only", False))
     if market_closed:
         veto = veto or "mercado fechado"
-    elif not snapshot.get("enabled", True):
+    elif not snapshot.get("enabled", True) and not observation_only:
         veto = veto or "Operar desligado"
     elif not fresh:
         veto = veto or "feed atrasado"
