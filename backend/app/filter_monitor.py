@@ -8,6 +8,7 @@ liquidando o desfecho hipotético no vencimento com o preço real de fechamento 
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 from typing import Any
 
 from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE
@@ -75,6 +76,7 @@ def settle_due_filter_observations(
     if not exit_candles:
         return 0
     exact_closes: dict[int, float] = {}
+    ambiguous_closes: set[int] = set()
     for candle in exit_candles:
         if (
             getattr(candle, "symbol", None) != symbol
@@ -90,9 +92,20 @@ def settle_due_filter_observations(
             close_value = float(candle.close)
         except (AttributeError, TypeError, ValueError, OverflowError):
             continue
-        if not -5_000 <= received_lag_ms <= 120_000:
+        if (
+            not -5_000 <= received_lag_ms <= 120_000
+            or not math.isfinite(close_value)
+            or close_value <= 0
+        ):
             continue
-        exact_closes[close_at_ms] = close_value
+        if close_at_ms in exact_closes and exact_closes[close_at_ms] != close_value:
+            # Duas fontes/cópias discordantes para o mesmo fechamento:
+            # não escolher arbitrariamente um preço para pontuar a previsão.
+            ambiguous_closes.add(close_at_ms)
+            exact_closes.pop(close_at_ms, None)
+            continue
+        if close_at_ms not in ambiguous_closes:
+            exact_closes[close_at_ms] = close_value
 
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
