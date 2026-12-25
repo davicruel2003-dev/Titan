@@ -653,10 +653,9 @@ def test_auto_settlement_requires_integer_aligned_nonnegative_timestamps(tmp_pat
 
 
 
-def test_auto_settlement_rejects_misaligned_or_invalid_persisted_entry_time(tmp_path):
+def test_auto_settlement_rejects_non_m1_aligned_persisted_entry_time(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
-    # Inserção direta simula registro antigo/inconsistente no banco.
     trade_id = store.add_auto_trade({
         "symbol": "BTCUSDT.OTC",
         "direction": "COMPRA",
@@ -666,23 +665,45 @@ def test_auto_settlement_rejects_misaligned_or_invalid_persisted_entry_time(tmp_
         "payout_source": "SUPOSTO_NAO_AUTENTICADO",
         "payout_rate": 0.8,
         "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
-        "opened_at_ms": 1_700_000_000_001,  # 1 ms fora do limite M1
+        "opened_at_ms": 1_700_000_000_001,
         "horizon": 1,
         "entry_close": 100.0,
         "interval": "1m",
         "signal_source": "suggestion",
     })
     assert trade_id is not None
-
-    # O fechamento que seria obtido por arredondamento não pode liquidar.
-    settled = auto._settle_due(
-        "BTCUSDT.OTC",
-        110.0,
-        1_700_000_040_000,
-        "1m",
-        candle_open_time_ms=1_699_999_980_000,
-        integrity_ok=True,
-    )
-    assert settled == []
+    assert auto._settle_due(
+        "BTCUSDT.OTC", 110.0, 1_700_000_040_000, "1m",
+        candle_open_time_ms=1_699_999_980_000, integrity_ok=True,
+    ) == []
     assert store.auto_account()["balance"] == 20.0
     assert len(store.open_auto_trades()) == 1
+
+
+def test_auto_settlement_allows_m5_entry_at_real_m1_close_not_m5_boundary(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000  # M1-aligned, intentionally not M5-aligned
+    trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+        "opened_at_ms": opened_at,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "5m",
+        "signal_source": "suggestion",
+    })
+    assert trade_id is not None
+    due_at = opened_at + 300_000
+    settled = auto._settle_due(
+        "BTCUSDT.OTC", 101.0, due_at + 2_000, "1m",
+        candle_open_time_ms=due_at - 60_000, integrity_ok=True,
+    )
+    assert len(settled) == 1
+    assert settled[0]["result"] == "WIN"
