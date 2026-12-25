@@ -460,7 +460,6 @@ class AutoPaper:
             },
             max_assets_allowed=cap,
             audit_payload={
-                "trade_id": None,
                 "symbol": symbol,
                 "direction": direction,
                 "stake": FIXED_STAKE,
