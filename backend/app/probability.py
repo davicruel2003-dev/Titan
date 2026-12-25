@@ -483,7 +483,7 @@ def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.nd
         return np.full(len(raw_close), np.nan, dtype=float)
     int64 = np.iinfo(np.int64)
     if (
-        raw_times.dtype.kind == "b"
+        raw_times.dtype.kind not in "iuf"
         or not np.isfinite(numeric_times).all()
         or not np.equal(numeric_times, np.floor(numeric_times)).all()
         or np.any(numeric_times < int64.min)
