@@ -30,7 +30,9 @@ def test_metrics_exclude_ties_from_directional_accuracy():
 def test_store_reports_total_filter_observation_count(tmp_path):
     store = Store(tmp_path / "monitor.sqlite3")
     try:
-        assert store.filter_observation_count() == 0
+        sample, total = store.filter_observations_with_count(limit=10)
+        assert sample == []
+        assert total == 0
         store.add_filter_observation({
             "decided_at_ms": 60_000,
             "bucket_ms": 60_000,
@@ -49,7 +51,9 @@ def test_store_reports_total_filter_observation_count(tmp_path):
             "due_at_ms": 120_000,
             "trade_id": None,
         })
-        assert store.filter_observation_count() == 1
+        sample, total = store.filter_observations_with_count(limit=0)
+        assert sample == []
+        assert total == 1
         sample, total = store.filter_observations_with_count(limit=0)
         assert sample == []
         assert total == 1
