@@ -253,3 +253,33 @@ def test_minute_builder_rejects_boolean_and_fractional_event_timestamps():
         assert builder.update(event, 1_700_000_041_000) == []
         assert builder.current is None
         assert builder.last_update_accepted is False
+
+
+
+def test_ws_parser_rejects_boolean_and_fractional_timestamps():
+    import json
+
+    base = {
+        "event": "symbol.price.update",
+        "payload": {
+            "pair": "BTCUSDT.OTC",
+            "slot": "mybroker-8",
+            "type": "otc",
+            "time": 1_700_000_040_000,
+            "openPrice": 100,
+            "highPrice": 101,
+            "lowPrice": 99,
+            "closePrice": 100.5,
+            "volume": 1,
+        },
+    }
+    for invalid_time in (True, 1_700_000_040_000.5, "17000000400000.5", -1):
+        message = {**base, "payload": {**base["payload"], "time": invalid_time}}
+        parsed = parse_ws_message(json.dumps(message))
+        assert parsed["kind"] == "error"
+        assert parsed["message"] == "microbarra incompleta"
+
+    valid_string_time = {**base, "payload": {**base["payload"], "time": "1700000040000"}}
+    parsed = parse_ws_message(json.dumps(valid_string_time))
+    assert parsed["kind"] == "price"
+    assert parsed["time_ms"] == 1_700_000_040_000
