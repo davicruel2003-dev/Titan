@@ -1085,3 +1085,27 @@ def test_store_rejects_paper_settlement_outside_exact_expiry(tmp_path):
     assert settled["result"] == "WIN"
     assert store.auto_account()["balance"] == 20.8
     store.close()
+
+
+def test_mode_and_generic_audit_reject_nonfinite_json_without_state_change(tmp_path):
+    store, auto = _book(tmp_path)
+    try:
+        store.set_auto_enabled_and_cancel(
+            True,
+            audit_payload={"metric": float("nan")},
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("auto_mode aceitou auditoria com NaN")
+    assert store.auto_enabled() is False
+    assert store.recent_audit("auto_mode", limit=5) == []
+
+    try:
+        store.audit("diagnostic_metric", {"value": float("inf")})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("auditoria genérica aceitou Infinity")
+    assert store.recent_audit("diagnostic_metric", limit=5) == []
+    store.close()
