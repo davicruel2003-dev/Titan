@@ -126,12 +126,10 @@ class AutoPaper:
         normalized = str(mode or "").strip().upper()
         if normalized not in PORTFOLIO_MODES:
             raise ValueError("portfolio_mode inválido; use 'SNIPER', '3_ATIVOS' ou '10_ATIVOS'")
-        self.store.set_auto_portfolio_mode(normalized)
         account = self.store.auto_account()
-        self.store.audit(
-            "auto_portfolio_mode",
-            {
-                "portfolio_mode": normalized,
+        self.store.set_auto_portfolio_mode(
+            normalized,
+            audit_payload={
                 "max_assets_allowed": max_assets_for_mode(normalized, float(account["balance"]), FIXED_STAKE),
                 "paper_only": True,
                 "real_orders": REAL_ORDERS,
@@ -145,14 +143,11 @@ class AutoPaper:
 
     def set_enabled(self, enabled: bool) -> dict:
         flag = bool(enabled)
-        canceled = self.store.set_auto_enabled_and_cancel(flag)
-        self.store.audit(
-            "auto_mode",
-            {
+        self.store.set_auto_enabled_and_cancel(
+            flag,
+            audit_payload={
                 "enabled": flag,
                 "status": "ON" if flag else "OFF",
-                "portfolio_mode": self.portfolio_mode(),
-                "canceled_open_trades": len(canceled),
                 "paper_only": True,
                 "live_execution": LIVE_EXECUTION,
                 "real_orders": REAL_ORDERS,
