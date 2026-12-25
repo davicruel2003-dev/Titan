@@ -901,7 +901,7 @@ class Store:
                     }
                     self._conn.execute(
                         "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                        (int(time.time() * 1000), "auto_cancel_on_off", json.dumps(payload, ensure_ascii=False, default=str)),
+                        (int(time.time() * 1000), "auto_cancel_on_off", json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)),
                     )
                 if audit_payload is not None:
                     mode_payload = dict(audit_payload)
