@@ -898,3 +898,40 @@ def test_auto_veto_survives_skip_audit_storage_failure(tmp_path):
     assert result["market_closed"] is True
     assert "mercado fechado" in result["reason"]
     assert store.open_auto_trades() == []
+
+
+def test_session_reset_rolls_back_all_state_when_audit_fails(tmp_path):
+    for rejected_kind in ("auto_cancel_on_session_reset", "paper_session"):
+        case_dir = tmp_path / rejected_kind
+        case_dir.mkdir()
+        store, auto = _book(case_dir)
+        auto.set_enabled(True)
+        opened = _open(auto, suggestion="COMPRA", entry_close=100.0)
+        assert opened["opened"] is True
+        initial_session = store.current_session_id()
+        initial_auto = store.auto_account()
+        initial_paper = store.account()
+        with store._lock:
+            store._conn.execute(
+                """CREATE TRIGGER reject_session_reset_audit
+                   BEFORE INSERT ON audit
+                   WHEN NEW.kind=? 
+                   BEGIN SELECT RAISE(ABORT, 'session audit unavailable'); END""",
+                (rejected_kind,),
+            )
+            store._conn.commit()
+
+        try:
+            store.reset_simulation()
+            raise AssertionError("A falha de auditoria deveria reverter a troca de sessão")
+        except sqlite3.IntegrityError as exc:
+            assert "session audit unavailable" in str(exc)
+
+        assert store.current_session_id() == initial_session
+        assert store.auto_enabled() is True
+        assert len(store.open_auto_trades()) == 1
+        assert store.auto_account()["balance"] == initial_auto["balance"]
+        assert store.account()["balance"] == initial_paper["balance"]
+        assert store.recent_audit("auto_cancel_on_session_reset", limit=5) == []
+        assert store.recent_audit("paper_session", limit=5) == []
+        store.close()
