@@ -1127,3 +1127,25 @@ def test_live_probability_cache_is_cleared_when_history_becomes_insufficient(tmp
     assert not any(key[0] == symbol for key in hub._live_p_at)
     assert hub._prob_cache == {}
     store.close()
+
+def test_backfill_failure_audit_cannot_mask_original_error(tmp_path, monkeypatch):
+    import app.service as service
+
+    store = Store(tmp_path / "backfill-audit.db")
+    hub = Hub(store)
+
+    async def fail_fetch(*args, **kwargs):
+        raise RuntimeError("feed indisponível")
+
+    def fail_audit(*args, **kwargs):
+        raise OSError("auditoria indisponível")
+
+    monkeypatch.setattr(service, "fetch_candles", fail_fetch)
+    monkeypatch.setattr(store, "audit", fail_audit)
+    hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
+
+    asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
+    assert "BTCUSDT.OTC" in hub._candle_backfill_failed_at
+    store.close()
