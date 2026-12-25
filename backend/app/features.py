@@ -170,6 +170,8 @@ def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
     """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
     close = np.asarray(close, dtype=float)
     y = np.full(len(close), np.nan)
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)):
+        return y
     if horizon <= 0 or len(close) <= horizon:
         return y
     future = close[horizon:]
