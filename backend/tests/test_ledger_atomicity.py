@@ -124,6 +124,8 @@ def test_experimental_due_requires_exact_complete_integrity_checked_m1_close():
     assert is_exact_due_candle(trade, incomplete) is False
     invalid = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000, integrity_ok=False)
     assert is_exact_due_candle(trade, invalid) is False
+    historical = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "BACKFILL", due_open + 60_000)
+    assert is_exact_due_candle(trade, historical) is False
 
 
 def test_open_audit_records_the_committed_trade_id(tmp_path):
