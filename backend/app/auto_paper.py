@@ -372,15 +372,14 @@ class AutoPaper:
             valid_entry_price = entry_close is not None and math.isfinite(float(entry_close)) and float(entry_close) > 0
         except (TypeError, ValueError, OverflowError):
             valid_entry_price = False
-        entry_timestamp = now_ms if entry_time_ms is None else entry_time_ms
+        # A abertura precisa estar ancorada no fechamento M1 que forneceu
+        # o preço. Nunca substituir a origem ausente por now_ms do scheduler.
+        entry_timestamp = entry_time_ms
         entry_timestamp_valid = (
-            entry_time_ms is None
-            or (
-                not isinstance(entry_timestamp, bool)
-                and isinstance(entry_timestamp, Integral)
-                and entry_timestamp >= 0
-                and entry_timestamp % INTERVAL_MS["1m"] == 0
-            )
+            not isinstance(entry_timestamp, bool)
+            and isinstance(entry_timestamp, Integral)
+            and entry_timestamp >= 0
+            and entry_timestamp % INTERVAL_MS["1m"] == 0
         )
         if (
             not fresh
