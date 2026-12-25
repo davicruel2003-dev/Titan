@@ -32,6 +32,22 @@ KEEPALIVE_S = 600
 CANDLE_BACKFILL_TIMEOUT_S = 8.0
 CANDLE_BACKFILL_COOLDOWN_S = 30.0
 
+
+def is_valid_paper_settlement_candle(candle: Candle) -> bool:
+    """Somente M1 LIVE_WS íntegro e recebido dentro da janela operacional liquida PAPER."""
+    if getattr(candle, "interval", None) != "1m":
+        return False
+    if str(getattr(candle, "source", "")).upper() != "LIVE_WS":
+        return False
+    if not getattr(candle, "complete", False) or not getattr(candle, "integrity_ok", False):
+        return False
+    try:
+        close_at_ms = int(candle.open_time_ms) + INTERVAL_MS["1m"]
+        received_lag_ms = int(candle.received_at_ms) - close_at_ms
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    return -5_000 <= received_lag_ms <= 120_000
+
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "backend" / "artifacts" / "estudo.json"
 PROBABILITIES = ROOT / "backend" / "artifacts" / "probabilidades-v1.json"
@@ -456,7 +472,9 @@ class Hub:
         )
 
     def _settle_due(self, candle: Candle) -> None:
-        """Liquida PAPER somente no candle M1 cujo fechamento é o vencimento exato."""
+        """Liquida PAPER somente no candle M1 LIVE íntegro cujo fechamento é o vencimento exato."""
+        if not is_valid_paper_settlement_candle(candle):
+            return
         interval = (self.artifact.get("assets") or {}).get(candle.symbol, {}).get("timeframe", "5m")
         interval_ms = INTERVAL_MS.get(interval)
         if interval_ms is None:
