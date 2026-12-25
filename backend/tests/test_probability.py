@@ -390,6 +390,16 @@ def test_oos_threshold_metrics_reject_neutral_threshold():
     assert result["hits"] == 1
 
 
+def test_oos_threshold_metrics_reject_non_binary_labels():
+    result = suggestion_record_by_threshold(
+        np.array([0.99, 0.99, 0.01]),
+        np.array([1.0, 2.0, -1.0]),
+        np.array([0.6, 0.6, 0.6]),
+    )
+    assert result["n"] == 1
+    assert result["hits"] == 1
+
+
 @pytest.mark.parametrize(
     "probability,threshold",
     [(0.99, 0.5), (0.01, 0.5), (float("nan"), 0.6), (1.1, 0.6), (None, 0.6), ("inválido", 0.6), (0.7, None), (0.7, "inválido")],
