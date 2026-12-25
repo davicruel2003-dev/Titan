@@ -8,6 +8,27 @@ from .safety import MartingaleBlocked
 FIXED_STAKE = EXPERIMENTAL_START * STAKE_FRACTION_OF_START
 
 
+
+def is_exact_due_candle(trade: dict, candle) -> bool:
+    """Aceita somente candle M1 íntegro cujo fechamento coincide com o vencimento."""
+    interval_ms = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+    bar_ms = interval_ms.get(str(trade.get("interval")))
+    if bar_ms is None or getattr(candle, "interval", None) != "1m":
+        return False
+    if not getattr(candle, "complete", False) or not getattr(candle, "integrity_ok", False):
+        return False
+    try:
+        opened = int(trade["opened_at_ms"])
+        horizon = int(trade["horizon"])
+        candle_open = int(candle.open_time_ms)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    if horizon <= 0 or opened < 0 or candle_open < 0:
+        return False
+    due_at_ms = opened + horizon * bar_ms
+    return candle_open + 60_000 == due_at_ms
+
+
 class ExperimentalLedger:
     def __init__(self, store):
         self.store = store
@@ -43,7 +64,7 @@ class ExperimentalLedger:
         if any(trade["symbol"] == symbol for trade in self.store.open_experimental()):
             return {"opened": False, "reason": "já existe sugestão aberta neste ativo"}
         paper_before = self.store.account()["balance"]
-        trade_id = self.store.add_experimental_trade(
+        trade_id = self.store.open_experimental_trade_atomic(
             {
                 "symbol": symbol,
                 "direction": direction,
@@ -54,11 +75,12 @@ class ExperimentalLedger:
                 "horizon": horizon,
                 "entry_close": entry_close,
                 "interval": interval,
-            }
+            },
+            account,
+            {"trade_id": None, "symbol": symbol, "direction": direction, "stake": FIXED_STAKE},
         )
         if abs(self.store.account()["balance"] - paper_before) > 1e-9:
             raise RuntimeError("ledger experimental alterou o paper certificado")
-        self.store.audit("experimental_open", {"trade_id": trade_id, "symbol": symbol, "direction": direction, "stake": FIXED_STAKE})
         return {"opened": True, "trade_id": trade_id, "stake": FIXED_STAKE}
 
     def settle(self, trade: dict, exit_close: float, now_ms: int) -> dict:
@@ -91,8 +113,10 @@ class ExperimentalLedger:
             account["ties"] = int(account["ties"]) + 1
         if account["balance"] < FIXED_STAKE:
             account["status"] = "PAUSA_CAPITAL"
-        self.store.save_experimental_account(account)
-        self.store.settle_experimental(int(trade["id"]), result, pnl, float(account["balance"]), now_ms)
+        self.store.settle_experimental_trade_atomic(
+            int(trade["id"]), result, pnl, float(account["balance"]), now_ms, account,
+            {"trade_id": int(trade["id"]), "result": result, "pnl": pnl},
+        )
         if abs(self.store.account()["balance"] - paper_before) > 1e-9:
             raise RuntimeError("liquidação experimental alterou o paper certificado")
         return {"result": result, "pnl": pnl, "balance": account["balance"]}
