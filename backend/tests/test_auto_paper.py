@@ -650,3 +650,39 @@ def test_auto_settlement_requires_integer_aligned_nonnegative_timestamps(tmp_pat
         ) == []
         assert store.auto_account()["balance"] == 20.0
         assert store.open_auto_trades()
+
+
+
+def test_auto_settlement_rejects_misaligned_or_invalid_persisted_entry_time(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    # Inserção direta simula registro antigo/inconsistente no banco.
+    trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+        "opened_at_ms": 1_700_000_000_001,  # 1 ms fora do limite M1
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "1m",
+        "signal_source": "suggestion",
+    })
+    assert trade_id is not None
+
+    # O fechamento que seria obtido por arredondamento não pode liquidar.
+    settled = auto._settle_due(
+        "BTCUSDT.OTC",
+        110.0,
+        1_700_000_060_000,
+        "1m",
+        candle_open_time_ms=1_700_000_000_000,
+        integrity_ok=True,
+    )
+    assert settled == []
+    assert store.auto_account()["balance"] == 20.0
+    assert len(store.open_auto_trades()) == 1
