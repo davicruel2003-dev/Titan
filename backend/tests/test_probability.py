@@ -2,6 +2,7 @@ import base64
 import os
 
 import numpy as np
+import app.probability as probability_module
 import pytest
 from fastapi.testclient import TestClient
 
@@ -58,6 +59,45 @@ def test_calibration_ignores_the_future():
     after = calibrated_at(changed_x, changed_y, t, "platt")
     assert before == after
     assert 0.0 <= before <= 1.0
+
+
+
+def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
+    n = 220
+    times = np.arange(n, dtype=np.int64) * 60_000
+    close = np.linspace(100.0, 120.0, n)
+    values = np.ones(n)
+    folds = [
+        {"train": (0, 1), "val_cal": (1, 2), "val_tau": (2, 3), "test": (0, 10)},
+        {"train": (0, 1), "val_cal": (1, 2), "val_tau": (2, 3), "test": (20, 30)},
+    ]
+    monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
+    monkeypatch.setattr(probability_module, "HORIZON", 1)
+    monkeypatch.setattr(probability_module, "causal_matrix", lambda *args: np.ones((n, 1)))
+    monkeypatch.setattr(probability_module, "vertical_labels", lambda *_args: np.ones(n))
+    monkeypatch.setattr(probability_module, "split_bounds", lambda _times: (0, 1, 2, n))
+    monkeypatch.setattr(probability_module, "make_folds", lambda *_args: (folds, None))
+    monkeypatch.setattr(probability_module, "purged_mask", lambda *_args: np.ones(n, dtype=bool))
+    monkeypatch.setattr(
+        probability_module, "_rows",
+        lambda *_args: (np.ones((100, 1)), np.tile([0.0, 1.0], 50)),
+    )
+    monkeypatch.setattr(probability_module, "_choose_method", lambda *_args: "platt")
+    monkeypatch.setattr(
+        probability_module, "_fit_pair",
+        lambda *_args: (lambda x: np.full(len(x), 0.7)),
+    )
+    thresholds = iter((0.6, 0.8))
+    monkeypatch.setattr(probability_module, "_choose_tau", lambda *_args: next(thresholds))
+
+    trades = probability_module.oos_trades(
+        times, values, values, values, close, values, "1m"
+    )
+
+    # The second fold's stricter threshold must not rewrite earlier OOS decisions.
+    assert len(trades) == 10
+    assert all(row["direction"] == "COMPRA" for row in trades)
+    assert all(row["time_ms"] < 10 * 60_000 for row in trades)
 
 
 def test_suggestion_is_not_the_certified_signal():
