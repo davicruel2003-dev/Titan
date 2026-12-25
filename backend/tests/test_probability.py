@@ -292,7 +292,7 @@ def test_empty_walkforward_metrics_keep_per_fold_threshold_schema():
 
 def test_holdout_predictions_stop_at_confirmation_boundary(monkeypatch):
     n = 10
-    times = np.arange(n, dtype=np.int64)
+    times = np.arange(n, dtype=np.int64) * DAY_MS
     X = np.arange(n, dtype=float).reshape(-1, 1)
     y = np.ones(n, dtype=float)
     masks = []
@@ -309,8 +309,9 @@ def test_holdout_predictions_stop_at_confirmation_boundary(monkeypatch):
     )
 
     probabilities, labels = probability_module._holdout_predictions(
-        X, y, times, dev_end=4, confirm_end=7, bar=1, method="platt"
+        X, y, times, dev_end=6 * DAY_MS, confirm_end=9 * DAY_MS, bar=DAY_MS, method="platt"
     )
 
-    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([4]))
+    assert np.array_equal(np.flatnonzero(masks[0]), np.array([0, 1]))
+    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([6]))
     assert len(probabilities) == len(labels) == 1
