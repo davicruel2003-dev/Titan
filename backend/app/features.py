@@ -82,6 +82,44 @@ def _rolling_min(x: np.ndarray, n: int) -> np.ndarray:
 
 
 def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
+    """Calcula features sem permitir que janelas atravessem lacunas de candles."""
+    arrays = []
+    try:
+        times = np.asarray(open_time_ms)
+        if times.ndim != 1 or times.dtype.kind not in "iu" or times.dtype.kind == "b":
+            raise ValueError("timestamps devem ser inteiros unidimensionais")
+        for values in (open_, high, low, close, volume):
+            arr = np.asarray(values, dtype=float)
+            if arr.ndim != 1 or len(arr) != len(times):
+                raise ValueError("OHLCV deve ser unidimensional e alinhado aos timestamps")
+            arrays.append(arr)
+        if len(times) < 2:
+            return _causal_matrix_contiguous(times, *arrays)
+        delta = np.diff(times.astype(np.int64))
+        if np.any(delta <= 0):
+            return np.full((len(times), len(NAMES)), np.nan)
+        cadence, counts = np.unique(delta, return_counts=True)
+        expected = int(cadence[np.flatnonzero(counts == counts.max())[0]])
+        if expected <= 0:
+            return np.full((len(times), len(NAMES)), np.nan)
+        breaks = np.flatnonzero(delta != expected) + 1
+        boundaries = np.concatenate(([0], breaks, [len(times)]))
+        result = np.full((len(times), len(NAMES)), np.nan)
+        for start, end in zip(boundaries[:-1], boundaries[1:]):
+            if end > start:
+                result[start:end] = _causal_matrix_contiguous(
+                    times[start:end], *(arr[start:end] for arr in arrays)
+                )
+        return result
+    except (TypeError, ValueError, OverflowError):
+        try:
+            size = len(open_time_ms)
+        except TypeError:
+            size = 0
+        return np.full((size, len(NAMES)), np.nan)
+
+
+def _causal_matrix_contiguous(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
     close = np.asarray(close, dtype=float)
     high = np.asarray(high, dtype=float)
     low = np.asarray(low, dtype=float)
