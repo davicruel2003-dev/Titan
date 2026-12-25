@@ -15,6 +15,7 @@ on:
     branches:
       - main
       - audit/candle-settlement-mainline-2026-12-21
+      - fix/atomic-paper-experimental-ledgers
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
