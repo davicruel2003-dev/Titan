@@ -162,5 +162,5 @@ def test_observation_without_entries_mode_and_concurrent_settlement(tmp_path):
     assert float(store.auto_account()["balance"]) == bal_before
     assert store.auto_trades() == []  # Executed trades strictly separated from observations
     rep = build_filter_monitor_report(store)
-    assert rep["before_filters"]["wins"] == 1 and rep["observation_only"]["wins"] == 1
+    assert rep["observation_only"]["wins"] == 1 and rep["after_filters"]["wins"] == 0
     store.close()
