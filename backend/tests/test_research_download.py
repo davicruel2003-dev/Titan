@@ -69,13 +69,13 @@ def test_requested_history_days_defaults_to_60(monkeypatch):
     assert download.requested_history_days() == 60
 
 
-@pytest.mark.parametrize("days", ["40", "60", "90"])
+@pytest.mark.parametrize("days", ["30", "40", "60", "90"])
 def test_requested_history_days_accepts_only_supported_windows(monkeypatch, days):
     monkeypatch.setenv("TITAN_RESEARCH_DAYS", days)
     assert download.requested_history_days() == int(days)
 
 
-@pytest.mark.parametrize("days", ["30", "120", "invalid", ""])
+@pytest.mark.parametrize("days", ["120", "invalid", ""])
 def test_requested_history_days_rejects_unsupported_windows(monkeypatch, days):
     monkeypatch.setenv("TITAN_RESEARCH_DAYS", days)
     with pytest.raises(ValueError, match="40, 60 ou 90"):
