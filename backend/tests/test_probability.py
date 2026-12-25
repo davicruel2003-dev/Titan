@@ -270,6 +270,26 @@ def test_walkforward_metrics_use_each_fold_threshold():
     assert result["threshold_mode"] == "por_fold"
 
 
+@pytest.mark.parametrize(
+    "prob,y,tau",
+    [
+        (np.array([0.9, 0.1]), np.array([1.0, 2.0]), 0.6),
+        (np.array([np.nan, 0.1]), np.array([1.0, 0.0]), 0.6),
+        (np.array([1.2, 0.1]), np.array([1.0, 0.0]), 0.6),
+        (np.array([0.9, 0.1]), np.array([1.0]), 0.6),
+        (np.array(["bad", "0.1"]), np.array([1.0, 0.0]), 0.6),
+        (np.array([0.9, 0.1]), np.array([1.0, 0.0]), 0.5),
+        (np.array([0.9, 0.1]), np.array([1.0, 0.0]), None),
+    ],
+)
+def test_holdout_suggestion_metrics_fail_closed_on_invalid_inputs(prob, y, tau):
+    result = probability_module.suggestion_record(prob, y, tau)
+    assert result["n"] == 0
+    assert result["hits"] == 0
+    assert result["hit_rate"] is None
+    assert result["threshold"] is None or result["threshold"] == tau
+
+
 def test_suggestion_is_not_the_certified_signal():
     strong = suggest(0.70, 0.55, 0.80)
     assert strong["suggestion"] == "COMPRA"
