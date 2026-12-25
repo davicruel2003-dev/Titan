@@ -107,3 +107,36 @@ def test_authenticated_sqlite_backup_download(tmp_path, monkeypatch):
                 restored.close()
     finally:
         source.close()
+
+def test_conflicting_duplicate_candle_is_audited_without_overwriting(tmp_path):
+    store = Store(tmp_path / "conflicts.db")
+    try:
+        first = check_integrity(
+            Candle(
+                "BTCUSDT.OTC", "1m", 1_700_000_040_000,
+                100.0, 101.0, 99.0, 100.5, 12.0,
+                "REST_HISTORICAL", 1_700_000_100_000,
+            )
+        )
+        conflicting = check_integrity(
+            Candle(
+                "BTCUSDT.OTC", "1m", 1_700_000_040_000,
+                100.0, 102.0, 99.0, 101.5, 14.0,
+                "LIVE_WS", 1_700_000_101_000,
+            )
+        )
+        assert store.insert_candle(first) is True
+        assert store.insert_candle(conflicting) is False
+
+        rows = store.candles("BTCUSDT.OTC", "1m")
+        assert len(rows) == 1
+        assert rows[0]["close"] == 100.5
+        audit = store._conn.execute(
+            "SELECT payload_json FROM audit WHERE kind='candle_content_conflict'"
+        ).fetchone()
+        assert audit is not None
+        assert "REST_HISTORICAL" in audit["payload_json"]
+        assert "LIVE_WS" in audit["payload_json"]
+    finally:
+        store.close()
+\n
