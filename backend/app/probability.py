@@ -333,11 +333,23 @@ def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
 
 
 def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
+    prob = np.asarray(prob, dtype=float)
+    y = np.asarray(y, dtype=float)
+    try:
+        tau = float(tau)
+    except (TypeError, ValueError, OverflowError):
+        tau = float("nan")
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        prob = np.array([], dtype=float)
+        y = np.array([], dtype=float)
+    valid = np.isfinite(prob) & (prob >= 0.0) & (prob <= 1.0)
+    valid &= np.isfinite(y) & np.isin(y, (0.0, 1.0))
+    valid &= np.isfinite(tau) and 0.5 < tau <= 1.0
     side_up = prob >= tau
     side_down = prob <= (1.0 - tau)
-    acted = (side_up | side_down) & np.isfinite(y) & np.isfinite(prob)
+    acted = valid & (side_up | side_down)
     n = int(acted.sum())
-    hits = int(np.sum((side_up & (y == 1) & acted) | (side_down & (y == 0) & acted)))
+    hits = int(np.sum(((side_up & (y == 1)) | (side_down & (y == 0))) & acted))
     interval = wilson_interval(hits, n) if n else None
     return {
         "n": n,
