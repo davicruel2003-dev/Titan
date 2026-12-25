@@ -711,26 +711,37 @@ class Hub:
             return
         self._last_live_score = time.monotonic()
         self._scored_tip[symbol] = tip
-        try:
-            frames = self._frames(symbol, "1m")
-            if len(frames) < 80:
-                return
-            row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get("1m") or {}
-            p_up = latest_probability(
-                np.array([c.open_time_ms for c in frames]),
-                np.array([c.open for c in frames]),
-                np.array([c.high for c in frames]),
-                np.array([c.low for c in frames]),
-                np.array([c.close for c in frames]),
-                np.array([c.volume for c in frames]),
-                row.get("method") or "platt",
-            )
-            key = (symbol, "1m")
-            self._live_p[key] = float(p_up)
-            self._live_p_at[key] = int(time.time() * 1000)
+        updated = False
+        # Cada timeframe usa seu próprio modelo e sua própria série agregada.
+        # Só publicar probabilidade ao vivo quando toda a cauda usada for LIVE_WS,
+        # contínua e íntegra; backfill ou mistura de origens não pode virar previsão.
+        for interval in ("1m", "5m", "15m"):
+            try:
+                frames = self._frames(symbol, interval)
+                if len(frames) < 80 or not has_live_contiguous_tail(frames, interval, 80):
+                    self._live_p.pop((symbol, interval), None)
+                    self._live_p_at.pop((symbol, interval), None)
+                    continue
+                row = ((self.probabilities.get("assets") or {}).get(symbol) or {}).get(interval) or {}
+                p_up = latest_probability(
+                    np.array([c.open_time_ms for c in frames]),
+                    np.array([c.open for c in frames]),
+                    np.array([c.high for c in frames]),
+                    np.array([c.low for c in frames]),
+                    np.array([c.close for c in frames]),
+                    np.array([c.volume for c in frames]),
+                    row.get("method") or "platt",
+                )
+                key = (symbol, interval)
+                self._live_p[key] = float(p_up)
+                self._live_p_at[key] = int(time.time() * 1000)
+                updated = True
+            except Exception:
+                # Falha isolada de um timeframe não invalida os demais.
+                self._live_p.pop((symbol, interval), None)
+                self._live_p_at.pop((symbol, interval), None)
+        if updated:
             self._prob_cache.clear()
-        except Exception:
-            return
 
     async def scan_forever(self) -> None:
         while not self._stop_scan:
