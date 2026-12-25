@@ -599,3 +599,35 @@ def test_walkforward_metrics_reject_non_vector_inputs():
             np.ones((2, 1)),
             np.full((2, 1), 0.6),
         )
+
+def test_fit_pair_returns_none_when_base_model_fit_fails(monkeypatch):
+    from sklearn import linear_model
+
+    class BrokenLogisticRegression:
+        def __init__(self, **_kwargs):
+            pass
+
+        def fit(self, *_args, **_kwargs):
+            raise ValueError("fit inválido")
+
+    monkeypatch.setattr(linear_model, "LogisticRegression", BrokenLogisticRegression)
+    x_train = np.arange(100, dtype=float).reshape(50, 2)
+    y_train = np.array([0, 1] * 25, dtype=float)
+    x_cal = np.empty((0, 2), dtype=float)
+    y_cal = np.empty((0,), dtype=float)
+    assert probability_module._fit_pair(
+        x_train, y_train, x_cal, y_cal, "platt"
+    ) is None
+
+
+def test_fit_pair_raw_fallback_handles_malformed_prediction_input():
+    x_train = np.arange(100, dtype=float).reshape(50, 2) / 100.0
+    y_train = np.array([0, 1] * 25, dtype=float)
+    x_cal = np.empty((0, 2), dtype=float)
+    y_cal = np.empty((0,), dtype=float)
+    apply = probability_module._fit_pair(
+        x_train, y_train, x_cal, y_cal, "platt"
+    )
+    assert apply is not None
+    assert np.all(apply(np.array([[np.nan, 1.0]])) == 0.5)
+    assert np.all(apply(np.ones((2, 3))) == 0.5)
