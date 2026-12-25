@@ -24,13 +24,13 @@ ALLOWED_HISTORY_DAYS = (30, 40, 60, 90)
 
 def requested_history_days() -> int:
     """Lê a janela da pesquisa sem permitir valores arbitrários no workflow."""
-    raw = os.environ.get("TITAN_RESEARCH_DAYS", "60").strip()
+    raw = os.environ.get("TITAN_RESEARCH_DAYS", "30").strip()
     try:
         days = int(raw)
     except ValueError as exc:
         raise ValueError("TITAN_RESEARCH_DAYS deve ser 30, 40, 60 ou 90") from exc
     if days not in ALLOWED_HISTORY_DAYS:
-        raise ValueError("TITAN_RESEARCH_DAYS deve ser 40, 60 ou 90")
+        raise ValueError("TITAN_RESEARCH_DAYS deve ser 30, 40, 60 ou 90")
     return days
 
 
