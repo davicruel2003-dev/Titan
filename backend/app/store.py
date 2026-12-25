@@ -1232,6 +1232,27 @@ class Store:
                     self._conn.rollback()
                     return None
                 trade = dict(row)
+                interval_ms = {
+                    "1m": 60_000,
+                    "5m": 300_000,
+                    "15m": 900_000,
+                    "30m": 1_800_000,
+                    "1h": 3_600_000,
+                }.get(str(trade.get("interval") or "").lower())
+                opened_at_ms = trade.get("opened_at_ms")
+                horizon = trade.get("horizon")
+                if (
+                    interval_ms is None
+                    or isinstance(opened_at_ms, bool)
+                    or not isinstance(opened_at_ms, Integral)
+                    or opened_at_ms < 0
+                    or isinstance(horizon, bool)
+                    or not isinstance(horizon, Integral)
+                    or horizon <= 0
+                    or opened_at_ms % 60_000 != 0
+                    or int(closed_at_ms) != opened_at_ms + horizon * interval_ms
+                ):
+                    raise RuntimeError("liquidação PAPER fora do vencimento exato da operação")
                 stake = stake_input
                 stored_stake = float(trade["stake"])
                 entry = float(trade["entry_close"])
