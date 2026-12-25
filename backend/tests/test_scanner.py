@@ -7,9 +7,48 @@ from fastapi.testclient import TestClient
 from app.auto_paper import UNCERTIFIED_LABEL
 from app.candles import Candle
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
-from app.scanner import PAUSE_MS, pause_until, trend_alignment
+from app.scanner import PAUSE_MS, _finite_probability, _finite_threshold, pause_until, trend_alignment
 from app.service import Hub
 from app.store import Store
+
+@__import__("pytest").mark.parametrize(
+    ("value", "expected"),
+    [
+        (0, 0.0),
+        (0.5, 0.5),
+        (1, 1.0),
+        ("0.75", 0.75),
+        (None, None),
+        (True, None),
+        ("inválido", None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (-0.01, None),
+        (1.01, None),
+    ],
+)
+def test_scanner_probability_input_is_finite_and_bounded(value, expected):
+    assert _finite_probability(value) == expected
+
+
+@__import__("pytest").mark.parametrize(
+    ("value", "expected"),
+    [
+        (0.51, 0.51),
+        (0.55, 0.55),
+        (1, 1.0),
+        (0.5, None),
+        (True, None),
+        (None, None),
+        ("inválido", None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (1.01, None),
+    ],
+)
+def test_scanner_threshold_input_is_finite_and_strictly_above_half(value, expected):
+    assert _finite_threshold(value) == expected
+
 
 PASSWORD = "titan-test-secret"
 
