@@ -224,29 +224,52 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
     if len(x_train) < 40 or len(np.unique(y_train)) < 2:
         return None
     base = LogisticRegression(max_iter=400, C=2.0)
-    base.fit(x_train, y_train.astype(int))
-    raw_cal = base.predict_proba(x_cal)[:, 1]
+    try:
+        base.fit(x_train, y_train.astype(int))
+        raw_cal = base.predict_proba(x_cal)[:, 1]
+    except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+        return None
+
+    def apply_raw(x):
+        try:
+            values = np.asarray(x, dtype=float)
+            if values.ndim != 2 or values.shape[1] != x_train.shape[1]:
+                return np.full(values.shape[0] if values.ndim else 0, 0.5)
+            predicted = base.predict_proba(values)[:, 1]
+            if not np.isfinite(predicted).all():
+                return np.full(len(values), 0.5)
+            return np.clip(predicted, 0.01, 0.99)
+        except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+            try:
+                size = len(x)
+            except TypeError:
+                size = 0
+            return np.full(size, 0.5)
+
     if method == "isotonic" and len(np.unique(y_cal)) > 1 and len(y_cal) >= 80:
-        iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
-        iso.fit(raw_cal, y_cal.astype(float))
+        try:
+            iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
+            iso.fit(raw_cal, y_cal.astype(float))
 
-        def apply(x):
-            return np.clip(iso.predict(base.predict_proba(x)[:, 1]), 0.0, 1.0)
+            def apply(x):
+                return np.clip(iso.predict(base.predict_proba(x)[:, 1]), 0.0, 1.0)
 
-        return apply
+            return apply
+        except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+            return apply_raw
     if len(np.unique(y_cal)) < 2 or len(y_cal) < 20:
-        def apply_raw(x):
-            return np.clip(base.predict_proba(x)[:, 1], 0.01, 0.99)
-
         return apply_raw
-    platt = LogisticRegression(max_iter=200, C=1.0)
-    platt.fit(raw_cal.reshape(-1, 1), y_cal.astype(int))
+    try:
+        platt = LogisticRegression(max_iter=200, C=1.0)
+        platt.fit(raw_cal.reshape(-1, 1), y_cal.astype(int))
 
-    def apply_platt(x):
-        raw = base.predict_proba(x)[:, 1].reshape(-1, 1)
-        return platt.predict_proba(raw)[:, 1]
+        def apply_platt(x):
+            raw = base.predict_proba(x)[:, 1].reshape(-1, 1)
+            return platt.predict_proba(raw)[:, 1]
 
-    return apply_platt
+        return apply_platt
+    except (ValueError, TypeError, FloatingPointError, ArithmeticError):
+        return apply_raw
 
 
 def _choose_method(x_train, y_train, x_cal, y_cal, x_tau, y_tau) -> str:
