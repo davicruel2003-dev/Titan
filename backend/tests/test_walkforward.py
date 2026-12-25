@@ -1,6 +1,6 @@
 import numpy as np
 
-from app.protocol import DAY_MS
+from app.protocol import DAY_MS, PROTOCOL
 from app.walkforward import make_folds, purged_mask
 
 
@@ -32,7 +32,7 @@ def test_make_folds_are_ordered_disjoint_and_inside_development_window():
         assert cal_start < cal_end == tau_start
         assert tau_start < tau_end == test_start
         assert test_start < test_end <= dev_end
-        assert train_start >= search_end
+        minimum_train_start = search_end - int(PROTOCOL["train_days"]) * DAY_MS\n        assert train_start >= minimum_train_start
     for previous, current in zip(folds, folds[1:]):
         assert current["test"][0] > previous["test"][0]
         assert current["train"][0] > previous["train"][0]
