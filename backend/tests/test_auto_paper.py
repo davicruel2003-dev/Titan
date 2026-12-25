@@ -976,6 +976,7 @@ def test_auto_settlement_rejects_nonfinite_or_invalid_values_without_mutation(tm
         {"closed_at_ms": float(opened_at + 60_000)},
         {"closed_at_ms": -1},
         {"trade_id": True},
+        {"audit_payload": {"metric": float("nan")}},
     ]
     for invalid in invalid_calls:
         args = dict(base, exit_close=110.0)
@@ -1039,6 +1040,15 @@ def test_store_rejects_invalid_open_trade_payloads_before_mutation(tmp_path):
             raise AssertionError(f"payload inválido aceito: {changes}")
         assert store.open_auto_trades() == []
         assert store.auto_account()["balance"] == 20.0
+
+    try:
+        store.add_auto_trade(valid, audit_payload={"metric": float("nan")})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("auditoria PAPER com NaN foi aceita")
+    assert store.open_auto_trades() == []
+    assert store.auto_account()["balance"] == 20.0
     store.close()
 
 
