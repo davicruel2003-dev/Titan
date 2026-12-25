@@ -104,3 +104,27 @@ def test_shadow_observation_accepts_receive_lag_boundaries():
             store, symbol="BTCUSDT.OTC", exit_candles=[candle], now_ms=60_000
         )
         assert count == 1
+
+
+
+def test_shadow_observation_rejects_non_finite_or_non_positive_close():
+    for close in (float("nan"), float("inf"), 0.0, -1.0):
+        store = MemoryStore([_obs()])
+        count = settle_due_filter_observations(
+            store, symbol="BTCUSDT.OTC", exit_candles=[_candle(close=close)], now_ms=60_000
+        )
+        assert count == 0
+        assert store.settled == []
+
+
+def test_shadow_observation_rejects_conflicting_candles_for_same_close():
+    store = MemoryStore([_obs()])
+    candles = [
+        _candle(close=101.0),
+        _candle(close=99.0),
+    ]
+    count = settle_due_filter_observations(
+        store, symbol="BTCUSDT.OTC", exit_candles=candles, now_ms=60_000
+    )
+    assert count == 0
+    assert store.settled == []
