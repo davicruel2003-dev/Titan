@@ -26,7 +26,7 @@ def make_folds(t0: int, dev_end: int, interval: str) -> tuple[list[dict], int]:
     step = int(PROTOCOL["step_days"]) * DAY_MS
     cursor = search_end + val_cal + val_tau
     folds = []
-    while cursor + test <= dev_end:
+    while cursor + test <= dev_end and cursor - val_tau - val_cal - train >= t0:
         folds.append(
             {
                 "train": (cursor - val_tau - val_cal - train, cursor - val_tau - val_cal),
