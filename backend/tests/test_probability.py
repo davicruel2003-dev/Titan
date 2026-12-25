@@ -454,3 +454,37 @@ def test_design_rejects_non_binary_labels_before_training():
 def test_design_rejects_misaligned_feature_and_label_shapes():
     with pytest.raises(ValueError, match="dimensões alinhadas"):
         probability_module._design(np.ones((3, 2)), np.ones(2))
+
+
+@pytest.mark.parametrize(
+    "x_train,y_train,x_cal,y_cal",
+    [
+        (np.ones((40, 2)), np.ones(39), np.ones((20, 2)), np.tile([0.0, 1.0], 10)),
+        (np.ones((40, 2)), np.tile([0.0, 1.0], 20), np.ones((20, 3)), np.tile([0.0, 1.0], 10)),
+        (np.ones((40, 2)), np.full(40, 2.0), np.ones((20, 2)), np.tile([0.0, 1.0], 10)),
+        (np.ones((40, 2)), np.tile([0.0, 1.0], 20), np.ones((20, 2)), np.full(20, np.nan)),
+        (np.ones((40, 0)), np.tile([0.0, 1.0], 20), np.ones((20, 0)), np.tile([0.0, 1.0], 10)),
+    ],
+)
+def test_fit_pair_rejects_malformed_or_invalid_training_data(x_train, y_train, x_cal, y_cal):
+    assert probability_module._fit_pair(x_train, y_train, x_cal, y_cal, "platt") is None
+
+
+def test_fit_pair_filters_invalid_rows_before_training():
+    rng = np.random.default_rng(17)
+    x_train = rng.normal(size=(100, 2))
+    y_train = np.tile([0.0, 1.0], 50)
+    x_train[0, 0] = np.nan
+    y_train[1] = 2.0
+    x_cal = rng.normal(size=(40, 2))
+    y_cal = np.tile([0.0, 1.0], 20)
+    x_cal[0, 0] = np.inf
+    y_cal[1] = -1.0
+
+    apply = probability_module._fit_pair(x_train, y_train, x_cal, y_cal, "platt")
+
+    assert apply is not None
+    predictions = apply(np.ones((3, 2)))
+    assert predictions.shape == (3,)
+    assert np.isfinite(predictions).all()
+    assert ((predictions >= 0.0) & (predictions <= 1.0)).all()
