@@ -1077,7 +1077,7 @@ def test_scan_forever_runs_analysis_cycle_when_auto_is_disabled(tmp_path, monkey
 def test_live_probability_cache_is_cleared_when_history_becomes_insufficient(tmp_path, monkeypatch):
     store = Store(tmp_path / "live-probability-invalidation.db")
     hub = Hub(store)
-    symbol = "BTCUSDT.OTC"
+    symbol = "ADAUSDT.OTC"
     monkeypatch.setattr(store, "candle_tip", lambda *_args: (120, 1))
     monkeypatch.setattr(hub, "_frames", lambda *_args: [])
     hub._live_p.update({(symbol, interval): 0.7 for interval in ("1m", "5m", "15m")})
