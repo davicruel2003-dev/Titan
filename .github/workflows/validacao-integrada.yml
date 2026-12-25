@@ -18,7 +18,7 @@ on:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
