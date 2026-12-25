@@ -53,8 +53,97 @@ def load_limit() -> dict | None:
         return None
 
 
+def classify_directional_result(signal: str, market_outcome: str) -> str:
+    """Classifica a previsão separadamente do movimento bruto do preço."""
+    side = str(signal or "").strip().upper()
+    movement = str(market_outcome or "").strip().lower()
+    if side == "AGUARDAR":
+        return "SEM_SINAL"
+    if side not in ("COMPRA", "VENDA"):
+        return "NAO_AVALIAVEL"
+    if movement == "empate":
+        return "EMPATE"
+    if movement not in ("alta", "baixa"):
+        return "NAO_AVALIAVEL"
+    won = (side == "COMPRA" and movement == "alta") or (side == "VENDA" and movement == "baixa")
+    return "ACERTO" if won else "ERRO"
+
+
+def _record_directional_learning_sample(store, row: dict, directional_result: str) -> bool:
+    signal = str(row.get("signal") or "").upper()
+    if signal not in ("COMPRA", "VENDA") or directional_result not in ("ACERTO", "ERRO", "EMPATE"):
+        return False
+    entry = row.get("close_at_decision")
+    exit_close = row.get("close_at_horizon")
+    if entry is None or exit_close is None:
+        return False
+    try:
+        features = json.loads(row.get("features_json") or "{}")
+        if not isinstance(features, dict):
+            features = {}
+        return bool(store.add_learning_sample({
+            "trade_key": f"decision:{int(row['id'])}",
+            "recorded_at_ms": int(row.get("resolved_at_ms") or row.get("decided_at_ms") or 0),
+            "symbol": row["symbol"],
+            "expiry": str(row.get("interval") or "1m"),
+            "method": "decision_label_v1",
+            "direction": signal,
+            "result": {"ACERTO": "WIN", "ERRO": "LOSS", "EMPATE": "TIE"}[directional_result],
+            "regime": row.get("regime"),
+            "reason": row.get("justification"),
+            "features": features,
+            "entry_close": float(entry),
+            "exit_close": float(exit_close),
+        }))
+    except Exception as exc:
+        try:
+            store.audit("decision_learning_sample_error", {
+                "decision_id": int(row["id"]),
+                "symbol": row.get("symbol"),
+                "error": type(exc).__name__,
+            })
+        except Exception:
+            logging.getLogger("titan.feed").exception("failed to audit learning sample error")
+        return False
+
+
+def backfill_directional_results(store, limit: int = 10_000) -> dict:
+    """Completa rótulos de decisões já liquidadas sem reavaliar nem alterar seus preços."""
+    stats = {"scanned": 0, "classified": 0, "learning_samples": 0}
+    for row in store.unlabeled_resolved_decisions(limit=limit):
+        stats["scanned"] += 1
+        directional_result = classify_directional_result(
+            str(row.get("signal") or ""), str(row.get("outcome") or "")
+        )
+        if not store.set_directional_result(int(row["id"]), directional_result):
+            continue
+        stats["classified"] += 1
+        if _record_directional_learning_sample(store, row, directional_result):
+            stats["learning_samples"] += 1
+        try:
+            store.audit("decision_directional_backfill", {
+                "decision_id": int(row["id"]),
+                "symbol": row.get("symbol"),
+                "signal": row.get("signal"),
+                "market_outcome": row.get("outcome"),
+                "directional_result": directional_result,
+                "backfill": True,
+            })
+        except Exception:
+            logging.getLogger("titan.feed").exception("failed to audit directional backfill")
+    # Uma falha transitória ao gravar o sample não pode torná-lo irrecuperável:
+    # o rótulo direcional já persistido é consultado separadamente na próxima inicialização.
+    for row in store.unrecorded_directional_learning_decisions(limit=limit):
+        stats["scanned"] += 1
+        if _record_directional_learning_sample(
+            store, row, str(row.get("directional_result") or "")
+        ):
+            stats["learning_samples"] += 1
+    return stats
+
+
 def resolve_due_decisions(store, candle: Candle) -> int:
-    """Rotula previsões somente com candles M1 de entrada e saída nos horários exatos."""
+    """Rotula previsões com candles M1 exatos e registra separadamente o acerto direcional."""
     resolved = 0
     for row in store.pending_decisions(candle.symbol):
         interval_ms = INTERVAL_MS.get(str(row.get("interval") or ""))
@@ -72,20 +161,44 @@ def resolve_due_decisions(store, candle: Candle) -> int:
         ):
             continue
         due_at_ms = decision_close_at_ms + horizon * interval_ms
+        if int(candle.open_time_ms) + INTERVAL_MS["1m"] < due_at_ms:
+            continue
         exit_candle = store.candle_close_at(candle.symbol, due_at_ms)
         if exit_candle is None:
             continue
         exit_close = float(exit_candle["close"])
         signal = str(row.get("signal") or "").upper()
         if signal == "AGUARDAR":
-            outcome = "sem_sinal"
+            market_outcome = "sem_sinal"
         elif signal in ("COMPRA", "VENDA"):
-            outcome = "empate" if exit_close == float(entry) else (
+            market_outcome = "empate" if exit_close == float(entry) else (
                 "alta" if exit_close > float(entry) else "baixa"
             )
         else:
-            continue
-        store.resolve_decision(int(row["id"]), outcome, exit_close, due_at_ms)
+            market_outcome = "nao_avaliavel"
+        directional_result = classify_directional_result(signal, market_outcome)
+        store.resolve_decision(
+            int(row["id"]), market_outcome, exit_close, due_at_ms,
+            directional_result=directional_result,
+        )
+        learning_row = dict(row)
+        learning_row["close_at_horizon"] = exit_close
+        learning_row["resolved_at_ms"] = due_at_ms
+        _record_directional_learning_sample(store, learning_row, directional_result)
+        try:
+            store.audit("decision_directional_result", {
+                "decision_id": int(row["id"]),
+                "symbol": candle.symbol,
+                "signal": signal,
+                "market_outcome": market_outcome,
+                "directional_result": directional_result,
+                "entry_close": float(entry),
+                "exit_close": exit_close,
+                "entry_close_at_ms": decision_close_at_ms,
+                "resolved_at_ms": due_at_ms,
+            })
+        except Exception:
+            logging.getLogger("titan.feed").exception("failed to audit directional decision result")
         resolved += 1
     return resolved
 
@@ -99,6 +212,7 @@ def load_artifact() -> dict:
 class Hub:
     def __init__(self, store):
         self.store = store
+        self.directional_backfill = backfill_directional_results(self.store)
         self.artifact = load_artifact()
         self.probabilities = load_probabilities()
         self.limit = load_limit()
@@ -408,7 +522,7 @@ class Hub:
         if not self.auto.store.auto_enabled():
             return
         # Liquida operações paper abertas vencidas, mas NUNCA abre entradas por fora do scanner/protocolo
-        self.auto._settle_due(candle.symbol, candle.close, candle.received_at_ms, "1m")
+        self.auto._settle_due(candle.symbol, candle.received_at_ms, "1m")
         try:
             self.scanner.scan(self, candle.received_at_ms, force=True)
         except Exception:

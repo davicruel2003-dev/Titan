@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from .protocol import INTERVAL_MS
 from .safety import (
     ASSETS,
@@ -235,7 +237,7 @@ class AutoPaper:
     ) -> dict:
         if not self.store.auto_enabled():
             return {"settled": [], "opened": {"opened": False, "reason": "modo automático desligado"}}
-        settled = self._settle_due(symbol, entry_close, now_ms, interval)
+        settled = self._settle_due(symbol, now_ms, interval)
         opened = self._maybe_open(
             symbol=symbol,
             certified_signal=certified_signal,
@@ -275,6 +277,7 @@ class AutoPaper:
         meta_gate: dict | None = None,
         cert_lock: dict | None = None,
         sniper_gate: dict | None = None,
+        require_exact_entry: bool = False,
     ) -> dict:
         if not self.store.auto_enabled():
             return {"opened": False, "reason": "modo automático desligado"}
@@ -369,6 +372,23 @@ class AutoPaper:
         if not fresh or not complete or source not in CANDLE_SOURCES or entry_close is None:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "dados atrasados ou indisponíveis", "source": source})
             return {"opened": False, "reason": "dados atrasados ou indisponíveis"}
+        if require_exact_entry:
+            entry_close_at_ms = int(now_ms)
+            entry_candle = (
+                self.store.candle_close_at(symbol, entry_close_at_ms)
+                if entry_close_at_ms > 0 and entry_close_at_ms % 60_000 == 0
+                else None
+            )
+            if entry_candle is None or not math.isclose(
+                float(entry_candle["close"]), float(entry_close), rel_tol=1e-10, abs_tol=1e-12
+            ):
+                self.store.audit("auto_skip", {
+                    "symbol": symbol,
+                    "reason": "candle M1 fechado de entrada ausente ou preço divergente",
+                    "entry_close_at_ms": entry_close_at_ms,
+                    "paper_only": True,
+                })
+                return {"opened": False, "reason": "candle M1 fechado de entrada ausente ou preço divergente"}
         if not certified and not has_live_probability:
             self.store.audit("auto_skip", {"symbol": symbol, "reason": "sem probabilidade ao vivo"})
             return {"opened": False, "reason": "sem probabilidade ao vivo"}
@@ -452,19 +472,57 @@ class AutoPaper:
         )
         return {"opened": True, "trade_id": trade_id, "label": label, "stake": FIXED_STAKE, "direction": direction}
 
-    def _settle_due(self, symbol: str, exit_close: float | None, now_ms: int, interval: str) -> list[dict]:
-        if not self.store.auto_enabled() or exit_close is None:
+    def _settle_due(self, symbol: str, now_ms: int, interval: str) -> list[dict]:
+        """Liquida somente com candles M1 íntegros nos timestamps exatos de entrada e vencimento."""
+        if not self.store.auto_enabled():
             return []
-        bar = INTERVAL_MS.get(interval, 60_000)
         done = []
         for trade in self.store.open_auto_trades():
             if trade["symbol"] != symbol:
                 continue
-            trade_bar = INTERVAL_MS.get(trade.get("interval") or interval, bar)
-            due = int(trade["opened_at_ms"]) + int(trade["horizon"]) * trade_bar
-            if now_ms < due:
+            trade_interval = str(trade.get("interval") or interval)
+            trade_bar = INTERVAL_MS.get(trade_interval)
+            horizon = int(trade.get("horizon") or 0)
+            entry_at_ms = int(trade.get("opened_at_ms") or 0)
+            if trade_bar is None or horizon <= 0 or entry_at_ms <= 0:
+                self.store.audit("auto_settlement_pending_invalid_schedule", {
+                    "trade_id": int(trade["id"]), "symbol": symbol,
+                    "interval": trade_interval, "horizon": horizon,
+                })
                 continue
-            done.append(self._settle_one(trade, float(exit_close), now_ms))
+            if entry_at_ms % 60_000 != 0:
+                self.store.audit("auto_settlement_pending_unanchored_entry", {
+                    "trade_id": int(trade["id"]), "symbol": symbol,
+                    "opened_at_ms": entry_at_ms,
+                })
+                continue
+            due_at_ms = entry_at_ms + horizon * trade_bar
+            if int(now_ms) < due_at_ms:
+                continue
+            entry_candle = self.store.candle_close_at(symbol, entry_at_ms)
+            if entry_candle is None or not math.isclose(
+                float(entry_candle["close"]), float(trade["entry_close"]), rel_tol=1e-10, abs_tol=1e-12
+            ):
+                self.store.audit("auto_settlement_pending_entry_candle_missing", {
+                    "trade_id": int(trade["id"]), "symbol": symbol,
+                    "entry_close_at_ms": entry_at_ms,
+                })
+                continue
+            exit_candle = self.store.candle_close_at(symbol, due_at_ms)
+            if exit_candle is None:
+                self.store.audit("auto_settlement_pending_expiry_candle_missing", {
+                    "trade_id": int(trade["id"]), "symbol": symbol,
+                    "due_at_ms": due_at_ms,
+                })
+                continue
+            exit_close = float(exit_candle["close"])
+            if not math.isfinite(exit_close) or exit_close <= 0.0:
+                self.store.audit("auto_settlement_pending_invalid_expiry_price", {
+                    "trade_id": int(trade["id"]), "symbol": symbol,
+                    "due_at_ms": due_at_ms,
+                })
+                continue
+            done.append(self._settle_one(trade, exit_close, due_at_ms))
         return done
 
     def _settle_one(self, trade: dict, exit_close: float, now_ms: int) -> dict:

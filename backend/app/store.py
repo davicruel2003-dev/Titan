@@ -66,6 +66,7 @@ class Store:
               votes_json TEXT NOT NULL,
               provenance TEXT NOT NULL,
               outcome TEXT,
+              directional_result TEXT,
               resolved_at_ms INTEGER,
               close_at_decision REAL,
               close_at_horizon REAL
@@ -289,6 +290,15 @@ class Store:
         )
         self._conn.commit()
         self._session_columns()
+        self._decision_columns()
+
+    def _decision_columns(self) -> None:
+        """Migra o rótulo direcional sem alterar o resultado de movimento já armazenado."""
+        with self._lock:
+            columns = {info["name"] for info in self._conn.execute("PRAGMA table_info(decisions)")}
+            if "directional_result" not in columns:
+                self._conn.execute("ALTER TABLE decisions ADD COLUMN directional_result TEXT")
+            self._conn.commit()
 
     def _session_columns(self) -> None:
         for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
@@ -457,15 +467,46 @@ class Store:
             self._conn.commit()
             return int(cur.lastrowid)
 
-    def resolve_decision(self, decision_id: int, outcome: str, close_at_horizon: float, resolved_at_ms: int) -> None:
+    def unlabeled_resolved_decisions(self, limit: int = 10_000) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM decisions
+                   WHERE directional_result IS NULL
+                     AND outcome IS NOT NULL AND outcome <> 'pending'
+                   ORDER BY id LIMIT ?""",
+                (max(1, min(int(limit), 100_000)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_directional_result(self, decision_id: int, directional_result: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                """UPDATE decisions SET directional_result=?
+                   WHERE id=? AND directional_result IS NULL
+                     AND outcome IS NOT NULL AND outcome <> 'pending'""",
+                (directional_result, int(decision_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def resolve_decision(
+        self,
+        decision_id: int,
+        outcome: str,
+        close_at_horizon: float,
+        resolved_at_ms: int,
+        directional_result: str | None = None,
+    ) -> None:
         with self._lock:
             row = self._conn.execute("SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)).fetchone()
             if row is None:
                 raise SafetyError("decisão inexistente")
             before = (row["features_json"], row["votes_json"])
             self._conn.execute(
-                """UPDATE decisions SET outcome=?, resolved_at_ms=?, close_at_horizon=? WHERE id=?""",
-                (outcome, resolved_at_ms, close_at_horizon, decision_id),
+                """UPDATE decisions
+                   SET outcome=?, directional_result=?, resolved_at_ms=?, close_at_horizon=?
+                   WHERE id=? AND outcome='pending'""",
+                (outcome, directional_result, resolved_at_ms, close_at_horizon, decision_id),
             )
             after = self._conn.execute(
                 "SELECT features_json, votes_json FROM decisions WHERE id=?", (decision_id,)
@@ -585,6 +626,24 @@ class Store:
                 (str(symbol), int(close_at_ms)),
             ).fetchone()
         return None if row is None else dict(row)
+
+    def unrecorded_directional_learning_decisions(self, limit: int = 10_000) -> list[dict]:
+        """Recupera rótulos direcionais cujo sample ainda não foi persistido."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT d.* FROM decisions AS d
+                   WHERE d.directional_result IN ('ACERTO', 'ERRO', 'EMPATE')
+                     AND d.signal IN ('COMPRA', 'VENDA')
+                     AND d.close_at_decision IS NOT NULL
+                     AND d.close_at_horizon IS NOT NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM learning_samples AS s
+                         WHERE s.trade_key = 'decision:' || d.id
+                     )
+                   ORDER BY d.id LIMIT ?""",
+                (max(1, min(int(limit), 100_000)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def add_learning_sample(self, row: dict) -> bool:
         features = row.get("features") if isinstance(row.get("features"), str) else json.dumps(row.get("features") or {}, ensure_ascii=False, default=str)

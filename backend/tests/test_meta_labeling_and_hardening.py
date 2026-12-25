@@ -35,8 +35,12 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15) -> list[Candle]:
-    start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
+def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15, end_at_ms: int | None = None) -> list[Candle]:
+    if end_at_ms is None:
+        start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
+    else:
+        end_at_ms = int(end_at_ms) - (int(end_at_ms) % step_ms)
+        start = end_at_ms - len(closes) * step_ms
     out = []
     for i, c in enumerate(closes):
         o = closes[i - 1] if i > 0 else c - 0.1
@@ -150,7 +154,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
     hub = Hub(Store(tmp_path / "closed.db"))
     hub.auto.set_enabled(True)
     hub.auto.set_portfolio_mode(PORTFOLIO_MODE_3)
-    now = 1_700_100_000_000
+    now = 1_700_100_000_000 - (1_700_100_000_000 % 60_000)
 
     # Simula /symbols?slot=mybroker-8 marcando ASSETS[0] como marketClosed=True
     hub._apply_symbols_meta({
@@ -182,7 +186,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)]):
+        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)], end_at_ms=now):
             hub.store.insert_candle(c)
         hub.last_rx[sym] = now
 
@@ -325,7 +329,17 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
 
     # Com ON + stop diário 3% atingido (perda de US$ 1 em US$ 20 = 5% >= 3%), _auto_consider NÃO abre operação
     hub.auto.set_enabled(True)
-    start = 1_700_000_000_000
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    hub.store.insert_candle(Candle(
+        symbol="EURUSD.OTC", interval="1m", open_time_ms=start - 60_000,
+        open=1.10, high=1.101, low=1.099, close=1.10, volume=1.0,
+        source="LIVE_WS", received_at_ms=start,
+    ))
+    hub.store.insert_candle(Candle(
+        symbol="EURUSD.OTC", interval="1m", open_time_ms=start,
+        open=1.05, high=1.051, low=1.049, close=1.05, volume=1.0,
+        source="LIVE_WS", received_at_ms=start + 60_000,
+    ))
     hub.auto.on_candle(
         symbol="EURUSD.OTC",
         certified_signal="AGUARDAR",

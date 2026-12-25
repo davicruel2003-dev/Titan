@@ -19,8 +19,10 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _rising(store, symbol, n=120):
-    start = 1_700_000_000_000 - (1_700_000_000_000 % 300_000)
+def _rising(store, symbol, n=120, end_at_ms=None):
+    end_at_ms = int(end_at_ms or 1_700_000_000_000)
+    end_at_ms -= end_at_ms % 60_000
+    start = end_at_ms - n * 60_000
     for i in range(n):
         close = 100 + i * 0.4
         store.insert_candle(
@@ -85,9 +87,9 @@ def test_trend_and_pause_rules():
 
 def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    now = 1_700_100_000_000
+    now = 1_700_100_000_000 - (1_700_100_000_000 % 60_000)
+    _rising(hub.store, "BTCUSDT.OTC", end_at_ms=now)
     hub.last_rx["BTCUSDT.OTC"] = now
     report = hub.scanner.scan(hub, now, force=True)
     opened = hub.store.open_auto_trades()
@@ -116,9 +118,9 @@ def test_qualified_asset_opens_fixed_stake_and_logs(tmp_path):
 
 def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    now = 1_700_100_000_000
+    now = 1_700_100_000_000 - (1_700_100_000_000 % 60_000)
+    _rising(hub.store, "BTCUSDT.OTC", end_at_ms=now)
     hub.last_rx["BTCUSDT.OTC"] = now
     hub.probability_panel = _panel("BTCUSDT.OTC", p_high=0.40)
     report = hub.scanner.scan(hub, now, force=True)
@@ -139,10 +141,15 @@ def test_below_threshold_flat_trend_and_stale_feed_wait(tmp_path):
 
 def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
     hub = _hub(tmp_path)
-    _rising(hub.store, "BTCUSDT.OTC")
     hub.auto.set_enabled(True)
-    start = 1_700_000_000_000
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
     for i in range(3):
+        entry_at = start + i * 120_000
+        hub.store.insert_candle(Candle(
+            symbol="BTCUSDT.OTC", interval="1m", open_time_ms=entry_at - 60_000,
+            open=100.0, high=100.2, low=99.8, close=100.0, volume=1.0,
+            source="LIVE_WS", received_at_ms=entry_at,
+        ))
         opened = hub.auto.on_candle(
             symbol="BTCUSDT.OTC",
             certified_signal="AGUARDAR",
@@ -151,7 +158,7 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
             fresh=True,
             source="LIVE_WS",
             entry_close=100.0,
-            now_ms=start + i * 120_000,
+            now_ms=entry_at,
             interval="1m",
             horizon=1,
             complete=True,
@@ -159,6 +166,12 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
         )
         assert opened["opened"]["opened"] is True
         assert opened["opened"]["stake"] == 1.0
+        due_at = entry_at + 60_000
+        hub.store.insert_candle(Candle(
+            symbol="BTCUSDT.OTC", interval="1m", open_time_ms=due_at - 60_000,
+            open=90.0, high=90.2, low=89.8, close=90.0, volume=1.0,
+            source="LIVE_WS", received_at_ms=due_at,
+        ))
         settled = hub.auto.on_candle(
             symbol="BTCUSDT.OTC",
             certified_signal="AGUARDAR",
@@ -167,12 +180,13 @@ def test_three_losses_pause_then_resume_without_raising_stake(tmp_path):
             fresh=True,
             source="LIVE_WS",
             entry_close=90.0,
-            now_ms=start + i * 120_000 + 60_000,
+            now_ms=due_at,
             has_live_probability=True,
         )
         assert settled["settled"][0]["result"] == "LOSS"
     assert hub.auto.store.auto_account()["stake"] == 1.0
     last_loss = start + 2 * 120_000 + 60_000
+    _rising(hub.store, "BTCUSDT.OTC", end_at_ms=last_loss)
     hub.last_rx["BTCUSDT.OTC"] = last_loss + 1000
     paused = hub.scanner.scan(hub, last_loss + 1000, force=True)
     btc = next(row for row in paused["ranked"] if row["symbol"] == "BTCUSDT.OTC")

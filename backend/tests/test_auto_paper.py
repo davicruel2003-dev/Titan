@@ -6,6 +6,7 @@ import os
 from fastapi.testclient import TestClient
 
 from app.auto_paper import UNCERTIFIED_LABEL, AutoPaper, choose_direction
+from app.candles import Candle, check_integrity
 from app.main import build_app
 from app.safety import (
     EXTERNAL_FALLBACKS_DISABLED,
@@ -30,6 +31,20 @@ def _book(tmp_path):
     return store, AutoPaper(store)
 
 
+def _seed_close(auto, symbol, close_at_ms, price):
+    open_time_ms = int(close_at_ms) - 60_000
+    candle = check_integrity(Candle(
+        symbol=symbol, interval="1m", open_time_ms=open_time_ms,
+        open=price, high=price + 0.1, low=price - 0.1, close=price,
+        volume=1.0, source="LIVE_WS", received_at_ms=int(close_at_ms),
+    ))
+    existing = auto.store.candle_close_at(symbol, int(close_at_ms))
+    if existing is None:
+        assert auto.store.insert_candle(candle)
+    else:
+        assert abs(float(existing["close"]) - float(price)) < 1e-9
+
+
 def _open(auto, **overrides):
     payload = dict(
         symbol="BTCUSDT.OTC",
@@ -46,6 +61,8 @@ def _open(auto, **overrides):
         has_live_probability=True,
     )
     payload.update(overrides)
+    payload["now_ms"] = int(payload["now_ms"]) - (int(payload["now_ms"]) % 60_000)
+    _seed_close(auto, payload["symbol"], payload["now_ms"], payload["entry_close"])
     return auto.on_candle(**payload)
 
 
@@ -108,6 +125,7 @@ def test_stake_stays_fixed_after_loss(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
     _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
+    _seed_close(auto, "BTCUSDT.OTC", 1_700_000_000_000 - (1_700_000_000_000 % 60_000) + 60_000, 90.0)
     settled = auto.on_candle(
         symbol="BTCUSDT.OTC",
         certified_signal="AGUARDAR",
@@ -129,6 +147,7 @@ def test_stake_stays_fixed_after_loss(tmp_path):
     second = store.open_auto_trades()[0]
     assert second["stake"] == 1.0
     assert second["label"] == UNCERTIFIED_LABEL
+    _seed_close(auto, "BTCUSDT.OTC", 1_700_000_000_000 - (1_700_000_000_000 % 60_000) + 180_000, 80.0)
     won = auto.on_candle(
         symbol="BTCUSDT.OTC",
         certified_signal="AGUARDAR",
@@ -199,6 +218,7 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
     # Open and settle one WIN while ON -> balance 20.80
     first = _open(auto, symbol="BTCUSDT.OTC", suggestion="COMPRA", entry_close=100.0, now_ms=1_700_000_000_000)
     assert first["opened"]["opened"] is True
+    _seed_close(auto, "BTCUSDT.OTC", 1_700_000_000_000 - (1_700_000_000_000 % 60_000) + 60_000, 110.0)
     win = auto.on_candle(
         symbol="BTCUSDT.OTC",
         certified_signal="AGUARDAR",
@@ -272,7 +292,7 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
             "signal_source": "suggestion",
         }
     )
-    assert auto._settle_due("BTCUSDT.OTC", 50.0, 1_700_000_900_000, "1m") == []
+    assert auto._settle_due("BTCUSDT.OTC", 1_700_000_900_000, "1m") == []
     res_still_off = _open(auto, symbol="BTCUSDT.OTC", entry_close=150.0, now_ms=1_700_000_960_000)
     assert res_still_off["settled"] == []
     assert res_still_off["opened"]["opened"] is False

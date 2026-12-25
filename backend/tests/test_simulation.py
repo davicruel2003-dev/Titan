@@ -5,7 +5,7 @@ import base64
 from fastapi.testclient import TestClient
 
 from app.auto_paper import UNCERTIFIED_LABEL, AutoPaper
-from app.candles import Candle
+from app.candles import Candle, check_integrity
 from app.main import build_app
 from app.probability import evaluate_frame, oos_trades
 from app.safety import LIVE_EXECUTION, PAPER_ONLY, REAL_ORDERS, safety_snapshot
@@ -38,6 +38,17 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
     store = Store(tmp_path / "auto.db")
     auto = AutoPaper(store)
     auto.set_enabled(True)
+    start = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
+    entry = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start - 60_000,
+        100.0, 100.2, 99.8, 100.0, 1.0, "LIVE_WS", start,
+    ))
+    expiry = check_integrity(Candle(
+        "BTCUSDT.OTC", "1m", start,
+        110.0, 110.2, 109.8, 110.0, 1.0, "LIVE_WS", start + 60_000,
+    ))
+    assert store.insert_candle(entry)
+    assert store.insert_candle(expiry)
     auto.on_candle(
         symbol="BTCUSDT.OTC",
         certified_signal="AGUARDAR",
@@ -46,7 +57,7 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
         fresh=True,
         source="LIVE_WS",
         entry_close=100.0,
-        now_ms=1_700_000_000_000,
+        now_ms=start,
         interval="1m",
         horizon=1,
         complete=True,
@@ -60,7 +71,7 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
         fresh=True,
         source="LIVE_WS",
         entry_close=110.0,
-        now_ms=1_700_000_060_000,
+        now_ms=start + 60_000,
         has_live_probability=True,
     )
     report = build_simulation(store, 0.80, {"assets": {}})
