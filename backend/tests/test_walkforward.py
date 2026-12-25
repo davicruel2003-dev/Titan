@@ -79,3 +79,40 @@ def test_freeze_on_prefix_uses_only_pre_end_purged_validation(monkeypatch):
     assert np.flatnonzero(seen["cal"]).tolist() == [1]
     # A label ending exactly at end_ms is purged; no confirm/promotion row is used.
     assert np.flatnonzero(seen["tau"]).tolist() == [2]
+
+ 
+ 
+def test_apply_frozen_purges_labels_reaching_past_evaluation_end(monkeypatch):
+    import app.walkforward as walkforward
+
+    seen = {}
+
+    def fake_chair(*_args, **_kwargs):
+        return {"signal": np.array(["COMPRA"] * 5)}
+
+    def fake_score(_signals, _labels, mask):
+        seen["mask"] = mask.copy()
+        return {"n": int(mask.sum())}
+
+    monkeypatch.setattr(walkforward, "chair_arrays", fake_chair)
+    monkeypatch.setattr(walkforward, "score_signals", fake_score)
+
+    times = np.array([0, 60_000, 120_000, 180_000, 240_000], dtype=np.int64)
+    labels = np.ones(5, dtype=float)
+    frozen = {
+        "weights": np.ones(3, dtype=float),
+        "tau": 0.6,
+        "interval": "1m",
+        "horizon": 2,
+    }
+
+    result = walkforward.apply_frozen(
+        np.zeros((5, 3)), np.full((5, 3), 0.5), labels, times,
+        start_ms=0, end_ms=180_000, frozen=frozen, names=["A", "B", "C"],
+    )
+
+    # t=0 and t=1m resolve strictly before 3m; t=1m? expiry=3m exactly,
+    # so strict boundary purging keeps only t=0.
+    assert np.flatnonzero(seen["mask"]).tolist() == [0]
+    assert result["score"]["n"] == 1
+    assert len(result["signals"]) == 1
