@@ -1173,3 +1173,17 @@ def test_live_tick_keeps_missing_volume_unknown(tmp_path):
     assert len(received) == 1
     assert received[0]["volume"] is None
     store.close()
+
+def test_websocket_status_survives_audit_storage_failure(tmp_path, monkeypatch):
+    store = Store(tmp_path / "ws-status-audit.db")
+    hub = Hub(store)
+
+    def fail_audit(*args, **kwargs):
+        raise OSError("banco indisponível")
+
+    monkeypatch.setattr(store, "audit", fail_audit)
+
+    hub.on_status("RECONECTANDO")
+
+    assert hub.status == "RECONECTANDO"
+    store.close()
