@@ -55,6 +55,7 @@ class ExperimentalLedger:
         if not manual and (payout_profit_fraction is None or payout_profit_fraction <= 0):
             return {"opened": False, "reason": "sem payout hipotético — ledger experimental não liquida dinheiro"}
         account = self.store.experimental_account()
+        expected_account = dict(account)
         if account["stake"] > FIXED_STAKE + 1e-9:
             raise MartingaleBlocked("stake experimental acima do valor fixo")
         if abs(float(account["stake"]) - FIXED_STAKE) > 1e-6:
@@ -80,6 +81,7 @@ class ExperimentalLedger:
             },
             account,
             {"trade_id": None, "symbol": symbol, "direction": direction, "stake": FIXED_STAKE},
+            expected_account=expected_account,
         )
         if abs(self.store.account()["balance"] - paper_before) > 1e-9:
             raise RuntimeError("ledger experimental alterou o paper certificado")
@@ -87,6 +89,7 @@ class ExperimentalLedger:
 
     def settle(self, trade: dict, exit_close: float, now_ms: int) -> dict:
         account = self.store.experimental_account()
+        expected_account = dict(account)
         if float(account["stake"]) > FIXED_STAKE + 1e-9:
             raise MartingaleBlocked("stake experimental subiu")
         entry = float(trade["entry_close"])
@@ -118,6 +121,7 @@ class ExperimentalLedger:
         self.store.settle_experimental_trade_atomic(
             int(trade["id"]), result, pnl, float(account["balance"]), now_ms, account,
             {"trade_id": int(trade["id"]), "result": result, "pnl": pnl},
+            expected_account=expected_account,
         )
         if abs(self.store.account()["balance"] - paper_before) > 1e-9:
             raise RuntimeError("liquidação experimental alterou o paper certificado")
