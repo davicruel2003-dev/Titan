@@ -1074,6 +1074,43 @@ def test_scan_forever_runs_analysis_cycle_when_auto_is_disabled(tmp_path, monkey
     store.close()
 
 
+def test_live_probability_scoring_passes_each_timeframe_bar_duration(tmp_path, monkeypatch):
+    import app.service as service_module
+    from app.protocol import INTERVAL_MS
+
+    store = Store(tmp_path / "live-timeframe-bars.db")
+    hub = Hub(store)
+    symbol = "ADAUSDT.OTC"
+    monkeypatch.setattr(store, "candle_tip", lambda *_args: (120, 1))
+    monkeypatch.setattr(service_module, "has_live_contiguous_tail", lambda *_args: True)
+    monkeypatch.setattr(hub, "_frames", lambda *_args: [
+        Candle(
+            symbol=symbol,
+            interval="1m",
+            open_time_ms=i * 60_000,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=10.0,
+            source="LIVE_WS",
+            received_at_ms=(i + 1) * 60_000,
+        )
+        for i in range(102)
+    ])
+    seen = []
+    def fake_latest(*args, **kwargs):
+        seen.append(kwargs["bar_ms"])
+        return 0.6
+    monkeypatch.setattr(service_module, "latest_probability", fake_latest)
+
+    hub._score_one_changed_asset()
+
+    assert seen == [INTERVAL_MS["1m"], INTERVAL_MS["5m"], INTERVAL_MS["15m"]]
+    assert all((symbol, interval) in hub._live_p for interval in ("1m", "5m", "15m"))
+    store.close()
+
+
 def test_live_probability_cache_is_cleared_when_history_becomes_insufficient(tmp_path, monkeypatch):
     store = Store(tmp_path / "live-probability-invalidation.db")
     hub = Hub(store)
