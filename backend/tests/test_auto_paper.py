@@ -1015,6 +1015,7 @@ def test_store_rejects_invalid_open_trade_payloads_before_mutation(tmp_path):
         "signal_source": "LIVE_WS",
     }
     invalid_cases = [
+        {"symbol": "UNSUPPORTED.PAIR"},
         {"direction": "AGUARDAR"},
         {"direction": "BUY"},
         {"interval": "2m"},
