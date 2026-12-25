@@ -491,8 +491,11 @@ def latest_probability(times, open_, high, low, close, volume, method: str = "pl
 
 
 def _acted_side(p_up: float, tau: float) -> str:
-    p_up = float(p_up)
-    tau = float(tau)
+    try:
+        p_up = float(p_up)
+        tau = float(tau)
+    except (TypeError, ValueError, OverflowError):
+        return "AGUARDAR"
     if not np.isfinite(p_up) or not 0.0 <= p_up <= 1.0 or not np.isfinite(tau) or not 0.5 < tau <= 1.0:
         return "AGUARDAR"
     p_down = 1.0 - p_up
