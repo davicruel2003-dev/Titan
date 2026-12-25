@@ -13,6 +13,7 @@ from app.probability import (
     calibrated_at,
     expected_value,
     monte_carlo,
+    MIN_LIVE_CALIBRATION_BARS,
     suggest,
     with_suggestion,
 )
@@ -157,3 +158,12 @@ def test_suggest_fails_closed_on_invalid_payout():
         assert result["certified"] is False
         assert result["p_up"] == pytest.approx(0.5)
         assert result["payout_profit_fraction"] is None
+
+
+def test_live_calibration_minimum_history_provides_80_prior_closed_labels():
+    assert MIN_LIVE_CALIBRATION_BARS == 102
+    for size, expected_minimum in ((MIN_LIVE_CALIBRATION_BARS - 1, False), (MIN_LIVE_CALIBRATION_BARS, True)):
+        X, y = _xy(n=size)
+        t = len(y) - 1
+        prior_closed = (np.arange(len(y)) + 1 < t) & np.isfinite(y) & np.isfinite(X).all(axis=1)
+        assert int(prior_closed.sum()) >= 80 is expected_minimum
