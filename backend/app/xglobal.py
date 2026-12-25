@@ -59,7 +59,9 @@ def parse_ws_message(raw: str) -> dict | None:
     if message.get("type") == "error":
         return {"kind": "error", "message": str(message.get("message") or "erro")}
     if message.get("event") == "symbol.price.update":
-        payload = message.get("payload") or {}
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            return {"kind": "error", "message": "payload de preço inválido"}
         pair = payload.get("pair")
         if pair not in ASSETS:
             return {"kind": "ignored", "reason": "ativo não autorizado", "pair": pair}
