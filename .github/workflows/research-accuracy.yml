@@ -9,9 +9,10 @@ on:
       history_days:
         description: "Dias históricos solicitados à XGlobal"
         required: true
-        default: "60"
+        default: "30"
         type: choice
         options:
+          - "30"
           - "40"
           - "60"
           - "90"
