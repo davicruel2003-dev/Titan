@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from numbers import Integral
 from urllib.parse import urlencode, urlparse
@@ -84,6 +85,20 @@ def parse_ws_message(raw: str) -> dict | None:
             }
         except (KeyError, TypeError, ValueError, OverflowError):
             return {"kind": "error", "message": "microbarra incompleta"}
+        prices = (micro["open"], micro["high"], micro["low"], micro["close"])
+        if not all(math.isfinite(value) and value > 0 for value in prices):
+            return {"kind": "error", "message": "microbarra com preço inválido"}
+        if (
+            micro["high"] < max(micro["open"], micro["close"], micro["low"])
+            or micro["low"] > min(micro["open"], micro["close"], micro["high"])
+        ):
+            return {"kind": "error", "message": "microbarra OHLC inconsistente"}
+        if micro["volume_present"] and (
+            micro["volume"] is None
+            or not math.isfinite(micro["volume"])
+            or micro["volume"] < 0
+        ):
+            return {"kind": "error", "message": "microbarra com volume inválido"}
         return micro
     return {"kind": "other"}
 
