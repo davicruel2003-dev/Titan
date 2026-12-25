@@ -173,7 +173,11 @@ def monte_carlo(
 
 
 def _design(X: np.ndarray, y: np.ndarray) -> np.ndarray:
-    usable = np.isfinite(X).all(axis=1) & np.isfinite(y)
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if X.ndim != 2 or y.ndim != 1 or X.shape[0] != y.shape[0]:
+        raise ValueError("X e y precisam ter dimensões alinhadas")
+    usable = np.isfinite(X).all(axis=1) & np.isfinite(y) & np.isin(y, (0.0, 1.0))
     return usable
 
 
