@@ -573,7 +573,6 @@ class Store:
         self.ensure_auto()
         self.ensure_experimental()
         payout = self.account().get("hypothetical_payout")
-
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -584,7 +583,9 @@ class Store:
                 if current_id is None:
                     pending = 0
                     for table in ("auto_trades", "paper_trades", "experimental_trades"):
-                        pending += int(self._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id IS NULL").fetchone()[0])
+                        pending += int(self._conn.execute(
+                            f"SELECT COUNT(*) FROM {table} WHERE session_id IS NULL"
+                        ).fetchone()[0])
                     if pending:
                         cur = self._conn.execute(
                             "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (0, NULL, 20)"
@@ -610,9 +611,15 @@ class Store:
                 self._conn.execute("UPDATE auto_mode SET enabled=0 WHERE id=1")
                 archived_id = None
                 if current_id is not None:
-                    self._conn.execute("UPDATE paper_sessions SET archived_at_ms=? WHERE id=?", (int(now_ms), current_id))
+                    self._conn.execute(
+                        "UPDATE paper_sessions SET archived_at_ms=? WHERE id=?",
+                        (int(now_ms), current_id),
+                    )
                     for table in ("auto_trades", "paper_trades", "experimental_trades", "auto_decisions"):
-                        self._conn.execute(f"UPDATE {table} SET session_id=? WHERE session_id IS NULL", (current_id,))
+                        self._conn.execute(
+                            f"UPDATE {table} SET session_id=? WHERE session_id IS NULL",
+                            (current_id,),
+                        )
                     archived_id = current_id
                 cur = self._conn.execute(
                     "INSERT INTO paper_sessions (started_at_ms, archived_at_ms, balance_start) VALUES (?, NULL, 20)",
@@ -647,19 +654,19 @@ class Store:
                     }, ensure_ascii=False)),
                 )
                 self._conn.commit()
-            self._remember_operar(False)
-            return {
-                "session_id": new_id,
-                "archived_session_id": archived_id,
-                "deleted": False,
-                "paper": self.account(),
-                "experimental": self.experimental_account(),
-                "auto": self.auto_account(),
-            }
-
             except Exception:
                 self._conn.rollback()
                 raise
+        self._remember_operar(False)
+        return {
+            "session_id": new_id,
+            "archived_session_id": archived_id,
+            "deleted": False,
+            "paper": self.account(),
+            "experimental": self.experimental_account(),
+            "auto": self.auto_account(),
+        }
+
     def all_decisions(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM decisions ORDER BY decided_at_ms, id").fetchall()
