@@ -934,3 +934,19 @@ def test_session_reset_rolls_back_all_state_when_audit_fails(tmp_path):
         assert store.recent_audit("auto_cancel_on_session_reset", limit=5) == []
         assert store.recent_audit("paper_session", limit=5) == []
         store.close()
+
+
+def test_auto_mode_commit_survives_legacy_flag_write_failure(tmp_path, monkeypatch):
+    store, auto = _book(tmp_path)
+
+    class UnwritableFlag:
+        def write_text(self, *args, **kwargs):
+            raise OSError("filesystem unavailable")
+
+    monkeypatch.setattr(store, "_operar_flag", lambda: UnwritableFlag())
+
+    state = auto.set_enabled(True)
+
+    assert state["enabled"] is True
+    assert store.auto_enabled() is True
+    assert store.recent_audit("auto_mode", limit=1)[0]["payload"]["enabled"] is True
