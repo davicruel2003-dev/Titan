@@ -144,7 +144,7 @@ def test_walk_forward_purges_test_labels_crossing_fold_end(monkeypatch):
     monkeypatch.setattr(walkforward, "score_signals", fake_score)
 
     times = np.array(
-        [3 * DAY_MS, 4 * DAY_MS, 6 * DAY_MS - 60_000, 6 * DAY_MS],
+        [3 * DAY_MS, 4 * DAY_MS, 6 * DAY_MS - 120_000, 6 * DAY_MS],
         dtype=np.int64,
     )
     dirs = np.zeros((4, 3), dtype=float)
@@ -153,5 +153,5 @@ def test_walk_forward_purges_test_labels_crossing_fold_end(monkeypatch):
 
     walkforward.walk_forward(dirs, probs, labels, times, "1m", horizon=1)
 
-    # The candle at 6d-1m resolves exactly at the fold end and is excluded.
+    # The candle at 6d-2m closes its one-bar horizon exactly at the fold end and is excluded.
     assert np.flatnonzero(seen["mask"]).tolist() == [0, 1]
