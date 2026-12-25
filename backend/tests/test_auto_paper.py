@@ -731,3 +731,32 @@ def test_auto_entry_rejects_invalid_explicit_entry_candle_timestamp(tmp_path):
     )
     assert opened["opened"] is False
     assert store.open_auto_trades() == []
+
+
+def test_auto_settlement_allows_m15_entry_at_real_m1_close_not_m15_boundary(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000  # M1-aligned, intentionally not M15-aligned
+    trade_id = store.add_auto_trade({
+        "symbol": "BTCUSDT.OTC",
+        "direction": "COMPRA",
+        "stake": 1.0,
+        "label": UNCERTIFIED_LABEL,
+        "certified": False,
+        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
+        "payout_rate": 0.8,
+        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+        "opened_at_ms": opened_at,
+        "horizon": 1,
+        "entry_close": 100.0,
+        "interval": "15m",
+        "signal_source": "suggestion",
+    })
+    assert trade_id is not None
+    due_at = opened_at + 900_000
+    settled = auto._settle_due(
+        "BTCUSDT.OTC", 101.0, due_at + 2_000, "1m",
+        candle_open_time_ms=due_at - 60_000, integrity_ok=True,
+    )
+    assert len(settled) == 1
+    assert settled[0]["result"] == "WIN"
