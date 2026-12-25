@@ -392,7 +392,7 @@ def test_oos_threshold_metrics_reject_neutral_threshold():
 
 @pytest.mark.parametrize(
     "probability,threshold",
-    [(0.99, 0.5), (0.01, 0.5), (float("nan"), 0.6), (1.1, 0.6)],
+    [(0.99, 0.5), (0.01, 0.5), (float("nan"), 0.6), (1.1, 0.6), (None, 0.6), ("inválido", 0.6), (0.7, None), (0.7, "inválido")],
 )
 def test_acted_side_fails_closed_on_invalid_or_neutral_inputs(probability, threshold):
     assert probability_module._acted_side(probability, threshold) == "AGUARDAR"
