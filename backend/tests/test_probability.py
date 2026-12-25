@@ -312,3 +312,30 @@ def test_calibration_purges_training_labels_that_cross_calibration_boundary(monk
 
     assert value == pytest.approx(0.6)
     assert captured["train_last"] + model.HORIZON < captured["cal_first"]
+
+
+def test_certification_lock_does_not_score_next_row_across_a_candle_gap():
+    from app.meta_labeling import evaluate_certification_lock
+
+    frames = []
+    for i in range(40):
+        ts = i * 60_000
+        if i >= 26:
+            ts += 60_000
+        close = 100.0 + i
+        frames.append({
+            "open_time_ms": ts,
+            "open": close - 0.2,
+            "high": close + 0.1,
+            "low": close - 0.3,
+            "close": close,
+        })
+
+    result = evaluate_certification_lock(
+        symbol="BTCUSDT.OTC",
+        timeframe="1m",
+        frames=frames,
+        payout=0.8,
+        min_samples=1,
+    )
+    assert result["backtest_samples"] == 22
