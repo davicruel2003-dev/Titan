@@ -33,7 +33,7 @@ def test_scanner_probability_input_is_finite_and_bounded(value, expected):
     assert _finite_probability(value) == expected
 
 
-@__import__("pytest").mark.parametrize(
+@pytest.mark.parametrize(
     ("value", "expected"),
     [
         (0.51, 0.51),
