@@ -448,7 +448,7 @@ def _empty(interval: str, reason: str) -> dict:
         "brier_oos": None,
         "reliability": [],
         "holdout_suggestions": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None, "threshold": FALLBACK_TAU},
-        "walkforward_suggestions": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None, "threshold": FALLBACK_TAU},
+        "walkforward_suggestions": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None, "threshold": None, "threshold_mode": "por_fold"},
         "oos_n": 0,
         "band": {"n": 0, "hits": 0, "hit_rate": None, "wilson95": None},
         "decision_time_ms": None,
