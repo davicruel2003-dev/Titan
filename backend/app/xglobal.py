@@ -82,7 +82,7 @@ def parse_ws_message(raw: str) -> dict | None:
                 "processed_at": payload.get("processedAt"),
                 "provider": payload.get("provider"),
             }
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return {"kind": "error", "message": "microbarra incompleta"}
         return micro
     return {"kind": "other"}
@@ -98,6 +98,8 @@ def subscribe_payload(symbol: str) -> str:
 
 
 def rest_candle(row: dict, symbol: str, interval: str, received_at_ms: int) -> Candle:
+    if not isinstance(row, dict):
+        raise ValueError("linha histórica inválida")
     candle = Candle(
         symbol=symbol,
         interval=interval,
@@ -148,7 +150,12 @@ async def fetch_candles(
         raise SafetyError("resposta de candles sem lista data")
     candles = []
     for row in rows:
-        candle = rest_candle(row, symbol, interval, received)
+        try:
+            candle = rest_candle(row, symbol, interval, received)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # Uma linha corrompida não deve derrubar todo o backfill;
+            # a linha é descartada e a lacuna permanece visível na série.
+            continue
         if candle.integrity_ok and candle.complete:
             candles.append(candle)
     candles.sort(key=lambda c: c.open_time_ms)
