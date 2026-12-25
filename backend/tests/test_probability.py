@@ -579,3 +579,23 @@ def test_reliability_excludes_invalid_rows_from_bins():
     )
     assert sum(row["n"] for row in rows) == 2
     assert sum(row["hits"] for row in rows) == 1
+
+def test_walkforward_metrics_fail_closed_on_unconvertible_arrays():
+    result = suggestion_record_by_threshold(
+        np.array(["inválido"]),
+        np.array([1.0]),
+        np.array([0.6]),
+    )
+    assert result["n"] == 0
+    assert result["hits"] == 0
+    assert result["hit_rate"] is None
+    assert result["threshold_mode"] == "por_fold"
+
+
+def test_walkforward_metrics_reject_non_vector_inputs():
+    with pytest.raises(ValueError, match="vetores"):
+        suggestion_record_by_threshold(
+            np.ones((2, 1)),
+            np.ones((2, 1)),
+            np.full((2, 1), 0.6),
+        )
