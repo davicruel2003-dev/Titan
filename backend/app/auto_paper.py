@@ -459,17 +459,8 @@ class AutoPaper:
                 "signal_source": origin,
             },
             max_assets_allowed=cap,
-        )
-        if trade_id is None:
-            return {"opened": False, "reason": "entrada recusada por revalidação atômica (modo, saldo, ativo ou limite)"}
-        if abs(float(self.store.account()["balance"]) - paper_before) > 1e-9:
-            raise RuntimeError("paper automático alterou o saldo do paper certificado")
-        if abs(float(self.store.experimental_account()["balance"]) - experimental_before) > 1e-9:
-            raise RuntimeError("paper automático alterou o ledger experimental")
-        self.store.audit(
-            "auto_open",
-            {
-                "trade_id": trade_id,
+            audit_payload={
+                "trade_id": None,
                 "symbol": symbol,
                 "direction": direction,
                 "stake": FIXED_STAKE,
@@ -481,6 +472,12 @@ class AutoPaper:
                 "payout_autenticado": PAYOUT_LABEL,
             },
         )
+        if trade_id is None:
+            return {"opened": False, "reason": "entrada recusada por revalidação atômica (modo, saldo, ativo ou limite)"}
+        if abs(float(self.store.account()["balance"]) - paper_before) > 1e-9:
+            raise RuntimeError("paper automático alterou o saldo do paper certificado")
+        if abs(float(self.store.experimental_account()["balance"]) - experimental_before) > 1e-9:
+            raise RuntimeError("paper automático alterou o ledger experimental")
         return {"opened": True, "trade_id": trade_id, "label": label, "stake": FIXED_STAKE, "direction": direction}
 
     def _settle_due(
