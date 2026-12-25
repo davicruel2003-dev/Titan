@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from numbers import Integral
 
 from .protocol import INTERVAL_MS
 from .safety import (
@@ -481,6 +482,14 @@ class AutoPaper:
             or not integrity_ok
         ):
             return []
+        if (
+            isinstance(candle_open_time_ms, bool)
+            or not isinstance(candle_open_time_ms, Integral)
+            or isinstance(now_ms, bool)
+            or not isinstance(now_ms, Integral)
+            or interval != "1m"
+        ):
+            return []
         try:
             exit_price = float(exit_close)
             candle_open = int(candle_open_time_ms)
@@ -488,11 +497,11 @@ class AutoPaper:
         except (TypeError, ValueError, OverflowError):
             return []
         if (
-            isinstance(candle_open_time_ms, bool)
-            or isinstance(now_ms, bool)
+            candle_open < 0
+            or candle_open % INTERVAL_MS["1m"] != 0
+            or observed_at < 0
             or not math.isfinite(exit_price)
             or exit_price <= 0
-            or interval != "1m"
         ):
             return []
         candle_close_at_ms = candle_open + INTERVAL_MS["1m"]
