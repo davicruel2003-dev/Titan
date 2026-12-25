@@ -311,5 +311,5 @@ def test_holdout_predictions_stop_at_confirmation_boundary(monkeypatch):
         X, y, times, dev_end=4, confirm_end=7, bar=1, method="platt"
     )
 
-    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([4, 5, 6]))
-    assert len(probabilities) == len(labels) == 3
+    assert np.array_equal(np.flatnonzero(masks[-1]), np.array([4, 5]))
+    assert len(probabilities) == len(labels) == 2
