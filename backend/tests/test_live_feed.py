@@ -314,7 +314,6 @@ def test_ws_parser_rejects_non_object_price_payloads_without_raising():
             "payload": payload,
         }))
         assert parsed == {"kind": "error", "message": "payload de preço inválido"}
-\n
 
 def test_ws_parser_rejects_numeric_overflow_without_raising():
     import json
@@ -344,4 +343,3 @@ def test_rest_candle_rejects_non_object_rows():
 
     with pytest.raises(ValueError, match="linha histórica inválida"):
         rest_candle([], "BTCUSDT.OTC", "1m", 1_700_000_101_000)
-\n
