@@ -1,0 +1,54 @@
+import pytest
+
+from app.store import Store
+
+
+def _row(**overrides):
+    row = {
+        "decided_at_ms": 60_000,
+        "bucket_ms": 60_000,
+        "symbol": "BTCUSDT.OTC",
+        "timeframe": "1m",
+        "direction": "COMPRA",
+        "stage": "OBSERVATION_ONLY",
+        "entry_close": 100.0,
+        "horizon": 1,
+        "due_at_ms": 120_000,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_store_rejects_non_finite_or_non_positive_shadow_entry_prices(tmp_path):
+    store = Store(tmp_path / "invalid-entry.sqlite3")
+    try:
+        for invalid_price in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0):
+            with pytest.raises(ValueError, match="preço de entrada"):
+                store.add_filter_observation(_row(entry_close=invalid_price))
+        assert store.filter_observations_with_count(limit=10) == ([], 0)
+    finally:
+        store.close()
+
+
+def test_store_rejects_non_finite_shadow_scores(tmp_path):
+    store = Store(tmp_path / "invalid-metrics.sqlite3")
+    try:
+        for field in ("meta_label_score", "mtf_score", "cert_expectancy"):
+            for invalid_value in (float("nan"), float("inf"), float("-inf")):
+                with pytest.raises(ValueError, match=field):
+                    store.add_filter_observation(_row(**{field: invalid_value}))
+        assert store.filter_observations_with_count(limit=10) == ([], 0)
+    finally:
+        store.close()
+
+
+def test_store_rejects_invalid_shadow_horizon_and_timestamps(tmp_path):
+    store = Store(tmp_path / "invalid-time.sqlite3")
+    try:
+        with pytest.raises(ValueError, match="timestamps e horizonte"):
+            store.add_filter_observation(_row(horizon=0))
+        with pytest.raises(ValueError, match="timestamps e horizonte"):
+            store.add_filter_observation(_row(due_at_ms=-1))
+        assert store.filter_observations_with_count(limit=10) == ([], 0)
+    finally:
+        store.close()
