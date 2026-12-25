@@ -48,6 +48,30 @@ def test_labels_require_contiguous_candles_across_the_full_horizon():
     assert np.isfinite(two_bars[2])
 
 
+def test_latest_probability_applies_timeframe_gap_validation(monkeypatch):
+    n = 110
+    times = np.arange(n, dtype=np.int64) * 60_000
+    times[55:] += 60_000
+    values = np.linspace(100.0, 110.0, n)
+    captured = {}
+    monkeypatch.setattr(
+        probability_module, "causal_matrix",
+        lambda *_args: np.ones((n, len(probability_module.FEATURE_INDEX))),
+    )
+    def capture(_X, y, _t, _method):
+        captured["labels"] = y.copy()
+        return 0.5
+    monkeypatch.setattr(probability_module, "calibrated_at", capture)
+
+    result = probability_module.latest_probability(
+        times, values, values, values, values, values, bar_ms=60_000
+    )
+
+    assert result == 0.5
+    assert np.isnan(captured["labels"][54])
+    assert np.isfinite(captured["labels"][55])
+
+
 def test_labels_reject_non_monotonic_or_duplicate_timestamps():
     close = np.array([100.0, 101.0, 102.0])
     duplicate = probability_module._labels_on_contiguous_bars(
