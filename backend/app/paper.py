@@ -103,7 +103,10 @@ class PaperEngine:
             return {"opened": False, "reason": block}
         payout = account["hypothetical_payout"]
         source = "HIPOTETICO" if payout is not None else "BLOQUEADO_SEM_PAYOUT"
-        trade_id = self.store.add_trade(
+        account["exposure"] = float(account["exposure"]) + stake
+        account["stake"] = stake
+        account["reserved"] = account["balance"] * float(PROTOCOL["reserve_fraction"])
+        trade_id = self.store.open_paper_trade_atomic(
             {
                 "decision_id": decision_id,
                 "symbol": symbol,
@@ -118,13 +121,11 @@ class PaperEngine:
                 "closed_at_ms": None,
                 "horizon": horizon,
                 "entry_close": entry_close,
-            }
+            },
+            account,
+            {"trade_id": None, "symbol": symbol, "direction": direction, "stake": stake, "payout_source": source},
         )
-        account["exposure"] = float(account["exposure"]) + stake
-        account["stake"] = stake
-        account["reserved"] = account["balance"] * float(PROTOCOL["reserve_fraction"])
-        self.store.save_account(account)
-        self.store.audit("paper_open", {"trade_id": trade_id, "symbol": symbol, "direction": direction, "stake": stake, "payout_source": source})
+        return {"opened": True, "trade_id": trade_id, "stake": stake, "payout_source": source}
         return {"opened": True, "trade_id": trade_id, "stake": stake, "payout_source": source}
 
     def settle(self, trade: dict, exit_close: float, now_ms: int, day_key: str) -> dict:
@@ -171,7 +172,8 @@ class PaperEngine:
             account["status"] = "PAUSA_DRAWDOWN"
         if float(account["balance"]) >= float(PROTOCOL["goal_stage1"]) and account["status"] == "ATIVA":
             account["status"] = "META_120_ATINGIDA"
-        self.store.save_account(account)
-        self.store.settle_trade(int(trade["id"]), result, pnl, float(account["balance"]), now_ms)
-        self.store.audit("paper_settle", {"trade_id": trade["id"], "result": result, "pnl": pnl, "hypothetical": trade["payout_source"] == "HIPOTETICO"})
+        self.store.settle_paper_trade_atomic(
+            int(trade["id"]), result, pnl, float(account["balance"]), now_ms, account,
+            {"trade_id": int(trade["id"]), "result": result, "pnl": pnl, "hypothetical": trade["payout_source"] == "HIPOTETICO"},
+        )
         return {"result": result, "pnl": pnl, "balance": account["balance"], "note": "PnL monetário só existe com payout hipotético marcado."}
