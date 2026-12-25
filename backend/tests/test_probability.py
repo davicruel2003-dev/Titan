@@ -76,7 +76,9 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
     monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
     monkeypatch.setattr(probability_module, "HORIZON", 1)
     monkeypatch.setattr(probability_module, "causal_matrix", lambda *args: np.ones((n, 1)))
-    monkeypatch.setattr(probability_module, "vertical_labels", lambda *_args: np.ones(n))
+    labels = np.ones(n, dtype=float)
+    labels[2] = np.nan
+    monkeypatch.setattr(probability_module, "vertical_labels", lambda *_args: labels)
     monkeypatch.setattr(probability_module, "split_bounds", lambda _times: (0, 1, 2, n))
     monkeypatch.setattr(probability_module, "make_folds", lambda *_args: (folds, None))
     monkeypatch.setattr(probability_module, "purged_mask", lambda *_args: np.ones(n, dtype=bool))
@@ -101,9 +103,10 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
 
     # The boundary candle is purged because its one-bar result closes at test_end.
     # The second fold threshold must not rewrite earlier OOS decisions.
-    assert len(trades) == 13
+    assert len(trades) == 12
     assert all(row["direction"] == "COMPRA" for row in trades)
     assert all(row["time_ms"] < 13 * 60_000 for row in trades)
+    assert all(row["time_ms"] != 2 * 60_000 for row in trades)
 
 
 
