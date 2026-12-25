@@ -156,3 +156,29 @@ def test_causal_features_reject_negative_volume_and_timestamp_overflow():
     huge_times[0] = np.iinfo(np.uint64).max
     overflow = causal_matrix(huge_times, open_, high, low, close, volume * 0 + 5.0)
     assert np.isnan(overflow).all()
+
+
+
+def test_causal_features_use_declared_timeframe_not_inferred_cadence():
+    n = 35
+    # Observações a cada 10 minutos, embora o timeframe esperado seja 5 minutos.
+    times = 1_700_000_000_000 + np.arange(n, dtype=np.int64) * 600_000
+    close = 100.0 + np.arange(n, dtype=float) * 0.1
+    open_ = close.copy()
+    high = close + 0.2
+    low = close - 0.2
+    volume = np.full(n, 5.0)
+
+    matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=300_000)
+
+    # Every interval is missing one 5-minute candle; no feature window may bridge it.
+    assert np.isnan(matrix[:, 0]).all()
+    assert np.isnan(matrix[:, 5]).all()
+
+
+def test_causal_features_reject_invalid_declared_timeframe():
+    times = np.array([0, 60_000, 120_000], dtype=np.int64)
+    values = np.array([100.0, 101.0, 102.0])
+    for bar_ms in (0, -1, 1.5, None, True):
+        matrix = causal_matrix(times, values, values, values, values, values, bar_ms=bar_ms)
+        assert np.isnan(matrix).all()
