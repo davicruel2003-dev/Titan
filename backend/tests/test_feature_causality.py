@@ -1,6 +1,6 @@
 import numpy as np
 
-from app.features import causal_matrix
+from app.features import causal_matrix, vertical_labels
 
 
 def test_causal_features_do_not_change_when_future_candles_change():
@@ -34,3 +34,18 @@ def test_causal_features_do_not_change_when_future_candles_change():
     assert np.allclose(
         baseline[:cut], changed[:cut], rtol=1e-12, atol=1e-12, equal_nan=True
     )
+
+
+
+def test_vertical_labels_reject_non_finite_and_non_positive_prices():
+    close = np.array([100.0, 101.0, np.nan, 103.0, 0.0, 105.0, np.inf, 107.0])
+    labels = vertical_labels(close, horizon=1)
+
+    assert labels[0] == 1.0
+    assert np.isnan(labels[1])
+    assert np.isnan(labels[2])
+    assert np.isnan(labels[3])
+    assert np.isnan(labels[4])
+    assert np.isnan(labels[5])
+    assert np.isnan(labels[6])
+    assert np.isnan(labels[7])
