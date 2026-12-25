@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.experimental import ExperimentalLedger
 from app.features import causal_matrix, vertical_labels
 from app.main import build_app
+from app.protocol import DAY_MS
 from app.paper import PaperEngine
 from app.probability import (
     calibrated_at,
