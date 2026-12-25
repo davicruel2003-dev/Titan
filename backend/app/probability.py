@@ -469,6 +469,8 @@ def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.nd
     if horizon <= 0 or bar_ms <= 0:
         raise ValueError("horizon e bar_ms precisam ser positivos")
     y = vertical_labels(close, horizon)
+    if len(times) > 1 and np.any(np.diff(times) <= 0):
+        return np.full(len(close), np.nan, dtype=float)
     if len(times) <= horizon:
         return y
     valid = np.ones(len(times) - horizon, dtype=bool)
