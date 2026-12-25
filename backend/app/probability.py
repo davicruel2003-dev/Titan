@@ -42,7 +42,15 @@ def expected_value(p_win: float, payout_profit_fraction: float) -> float:
 
 def suggest(p_up: float, threshold: float, payout_profit_fraction: float | None) -> dict:
     """Sugestão não certificada. O break-even, se houver payout, pode forçar AGUARDAR."""
-    p_up = float(min(1.0, max(0.0, p_up)))
+    try:
+        p_up = float(p_up)
+        threshold = float(threshold)
+    except (TypeError, ValueError, OverflowError):
+        p_up, threshold = 0.5, FALLBACK_TAU
+    if not np.isfinite(p_up) or not 0.0 <= p_up <= 1.0:
+        p_up = 0.5
+    if not np.isfinite(threshold) or not 0.5 <= threshold <= 1.0:
+        threshold = FALLBACK_TAU
     p_down = 1.0 - p_up
     if p_up >= threshold and p_up >= p_down:
         side, p_side = "COMPRA", p_up
