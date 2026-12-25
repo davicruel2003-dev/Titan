@@ -1027,3 +1027,25 @@ def test_live_probability_scoring_runs_with_auto_disabled(tmp_path, monkeypatch)
 
     assert scored == [True]
     store.close()
+
+
+def test_probability_panel_rejects_non_finite_live_probability(tmp_path):
+    import time
+    from app.safety import ASSETS
+
+    store = Store(tmp_path / "invalid-live-probability.db")
+    hub = Hub(store)
+    symbol = ASSETS[0]
+    hub.probabilities = {
+        "assets": {symbol: {"1m": {"p_up": 0.8, "threshold": 0.55}}},
+        "generated_at_ms": 1,
+    }
+    hub._live_p[(symbol, "1m")] = float("nan")
+    hub._live_p_at[(symbol, "1m")] = int(time.time() * 1000)
+
+    row = next(item for item in hub.probability_panel("1m")["rows"] if item["symbol"] == symbol)
+
+    assert row["live_probability"] is False
+    assert row["probability_source"] == "HISTORICA"
+    assert row["suggestion"] == "AGUARDAR"
+    store.close()
