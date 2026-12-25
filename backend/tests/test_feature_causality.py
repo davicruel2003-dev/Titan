@@ -49,3 +49,10 @@ def test_vertical_labels_reject_non_finite_and_non_positive_prices():
     assert np.isnan(labels[5])
     assert np.isnan(labels[6])
     assert np.isnan(labels[7])
+
+
+def test_vertical_labels_fail_closed_on_invalid_horizons():
+    close = np.array([100.0, 101.0, 102.0, 103.0])
+    for horizon in (0, -1, 1.5, None, True):
+        labels = vertical_labels(close, horizon=horizon)
+        assert np.isnan(labels).all()
