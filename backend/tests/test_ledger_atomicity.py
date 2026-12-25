@@ -147,6 +147,34 @@ def test_open_audit_records_the_committed_trade_id(tmp_path):
     assert audit["payload"]["trade_id"] == opened["trade_id"]
     experimental_store.close()
 
+
+def test_experimental_atomic_open_rejects_duplicate_symbol(tmp_path):
+    store = Store(tmp_path / "experimental-duplicate.db")
+    ledger = ExperimentalLedger(store)
+    opened = ledger.try_open(
+        symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )
+    assert opened["opened"] is True
+    expected = store.experimental_account()
+    with pytest.raises(RuntimeError, match="já existe sugestão experimental aberta"):
+        store.open_experimental_trade_atomic(
+            {
+                "symbol": "BTCUSDT.OTC", "direction": "VENDA", "stake": 0.4,
+                "payout_source": "MANUAL", "payout_rate": None, "result": None,
+                "pnl": None, "balance_after": None, "opened_at_ms": 1_700_000_100_000,
+                "closed_at_ms": None, "horizon": 1, "entry_close": 101.0, "interval": "1m",
+            },
+            dict(expected),
+            {"symbol": "BTCUSDT.OTC", "direction": "VENDA"},
+            expected_account=expected,
+        )
+    assert len(store.open_experimental()) == 1
+    assert len(store.recent_audit("experimental_open")) == 1
+    store.close()
+
+
 def _reject_account_update(store, table):
     with store._lock:
         store._conn.execute(
