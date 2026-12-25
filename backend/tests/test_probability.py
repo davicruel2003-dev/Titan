@@ -406,3 +406,15 @@ def test_oos_threshold_metrics_reject_non_binary_labels():
 )
 def test_acted_side_fails_closed_on_invalid_or_neutral_inputs(probability, threshold):
     assert probability_module._acted_side(probability, threshold) == "AGUARDAR"
+
+
+def test_design_rejects_non_binary_labels_before_training():
+    X = np.ones((5, 2), dtype=float)
+    y = np.array([0.0, 1.0, 2.0, -1.0, np.nan])
+    mask = probability_module._design(X, y)
+    assert mask.tolist() == [True, True, False, False, False]
+
+
+def test_design_rejects_misaligned_feature_and_label_shapes():
+    with pytest.raises(ValueError, match="dimensões alinhadas"):
+        probability_module._design(np.ones((3, 2)), np.ones(2))
