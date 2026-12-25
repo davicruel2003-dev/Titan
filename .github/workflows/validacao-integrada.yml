@@ -15,6 +15,7 @@ on:
     branches:
       - main
       - audit/candle-settlement-mainline-2026-12-21
+      - fix/critical-data-integrity-2026-12
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
