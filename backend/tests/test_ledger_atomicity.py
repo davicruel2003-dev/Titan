@@ -116,6 +116,8 @@ def test_experimental_due_requires_exact_complete_integrity_checked_m1_close():
     due_open = trade["opened_at_ms"] + 300_000 - 60_000
     valid = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000)
     assert is_exact_due_candle(trade, valid) is True
+    wrong_symbol = Candle("ETHUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000)
+    assert is_exact_due_candle(trade, wrong_symbol) is False
     late = Candle("BTCUSDT.OTC", "1m", due_open + 60_000, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 120_000)
     assert is_exact_due_candle(trade, late) is False
     incomplete = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000, complete=False)
