@@ -668,7 +668,7 @@ class Hub:
                 },
             )
         except Exception as exc:
-            self.store.audit("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
+            self._audit_safely("backfill_error", {"symbol": symbol, "error": type(exc).__name__})
         finally:
             failed = getattr(self, "_candle_backfill_failed_at", None)
             if failed is None:
