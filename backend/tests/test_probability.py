@@ -166,4 +166,4 @@ def test_live_calibration_minimum_history_provides_80_prior_closed_labels():
         X, y = _xy(n=size)
         t = len(y) - 1
         prior_closed = (np.arange(len(y)) + 1 < t) & np.isfinite(y) & np.isfinite(X).all(axis=1)
-        assert int(prior_closed.sum()) >= 80 is expected_minimum
+        assert (int(prior_closed.sum()) >= 80) is expected_minimum
