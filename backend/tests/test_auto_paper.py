@@ -950,3 +950,43 @@ def test_auto_mode_commit_survives_legacy_flag_write_failure(tmp_path, monkeypat
     assert state["enabled"] is True
     assert store.auto_enabled() is True
     assert store.recent_audit("auto_mode", limit=1)[0]["payload"]["enabled"] is True
+
+
+def test_auto_settlement_rejects_nonfinite_or_invalid_values_without_mutation(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
+    trade_id = opened["opened"]["trade_id"]
+    base = {
+        "trade_id": trade_id,
+        "closed_at_ms": opened_at + 60_000,
+        "fixed_stake": 1.0,
+        "payout_rate": 0.8,
+        "audit_payload": {"symbol": "BTCUSDT.OTC"},
+    }
+    invalid_calls = [
+        {"exit_close": float("nan")},
+        {"exit_close": float("inf")},
+        {"exit_close": 0.0},
+        {"payout_rate": float("nan")},
+        {"payout_rate": float("inf")},
+        {"payout_rate": 1.01},
+        {"fixed_stake": float("inf")},
+        {"closed_at_ms": float(opened_at + 60_000)},
+        {"closed_at_ms": -1},
+        {"trade_id": True},
+    ]
+    for invalid in invalid_calls:
+        args = dict(base, exit_close=110.0)
+        args.update(invalid)
+        try:
+            store.settle_auto_trade_atomic(**args)
+            raise AssertionError(f"Liquidação deveria rejeitar valores inválidos: {invalid}")
+        except ValueError:
+            pass
+        assert len(store.open_auto_trades()) == 1
+        assert store.auto_account()["balance"] == 20.0
+        assert store.recent_audit("auto_settle", limit=5) == []
+
+    store.close()
