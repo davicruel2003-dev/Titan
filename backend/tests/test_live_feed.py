@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.main import build_app
 from app.store import Store
 from app.candles import MinuteBuilder
-from app.xglobal import parse_ws_message
+from app.xglobal import parse_ws_message, rest_candle
 
 
 def test_ws_forwards_each_price_tick(tmp_path, monkeypatch):
@@ -283,3 +283,24 @@ def test_ws_parser_rejects_boolean_and_fractional_timestamps():
     parsed = parse_ws_message(json.dumps(valid_string_time))
     assert parsed["kind"] == "price"
     assert parsed["time_ms"] == 1_700_000_040_000
+
+
+
+def test_rest_historical_candle_rejects_non_integer_timestamps():
+    import pytest
+
+    row = {
+        "time": 1_700_000_040_000.5,
+        "openPrice": 100,
+        "highPrice": 101,
+        "lowPrice": 99,
+        "closePrice": 100.5,
+        "volume": 1,
+    }
+    with pytest.raises(ValueError, match="timestamp não inteiro"):
+        rest_candle(row, "BTCUSDT.OTC", "1m", 1_700_000_101_000)
+
+    valid_row = {**row, "time": "1700000040000"}
+    candle = rest_candle(valid_row, "BTCUSDT.OTC", "1m", 1_700_000_101_000)
+    assert candle.open_time_ms == 1_700_000_040_000
+    assert candle.integrity_ok is True
