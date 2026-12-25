@@ -2,6 +2,7 @@
 
 import base64
 import os
+import sqlite3
 
 from fastapi.testclient import TestClient
 
@@ -760,3 +761,37 @@ def test_auto_settlement_allows_m15_entry_at_real_m1_close_not_m15_boundary(tmp_
     )
     assert len(settled) == 1
     assert settled[0]["result"] == "WIN"
+
+
+def test_auto_open_audit_failure_rolls_back_trade_atomically(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    with store._lock:
+        store._conn.execute(
+            """CREATE TRIGGER reject_auto_open_audit
+               BEFORE INSERT ON audit
+               WHEN NEW.kind='auto_open'
+               BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END"""
+        )
+        store._conn.commit()
+
+    try:
+        _open(auto, suggestion="COMPRA")
+        raise AssertionError("A falha de auditoria deveria abortar a abertura PAPER")
+    except sqlite3.IntegrityError as exc:
+        assert "audit unavailable" in str(exc)
+
+    assert store.open_auto_trades() == []
+    assert store.auto_trades() == []
+    assert store.auto_account()["balance"] == 20.0
+    assert store.auto_account()["stake"] == 1.0
+
+
+def test_auto_open_audit_contains_persisted_trade_id(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    result = _open(auto, suggestion="COMPRA")
+    trade_id = result["opened"]["trade_id"]
+    audit = store.recent_audit("auto_open", limit=1)[0]
+    assert audit["payload"]["trade_id"] == trade_id
+    assert store.open_auto_trades()[0]["id"] == trade_id
