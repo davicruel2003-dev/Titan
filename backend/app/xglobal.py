@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from numbers import Integral
 from urllib.parse import urlencode, urlparse
 
 import httpx
@@ -51,10 +52,21 @@ def parse_ws_message(raw: str) -> dict | None:
         if payload.get("slot") != SLOT or payload.get("type") != MARKET:
             return {"kind": "ignored", "reason": "slot ou tipo divergente"}
         try:
+            raw_time = payload["time"]
+            if isinstance(raw_time, bool):
+                raise ValueError("timestamp booleano")
+            if isinstance(raw_time, Integral):
+                event_time_ms = int(raw_time)
+            elif isinstance(raw_time, str) and raw_time.isdecimal():
+                event_time_ms = int(raw_time)
+            else:
+                raise ValueError("timestamp não inteiro")
+            if event_time_ms < 0:
+                raise ValueError("timestamp negativo")
             micro = {
                 "kind": "price",
                 "symbol": pair,
-                "time_ms": int(payload["time"]),
+                "time_ms": event_time_ms,
                 "open": float(payload["openPrice"]),
                 "high": float(payload["highPrice"]),
                 "low": float(payload["lowPrice"]),
