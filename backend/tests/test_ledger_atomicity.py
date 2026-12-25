@@ -1,0 +1,124 @@
+"""Regressões de atomicidade dos ledgers PAPER e experimental."""
+
+import sqlite3
+
+import pytest
+
+from app.experimental import ExperimentalLedger, is_exact_due_candle
+from app.paper import PaperEngine
+from app.store import Store
+from app.candles import Candle
+
+
+def _paper_open(engine):
+    return engine.try_open(
+        decision_id=None,
+        symbol="BTCUSDT.OTC",
+        direction="COMPRA",
+        approved=True,
+        now_ms=1_700_000_040_000,
+        horizon=1,
+        entry_close=100.0,
+        open_symbols=[],
+        correlations={},
+        day_key="2026-12-25",
+    )
+
+
+def _reject_audit(store, kind):
+    with store._lock:
+        store._conn.execute(
+            f"""CREATE TRIGGER reject_{kind}
+                BEFORE INSERT ON audit
+                WHEN NEW.kind='{kind}'
+                BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END"""
+        )
+        store._conn.commit()
+
+
+def test_paper_open_rolls_back_trade_and_account_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "paper-open.db")
+    engine = PaperEngine(store)
+    before = store.account()
+    _reject_audit(store, "paper_open")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        _paper_open(engine)
+    assert store.open_trades() == []
+    after = store.account()
+    assert after["balance"] == before["balance"]
+    assert after["exposure"] == before["exposure"]
+    assert after["stake"] == before["stake"]
+    assert store.recent_audit("paper_open") == []
+    store.close()
+
+
+def test_paper_settlement_rolls_back_trade_and_account_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "paper-settle.db")
+    engine = PaperEngine(store)
+    assert _paper_open(engine)["opened"] is True
+    trade = store.open_trades()[0]
+    before = store.account()
+    _reject_audit(store, "paper_settle")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        engine.settle(trade, 101.0, trade["opened_at_ms"] + 60_000, "2026-12-25")
+    assert len(store.open_trades()) == 1
+    after = store.account()
+    assert after["balance"] == before["balance"]
+    assert after["exposure"] == before["exposure"]
+    assert after["wins"] == before["wins"]
+    assert store.recent_audit("paper_settle") == []
+    store.close()
+
+
+def test_experimental_open_rolls_back_trade_and_account_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "experimental-open.db")
+    ledger = ExperimentalLedger(store)
+    before = store.experimental_account()
+    _reject_audit(store, "experimental_open")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        ledger.try_open(
+            symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+            horizon=1, entry_close=100.0, interval="1m",
+            payout_profit_fraction=None, manual=True,
+        )
+    assert store.open_experimental() == []
+    after = store.experimental_account()
+    assert after["balance"] == before["balance"]
+    assert after["stake"] == before["stake"]
+    assert store.recent_audit("experimental_open") == []
+    store.close()
+
+
+def test_experimental_settlement_rolls_back_trade_and_account_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "experimental-settle.db")
+    ledger = ExperimentalLedger(store)
+    opened = ledger.try_open(
+        symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )
+    assert opened["opened"] is True
+    trade = store.open_experimental()[0]
+    before = store.experimental_account()
+    _reject_audit(store, "experimental_settle")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        ledger.settle(trade, 101.0, trade["opened_at_ms"] + 60_000)
+    assert len(store.open_experimental()) == 1
+    after = store.experimental_account()
+    assert after["balance"] == before["balance"]
+    assert after["wins"] == before["wins"]
+    assert store.recent_audit("experimental_settle") == []
+    store.close()
+
+
+def test_experimental_due_requires_exact_complete_integrity_checked_m1_close():
+    trade = {"opened_at_ms": 1_700_000_040_000, "horizon": 1, "interval": "5m"}
+    due_open = trade["opened_at_ms"] + 300_000 - 60_000
+    valid = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000)
+    assert is_exact_due_candle(trade, valid) is True
+    late = Candle("BTCUSDT.OTC", "1m", due_open + 60_000, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 120_000)
+    assert is_exact_due_candle(trade, late) is False
+    incomplete = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000, complete=False)
+    assert is_exact_due_candle(trade, incomplete) is False
+    invalid = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000, integrity_ok=False)
+    assert is_exact_due_candle(trade, invalid) is False
