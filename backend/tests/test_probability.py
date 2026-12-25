@@ -473,6 +473,20 @@ def test_oos_threshold_metrics_reject_non_binary_labels():
 
 
 @pytest.mark.parametrize(
+    "prob,y",
+    [
+        (np.array([0.99, 0.01]), np.array([1.0])),
+        (np.array([np.nan, 0.01]), np.array([1.0, 0.0])),
+        (np.array([1.2, 0.01]), np.array([1.0, 0.0])),
+        (np.array([0.99, 0.01]), np.array([1.0, 2.0])),
+        (np.array(["bad", "0.1"]), np.array([1.0, 0.0])),
+    ],
+)
+def test_threshold_selection_ignores_invalid_inputs(prob, y):
+    assert probability_module._choose_tau(prob, y) == probability_module.FALLBACK_TAU
+
+
+@pytest.mark.parametrize(
     "probability,threshold",
     [(0.99, 0.5), (0.01, 0.5), (float("nan"), 0.6), (1.1, 0.6), (None, 0.6), ("inválido", 0.6), (0.7, None), (0.7, "inválido")],
 )
