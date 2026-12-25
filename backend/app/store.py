@@ -1904,10 +1904,22 @@ class Store:
             meta_score = None if row.get("meta_label_score") is None else float(row["meta_label_score"])
             mtf_score = None if row.get("mtf_score") is None else float(row["mtf_score"])
             cert_expectancy = None if row.get("cert_expectancy") is None else float(row["cert_expectancy"])
-            decided_at_ms = int(row["decided_at_ms"])
-            bucket_ms = int(row["bucket_ms"])
-            horizon = int(row.get("horizon") or 1)
-            due_at_ms = int(row["due_at_ms"])
+            def _integer_field(name: str, *, default: int | None = None) -> int:
+                raw = row.get(name, default)
+                if raw is None:
+                    raise ValueError(f"{name} ausente")
+                if isinstance(raw, bool):
+                    raise ValueError(f"{name} não pode ser booleano")
+                parsed = int(raw)
+                numeric = float(raw)
+                if not math.isfinite(numeric) or numeric != parsed:
+                    raise ValueError(f"{name} deve ser inteiro finito")
+                return parsed
+
+            decided_at_ms = _integer_field("decided_at_ms")
+            bucket_ms = _integer_field("bucket_ms")
+            horizon = _integer_field("horizon", default=1)
+            due_at_ms = _integer_field("due_at_ms")
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError("campos numéricos da observação inválidos") from exc
         if not math.isfinite(entry_close) or entry_close <= 0:
