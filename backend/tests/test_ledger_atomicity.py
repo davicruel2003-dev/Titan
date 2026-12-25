@@ -447,3 +447,37 @@ def test_paper_settlement_requires_fresh_complete_integrity_checked_live_m1():
     assert is_valid_paper_settlement_candle(too_late) is False
     too_early = Candle("BTCUSDT.OTC", "1m", opened, 100, 101, 99, 101, 1, "LIVE_WS", close_at - 5_001)
     assert is_valid_paper_settlement_candle(too_early) is False
+
+
+def test_hypothetical_payout_update_rolls_back_account_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "paper-payout-rollback.db")
+    engine = PaperEngine(store)
+    before = store.account()
+    _reject_audit(store, "hypothetical_payout")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        engine.set_hypothetical_payout(80.0)
+    after = store.account()
+    assert after["hypothetical_payout"] == before["hypothetical_payout"]
+    assert store.recent_audit("hypothetical_payout") == []
+    store.close()
+
+
+def test_experimental_capital_pause_rolls_back_account_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "experimental-pause-rollback.db")
+    ledger = ExperimentalLedger(store)
+    before = store.experimental_account()
+    depleted = dict(before)
+    depleted["balance"] = 0.0
+    store.save_experimental_account(depleted)
+    _reject_audit(store, "experimental_capital_pause")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        ledger.try_open(
+            symbol="BTCUSDT.OTC", direction="COMPRA", now_ms=1_700_000_040_000,
+            horizon=1, entry_close=100.0, interval="1m",
+            payout_profit_fraction=None, manual=True,
+        )
+    after = store.experimental_account()
+    assert after["status"] == depleted["status"]
+    assert after["balance"] == depleted["balance"]
+    assert store.recent_audit("experimental_capital_pause") == []
+    store.close()
