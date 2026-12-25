@@ -281,10 +281,15 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         trade_id=None,
     )
 
-    # Liquida no vencimento com preços reais simulados (BTC sobe=WIN, EURUSD sobe=LOSS na VENDA, ADA sobe=LOSS na VENDA)
-    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_close=101.0, now_ms=t0 + 65_000)
-    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_close=1.1050, now_ms=t0 + 185_000)
-    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_close=0.7050, now_ms=t0 + 490_000)
+    # Liquida no vencimento exato com candles M1 LIVE_WS completos e íntegros
+    def _due_m1(sym, due_at_ms, close_px):
+        open_ms = due_at_ms - 60_000
+        return [Candle(sym, "1m", open_ms, close_px, close_px, close_px, close_px, 10.0, "LIVE_WS", due_at_ms, True, True)]
+
+    obs_by_sym = {o["symbol"]: o for o in store.filter_observations(limit=20)}
+    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_candles=_due_m1("BTCUSDT.OTC", obs_by_sym["BTCUSDT.OTC"]["due_at_ms"], 101.0), now_ms=obs_by_sym["BTCUSDT.OTC"]["due_at_ms"])
+    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_candles=_due_m1("EURUSD.OTC", obs_by_sym["EURUSD.OTC"]["due_at_ms"], 1.1050), now_ms=obs_by_sym["EURUSD.OTC"]["due_at_ms"])
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_candles=_due_m1("ADAUSDT.OTC", obs_by_sym["ADAUSDT.OTC"]["due_at_ms"], 0.7050), now_ms=obs_by_sym["ADAUSDT.OTC"]["due_at_ms"])
 
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
@@ -526,8 +531,12 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
-    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
+    # Liquida a sombra no vencimento exato ANTES de subir o app
+    pending_obs = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
+    assert pending_obs
+    due_ms = int(pending_obs[0]["due_at_ms"])
+    exit_c = Candle(sym, "1m", due_ms - 60_000, prev_close, prev_close, prev_close - 1.0, prev_close - 1.0, 10.0, "LIVE_WS", due_ms, True, True)
+    settle_due_filter_observations(hub.store, symbol=sym, exit_candles=[exit_c], now_ms=due_ms)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META"

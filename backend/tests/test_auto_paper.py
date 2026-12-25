@@ -286,7 +286,7 @@ def test_off_freezes_bankroll_and_pnl_completely(tmp_path):
             "payout_source": "SUPOSTO_NAO_AUTENTICADO",
             "payout_rate": 0.8,
             "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
-            "opened_at_ms": 1_700_000_000_000,
+            "opened_at_ms": 1_700_000_040_000,
             "horizon": 1,
             "entry_close": 100.0,
             "interval": "1m",
@@ -704,21 +704,20 @@ def test_auto_settlement_requires_integer_aligned_nonnegative_timestamps(tmp_pat
 def test_auto_settlement_rejects_non_m1_aligned_persisted_entry_time(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
-    trade_id = store.add_auto_trade({
-        "symbol": "BTCUSDT.OTC",
-        "direction": "COMPRA",
-        "stake": 1.0,
-        "label": UNCERTIFIED_LABEL,
-        "certified": False,
-        "payout_source": "SUPOSTO_NAO_AUTENTICADO",
-        "payout_rate": 0.8,
-        "payout_label": "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
-        "opened_at_ms": 1_700_000_000_001,
-        "horizon": 1,
-        "entry_close": 100.0,
-        "interval": "1m",
-        "signal_source": "suggestion",
-    })
+    with store._lock:
+        cur = store._conn.execute(
+            """INSERT INTO auto_trades(
+                symbol, direction, stake, label, certified, payout_source, payout_rate,
+                payout_label, opened_at_ms, horizon, entry_close, interval, signal_source
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                "BTCUSDT.OTC", "COMPRA", 1.0, UNCERTIFIED_LABEL, 0,
+                "SUPOSTO_NAO_AUTENTICADO", 0.8, "PAYOUT SUPOSTO 80% — NÃO AUTENTICADO",
+                1_700_000_000_001, 1, 100.0, "1m", "suggestion",
+            ),
+        )
+        store._conn.commit()
+        trade_id = int(cur.lastrowid)
     assert trade_id is not None
     assert auto._settle_due(
         "BTCUSDT.OTC", 110.0, 1_700_000_040_000, "1m",
@@ -869,7 +868,7 @@ def test_auto_disable_audit_failure_preserves_mode_and_open_trades(tmp_path):
     store, auto = _book(tmp_path)
     auto.set_enabled(True)
     opened = _open(auto, suggestion="COMPRA")
-    assert opened["opened"] is True
+    assert opened["opened"]["opened"] is True
     with store._lock:
         store._conn.execute(
             """CREATE TRIGGER reject_auto_mode_audit

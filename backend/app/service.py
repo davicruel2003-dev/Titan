@@ -423,7 +423,7 @@ class Hub:
         settle_due_filter_observations(
             self.store,
             symbol=candle.symbol,
-            exit_close=candle.close,
+            exit_candles=[candle],
             now_ms=candle.received_at_ms,
         )
         # Com OPERAR desligado (OFF): banca e P&L permanecem 100% congelados
@@ -931,7 +931,7 @@ class Hub:
                     "interval": interval,
                     "suggestion": "AGUARDAR",
                     "model_suggestion": "AGUARDAR",
-                    "live_probability": False,
+                    "live_probability": bool(False),
                     "probability_source": "INDISPONIVEL",
                     "probability_as_of_ms": None,
                     "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
@@ -943,7 +943,7 @@ class Hub:
             key = (symbol, interval)
             live = self._live_p.get(key)
             live_at = self._live_p_at.get(key)
-            is_live = (
+            is_live = bool(
                 live is not None
                 and np.isfinite(live)
                 and 0.0 <= float(live) <= 1.0
