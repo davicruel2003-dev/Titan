@@ -1958,6 +1958,14 @@ class Store:
             )
             self._conn.commit()
 
+    def filter_observation_count(self) -> int:
+        """Retorna o total persistido, independentemente da janela de leitura."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM filter_observations"
+            ).fetchone()
+        return int(row["total"] if row else 0)
+
     def filter_observations(self, limit: int = 2000) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
