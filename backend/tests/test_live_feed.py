@@ -178,3 +178,32 @@ def test_minute_builder_discards_pre_disconnect_forming_bucket_after_reconnect()
     assert builder.current is not None
     assert builder.current["open_time_ms"] == first_bucket + 60_000
     assert first_bucket in builder.gaps
+
+
+def test_ws_send_failure_removes_tick_listener(tmp_path, monkeypatch):
+    from starlette.websockets import WebSocket, WebSocketDisconnect
+
+    monkeypatch.setenv("APP_PASSWORD", "titan-test-secret")
+    monkeypatch.setenv("TITAN_CONNECT", "0")
+    original_send_json = WebSocket.send_json
+
+    async def fail_heartbeat(self, data, mode="text"):
+        if data.get("type") == "heartbeat":
+            raise OSError("simulated client disconnect during send")
+        return await original_send_json(self, data, mode=mode)
+
+    monkeypatch.setattr(WebSocket, "send_json", fail_heartbeat)
+    app = build_app(Store(tmp_path / "ws-send-failure.db"))
+    token = base64.b64encode(b"titan:titan-test-secret").decode()
+    headers = {"Authorization": f"Basic {token}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws", headers=headers) as socket:
+            hello = socket.receive_json()
+            assert hello["type"] == "hello"
+            try:
+                socket.receive_json()
+            except WebSocketDisconnect:
+                pass
+
+        assert app.state.hub._tick_listeners == []
