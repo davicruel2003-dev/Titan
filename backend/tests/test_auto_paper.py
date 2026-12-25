@@ -1039,3 +1039,38 @@ def test_store_rejects_invalid_open_trade_payloads_before_mutation(tmp_path):
         assert store.open_auto_trades() == []
         assert store.auto_account()["balance"] == 20.0
     store.close()
+
+
+def test_store_rejects_paper_settlement_outside_exact_expiry(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    opened_at = 1_700_000_040_000
+    opened = _open(auto, suggestion="COMPRA", entry_close=100.0, now_ms=opened_at)
+    trade_id = opened["opened"]["trade_id"]
+    try:
+        store.settle_auto_trade_atomic(
+            trade_id,
+            exit_close=110.0,
+            closed_at_ms=opened_at + 120_000,
+            fixed_stake=1.0,
+            payout_rate=0.8,
+            audit_payload={"symbol": "BTCUSDT.OTC"},
+        )
+    except RuntimeError as exc:
+        assert "vencimento exato" in str(exc)
+    else:
+        raise AssertionError("liquidação fora do vencimento foi aceita")
+    assert len(store.open_auto_trades()) == 1
+    assert store.auto_account()["balance"] == 20.0
+    assert store.recent_audit("auto_settle") == []
+    settled = store.settle_auto_trade_atomic(
+        trade_id,
+        exit_close=110.0,
+        closed_at_ms=opened_at + 60_000,
+        fixed_stake=1.0,
+        payout_rate=0.8,
+        audit_payload={"symbol": "BTCUSDT.OTC"},
+    )
+    assert settled["result"] == "WIN"
+    assert store.auto_account()["balance"] == 20.8
+    store.close()
