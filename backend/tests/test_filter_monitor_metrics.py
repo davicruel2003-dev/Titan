@@ -50,18 +50,20 @@ def test_store_reports_total_filter_observation_count(tmp_path):
             "trade_id": None,
         })
         assert store.filter_observation_count() == 1
-        assert len(store.filter_observations(limit=0)) == 0
+        sample, total = store.filter_observations_with_count(limit=0)
+        assert sample == []
+        assert total == 1
     finally:
         store.close()
 
 
 def test_monitor_report_exposes_total_and_sampled_history():
     class ReportStore:
+        def filter_observations_with_count(self, limit=2000):
+            return [], 2_345
+
         def filter_observations(self, limit=2000):
             return []
-
-        def filter_observation_count(self):
-            return 2_345
 
     report = build_filter_monitor_report(ReportStore())
 
