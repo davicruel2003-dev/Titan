@@ -158,6 +158,10 @@ def aggregate(candles: list[Candle], target: str) -> list[Candle]:
         if have != set(expected) or len(group) != need:
             continue
         group.sort(key=lambda c: c.open_time_ms)
+        # Uma janela M1 não pode combinar ativos diferentes e gerar um
+        # agregado aparentemente válido com OHLCV de símbolos distintos.
+        if len({c.symbol for c in group}) != 1:
+            continue
         sources = {c.source for c in group}
         source = ("LIVE_WS" if sources == {"LIVE_WS"} else
                   "REST_HISTORICAL" if sources == {"REST_HISTORICAL"} else "MIXED")
