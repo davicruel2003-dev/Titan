@@ -40,7 +40,7 @@ jobs:
       - name: Baixar candles históricos reais da XGlobal
         env:
           PYTHONPATH: backend
-          TITAN_RESEARCH_DAYS: ${{ inputs.history_days || '60' }}
+          TITAN_RESEARCH_DAYS: ${{ inputs.history_days || '30' }}
         run: python -m research.download
       - name: Executar walk-forward por ativo, timeframe e horizonte
         env:
