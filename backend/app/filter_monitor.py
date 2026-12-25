@@ -142,14 +142,15 @@ def settle_due_filter_observations(
             )
             result = "WIN" if won else "LOSS"
             pnl = FIXED_STAKE * float(payout_rate) if won else -FIXED_STAKE
-        store.settle_filter_observation(
+        updated = store.settle_filter_observation(
             int(obs["id"]),
             result=result,
             hypothetical_pnl=pnl,
             settled_at_ms=int(now_ms),
             exit_close=exit_val,
         )
-        settled_count += 1
+        if updated is not False:
+            settled_count += 1
     return settled_count
 
 

@@ -1993,15 +1993,16 @@ class Store:
         hypothetical_pnl: float,
         settled_at_ms: int,
         exit_close: float,
-    ) -> None:
+    ) -> bool:
         with self._lock:
-            self._conn.execute(
+            cur = self._conn.execute(
                 """UPDATE filter_observations
                    SET result=?, hypothetical_pnl=?, settled_at_ms=?, exit_close=?
                    WHERE id=? AND result IS NULL""",
                 (result, float(hypothetical_pnl), int(settled_at_ms), float(exit_close), int(obs_id)),
             )
             self._conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
 
     def filter_observation_count(self) -> int:
         """Retorna o total persistido, independentemente da janela de leitura."""
