@@ -216,6 +216,9 @@ class MinuteBuilder:
         self._last_event_time_ms: int | None = None
         self._last_bucket_ms: int | None = None
         self._last_event_fingerprint: tuple | None = None
+        # Reentregas idênticas podem chegar fora de ordem dentro do mesmo minuto.
+        # Guardar fingerprints do balde inteiro evita somar volume duplicado.
+        self._seen_event_fingerprints: set[tuple] = set()
         self.last_update_accepted = False
 
     def discard_forming_after_disconnect(self) -> None:
@@ -254,8 +257,9 @@ class MinuteBuilder:
             return closed
         if self._last_bucket_ms is not None and bucket < self._last_bucket_ms:
             return closed
-        # Reentrega idêntica do mesmo evento não pode somar volume nem alterar OHLC.
-        if fingerprint == self._last_event_fingerprint:
+        # Uma retransmissão idêntica não pode somar volume, mesmo se outro
+        # evento do mesmo minuto tiver chegado entre a primeira cópia e a repetição.
+        if fingerprint in self._seen_event_fingerprints:
             return closed
         if self._discard_bucket is not None:
             if bucket <= self._discard_bucket:
@@ -281,6 +285,7 @@ class MinuteBuilder:
         if bucket < (self.current["open_time_ms"] if self.current else bucket):
             return closed
         if self.current is None or self.current["open_time_ms"] != bucket:
+            self._seen_event_fingerprints.clear()
             self.current = {
                 "open_time_ms": bucket,
                 "open": open_px,
@@ -296,6 +301,7 @@ class MinuteBuilder:
             cur["close"] = close_px
             cur["volume"] += volume
         self._last_event_fingerprint = fingerprint
+        self._seen_event_fingerprints.add(fingerprint)
         self.last_update_accepted = True
         self._last_event_time_ms = event_time_ms
         self._last_bucket_ms = bucket if self._last_bucket_ms is None else max(self._last_bucket_ms, bucket)
