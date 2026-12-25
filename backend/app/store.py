@@ -1973,7 +1973,7 @@ class Store:
                 "SELECT COUNT(*) AS total FROM filter_observations"
             ).fetchone()
             rows = self._conn.execute(
-                "SELECT * FROM filter_observations ORDER BY id DESC LIMIT ?",
+                "SELECT * FROM filter_observations ORDER BY decided_at_ms DESC, id DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
         total = int(total_row["total"] if total_row else 0)
