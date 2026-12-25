@@ -162,8 +162,13 @@ def test_suggest_fails_closed_on_invalid_payout():
 
 def test_live_calibration_minimum_history_provides_80_prior_closed_labels():
     assert MIN_LIVE_CALIBRATION_BARS == 102
-    for size, expected_minimum in ((MIN_LIVE_CALIBRATION_BARS - 1, False), (MIN_LIVE_CALIBRATION_BARS, True)):
-        X, y = _xy(n=size)
-        t = len(y) - 1
-        prior_closed = (np.arange(len(y)) + 1 < t) & np.isfinite(y) & np.isfinite(X).all(axis=1)
-        assert (int(prior_closed.sum()) >= 80) is expected_minimum
+    X_short, y_short = _xy(n=MIN_LIVE_CALIBRATION_BARS - 1)
+    X_ready, y_ready = _xy(n=MIN_LIVE_CALIBRATION_BARS)
+    short_t = len(y_short) - 1
+    ready_t = len(y_ready) - 1
+    short_prior = (np.arange(len(y_short)) + 1 < short_t) & np.isfinite(y_short) & np.isfinite(X_short).all(axis=1)
+    ready_prior = (np.arange(len(y_ready)) + 1 < ready_t) & np.isfinite(y_ready) & np.isfinite(X_ready).all(axis=1)
+    assert int(short_prior.sum()) < 80
+    assert int(ready_prior.sum()) >= 80
+    assert calibrated_at(X_short, y_short, short_t, "platt") == 0.5
+    assert 0.0 <= calibrated_at(X_ready, y_ready, ready_t, "platt") <= 1.0
