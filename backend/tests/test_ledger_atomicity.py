@@ -386,3 +386,37 @@ def test_session_reset_cancels_open_paper_and_experimental_trades_atomically(tmp
     assert store.account()["exposure"] == 0.0
     assert store.experimental_account()["balance"] == 20.0
     store.close()
+
+
+
+def test_session_reset_rolls_back_all_ledger_cancellations_when_audit_fails(tmp_path):
+    store = Store(tmp_path / "session-reset-rollback.db")
+    first = store.archive_and_open_session(1_800_000_000_000)
+    session_id = first["session_id"]
+
+    paper_engine = PaperEngine(store)
+    assert _paper_open(paper_engine)["opened"] is True
+    experimental = ExperimentalLedger(store)
+    assert experimental.try_open(
+        symbol="ETHUSDT.OTC", direction="COMPRA", now_ms=1_800_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )["opened"] is True
+
+    paper_before = store.account()
+    experimental_before = store.experimental_account()
+    _reject_audit(store, "paper_ledgers_cancel_on_session_reset")
+
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        store.archive_and_open_session(1_800_000_120_000)
+
+    # A falha de auditoria não pode deixar sessão parcialmente resetada.
+    assert store.active_session_id() == session_id
+    assert len(store.open_trades()) == 1
+    assert len(store.open_experimental()) == 1
+    assert store.trades(limit=1)[0]["result"] is None
+    assert store.experimental_trades(limit=1)[0]["result"] is None
+    assert store.account()["balance"] == paper_before["balance"]
+    assert store.account()["exposure"] == paper_before["exposure"]
+    assert store.experimental_account()["balance"] == experimental_before["balance"]
+    store.close()
