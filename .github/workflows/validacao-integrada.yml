@@ -15,6 +15,11 @@ on:
       - audit/candle-settlement-mainline-2026-12-21
   workflow_dispatch:
 
+# Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
