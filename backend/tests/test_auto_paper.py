@@ -48,6 +48,9 @@ def _open(auto, **overrides):
         integrity_ok=True,
     )
     payload.update(overrides)
+    if "candle_open_time_ms" not in overrides:
+        observed = int(payload["now_ms"])
+        payload["candle_open_time_ms"] = (observed // 60_000) * 60_000 - 60_000
     return auto.on_candle(**payload)
 
 
@@ -1108,4 +1111,15 @@ def test_mode_and_generic_audit_reject_nonfinite_json_without_state_change(tmp_p
     else:
         raise AssertionError("auditoria genérica aceitou Infinity")
     assert store.recent_audit("diagnostic_metric", limit=5) == []
+    store.close()
+
+
+def test_auto_entry_fails_closed_without_candle_timestamp(tmp_path):
+    store, auto = _book(tmp_path)
+    auto.set_enabled(True)
+    result = _open(auto, suggestion="COMPRA", candle_open_time_ms=None)
+    assert result["opened"]["opened"] is False
+    assert result["opened"]["reason"] == "dados atrasados ou indisponíveis"
+    assert store.open_auto_trades() == []
+    assert store.recent_audit("auto_open", limit=5) == []
     store.close()
