@@ -1008,8 +1008,13 @@ class Store:
                 raise ValueError("timeframe da operação PAPER inválido")
             opened_at_ms = trade.get("opened_at_ms")
             horizon = trade.get("horizon")
-            if isinstance(opened_at_ms, bool) or not isinstance(opened_at_ms, Integral) or opened_at_ms < 0:
-                raise ValueError("timestamp de abertura PAPER inválido")
+            if (
+                isinstance(opened_at_ms, bool)
+                or not isinstance(opened_at_ms, Integral)
+                or opened_at_ms < 0
+                or opened_at_ms % 60_000 != 0
+            ):
+                raise ValueError("timestamp de abertura PAPER inválido ou fora do limite M1")
             if isinstance(horizon, bool) or not isinstance(horizon, Integral) or horizon <= 0:
                 raise ValueError("horizonte da operação PAPER inválido")
             try:
