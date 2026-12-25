@@ -26,8 +26,21 @@ EXPERIMENTAL_START = 20.0
 
 
 def brier_score(prob: np.ndarray, y: np.ndarray) -> float | None:
-    mask = np.isfinite(prob) & np.isfinite(y)
-    if int(mask.sum()) == 0:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        return None
+    mask = (
+        np.isfinite(prob)
+        & (prob >= 0.0)
+        & (prob <= 1.0)
+        & np.isfinite(y)
+        & np.isin(y, (0.0, 1.0))
+    )
+    if not mask.any():
         return None
     return float(np.mean((prob[mask] - y[mask]) ** 2))
 
@@ -319,6 +332,21 @@ def calibrated_at(X: np.ndarray, y: np.ndarray, t: int, method: str = "platt") -
 
 
 def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
+    try:
+        prob = np.asarray(prob, dtype=float)
+        y = np.asarray(y, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return []
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+        return []
+    valid = (
+        np.isfinite(prob)
+        & (prob >= 0.0)
+        & (prob <= 1.0)
+        & np.isfinite(y)
+        & np.isin(y, (0.0, 1.0))
+    )
+    prob, y = prob[valid], y[valid]
     rows = []
     for lo, hi in zip(BINS, BINS[1:]):
         if hi > 1.0:
