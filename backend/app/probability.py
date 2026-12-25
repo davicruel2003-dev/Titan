@@ -319,8 +319,7 @@ def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: 
     side_down = prob <= (1.0 - thresholds)
     acted = valid & (side_up | side_down)
     n = int(acted.sum())
-    hits = int(np.sum(((side_up & (y == 1)) | (side_down & (y == 0)) & acted)))
-    # Parenthesize both directional hit conditions before applying the mask.
+    # Apply the mask after combining both directional hit conditions.
     hits = int(np.sum(((side_up & (y == 1)) | (side_down & (y == 0))) & acted))
     interval = wilson_interval(hits, n) if n else None
     return {
