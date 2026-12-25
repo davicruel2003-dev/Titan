@@ -692,12 +692,13 @@ class Hub:
 
     def _scan_once(self) -> None:
         now_ms = int(time.time() * 1000)
-        if not self.auto.store.auto_enabled():
-            return
-        try:
-            self.scanner.scan(self, now_ms)
-        except Exception:
-            return
+        # A atualização de probabilidade ao vivo é independente do AUTO:
+        # manter o AUTO desligado não deve congelar o painel de análise.
+        if self.auto.store.auto_enabled():
+            try:
+                self.scanner.scan(self, now_ms)
+            except Exception:
+                pass
         self._score_one_changed_asset()
 
     def _score_one_changed_asset(self) -> None:
