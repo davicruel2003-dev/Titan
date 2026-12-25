@@ -157,7 +157,8 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
             source="LIVE_WS",
             integrity_ok=True,
             entry_close=100.0 + idx,
-            now_ms=1_700_000_000_000,
+            now_ms=1_700_000_040_000,
+            candle_open_time_ms=1_699_999_980_000,
         )
         if res["opened"]["opened"]:
             opened_count += 1
@@ -177,7 +178,8 @@ def test_auto_paper_enforces_3_ativos_and_10_ativos_and_market_closed(tmp_path):
             source="LIVE_WS",
             integrity_ok=True,
             entry_close=100.0 + idx,
-            now_ms=1_700_000_000_000,
+            now_ms=1_700_000_040_000,
+            candle_open_time_ms=1_699_999_980_000,
         )
         assert res["opened"]["opened"] is True
     assert len(store.open_auto_trades()) == 10
