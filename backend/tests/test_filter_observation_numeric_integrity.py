@@ -30,6 +30,19 @@ def test_store_rejects_non_finite_or_non_positive_shadow_entry_prices(tmp_path):
         store.close()
 
 
+def test_store_rejects_boolean_prices_and_scores(tmp_path):
+    store = Store(tmp_path / "boolean-numeric.sqlite3")
+    try:
+        with pytest.raises(ValueError, match="campos numéricos"):
+            store.add_filter_observation(_row(entry_close=True))
+        for field in ("meta_label_score", "mtf_score", "cert_expectancy"):
+            with pytest.raises(ValueError, match="campos numéricos"):
+                store.add_filter_observation(_row(**{field: True}))
+        assert store.filter_observations_with_count(limit=10) == ([], 0)
+    finally:
+        store.close()
+
+
 def test_store_rejects_non_finite_shadow_scores(tmp_path):
     store = Store(tmp_path / "invalid-metrics.sqlite3")
     try:
