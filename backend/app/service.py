@@ -18,7 +18,7 @@ from .experimental import ExperimentalLedger
 from .llm_advisors import AdvisorGate, ask_gemini_free, ask_ollama, build_prompt
 from .paper import PaperEngine
 from .protocol import INTERVAL_MS
-from .probability import latest_probability, with_suggestion
+from .probability import MIN_LIVE_CALIBRATION_BARS, latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
 from .scanner import Scanner
@@ -720,7 +720,7 @@ class Hub:
         for interval in ("1m", "5m", "15m"):
             try:
                 frames = self._frames(symbol, interval)
-                if len(frames) < 80 or not has_live_contiguous_tail(frames, interval, 80):
+                if len(frames) < MIN_LIVE_CALIBRATION_BARS or not has_live_contiguous_tail(frames, interval, MIN_LIVE_CALIBRATION_BARS):
                     key = (symbol, interval)
                     invalidated = invalidated or key in self._live_p or key in self._live_p_at
                     self._live_p.pop(key, None)
