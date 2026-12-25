@@ -304,3 +304,39 @@ def test_experimental_settlement_rejects_stale_account_snapshot(tmp_path):
     assert opened["opened"] is True
     store.close()
 
+
+
+
+def test_atomic_paper_and_experimental_open_are_attached_to_active_session(tmp_path):
+    store = Store(tmp_path / "atomic-session-link.db")
+    session = store.archive_and_open_session(1_800_000_000_000)
+    session_id = session["session_id"]
+
+    paper_engine = PaperEngine(store)
+    paper = _paper_open(paper_engine)
+    assert paper["opened"] is True
+    paper_open = store.open_trades()
+    assert len(paper_open) == 1
+    assert paper_open[0]["session_id"] == session_id
+
+    experimental = ExperimentalLedger(store)
+    opened = experimental.try_open(
+        symbol="ETHUSDT.OTC", direction="COMPRA", now_ms=1_800_000_040_000,
+        horizon=1, entry_close=100.0, interval="1m",
+        payout_profit_fraction=None, manual=True,
+    )
+    assert opened["opened"] is True
+    experimental_open = store.open_experimental()
+    assert len(experimental_open) == 1
+    assert experimental_open[0]["session_id"] == session_id
+
+    # Os dois ledgers permanecem visíveis ao mecanismo de liquidação da sessão atual.
+    paper_engine.settle(paper_open[0], 101.0, paper_open[0]["opened_at_ms"] + 60_000, "2027-01-15")
+    experimental.settle(
+        experimental_open[0], 101.0, experimental_open[0]["opened_at_ms"] + 60_000
+    )
+    assert store.open_trades() == []
+    assert store.open_experimental() == []
+    assert store.trades(limit=1)[0]["session_id"] == session_id
+    assert store.experimental_trades(limit=1)[0]["session_id"] == session_id
+    store.close()
