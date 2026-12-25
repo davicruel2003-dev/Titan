@@ -167,6 +167,7 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
     directional = [r for r in rows if r.get("stage") in ("ENTERED", "VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET")]
     entered = [r for r in directional if r.get("stage") == "ENTERED"]
     vetoed = [r for r in directional if r.get("stage") in ("VETOED_META", "VETOED_CERT", "VETOED_SNIPER", "VETOED_BUCKET")]
+    observation_only = [r for r in rows if r.get("stage") == "OBSERVATION_ONLY"]
     before_m = _metrics(directional)
     after_m = _metrics(entered)
     vetoed_m = _metrics(vetoed)
@@ -174,6 +175,7 @@ def _group_report(rows: list[dict]) -> dict[str, Any]:
         "before_filters": before_m,
         "after_filters": after_m,
         "vetoed_shadow": vetoed_m,
+        "observation_only": _metrics(observation_only),
         "delta": _delta(before_m, after_m, vetoed_m),
         "verdict": _verdict(before_m, after_m, vetoed_m),
     }
