@@ -1506,6 +1506,154 @@ class Store:
             )
             self._conn.commit()
 
+
+    def open_paper_trade_atomic(self, trade: dict, account_fields: dict, audit_payload: dict) -> int:
+        """Grava trade, conta e auditoria PAPER em uma única transação."""
+        self.ensure_account()
+        audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
+        keys = [
+            "balance", "peak", "stake", "consecutive_losses", "status", "wins", "losses",
+            "ties", "hypothetical_payout", "day_key", "day_pnl", "reserved", "exposure", "last_was_loss",
+        ]
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                cur = self._conn.execute(
+                    """INSERT INTO paper_trades (
+                        decision_id, symbol, direction, stake, payout_source, payout_rate,
+                        result, pnl, balance_after, opened_at_ms, closed_at_ms, horizon, entry_close
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        trade.get("decision_id"), trade["symbol"], trade["direction"], trade["stake"],
+                        trade["payout_source"], trade.get("payout_rate"), trade.get("result"),
+                        trade.get("pnl"), trade.get("balance_after"), trade["opened_at_ms"],
+                        trade.get("closed_at_ms"), trade["horizon"], trade["entry_close"],
+                    ),
+                )
+                sets = ", ".join(f"{key}=?" for key in keys)
+                self._conn.execute(
+                    f"UPDATE paper_account SET {sets} WHERE id=1",
+                    [account_fields.get(key) for key in keys],
+                )
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(time.time() * 1000), "paper_open", audit_json),
+                )
+                self._conn.commit()
+                return int(cur.lastrowid)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def settle_paper_trade_atomic(
+        self, trade_id: int, result: str, pnl: float | None, balance_after: float,
+        closed_at_ms: int, account_fields: dict, audit_payload: dict,
+    ) -> None:
+        """Liquida trade, atualiza conta e audita com rollback integral."""
+        audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
+        keys = [
+            "balance", "peak", "stake", "consecutive_losses", "status", "wins", "losses",
+            "ties", "hypothetical_payout", "day_key", "day_pnl", "reserved", "exposure", "last_was_loss",
+        ]
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                cur = self._conn.execute(
+                    """UPDATE paper_trades
+                       SET result=?, pnl=?, balance_after=?, closed_at_ms=?
+                       WHERE id=? AND result IS NULL""",
+                    (result, pnl, balance_after, closed_at_ms, int(trade_id)),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError("operação PAPER inexistente ou já liquidada")
+                account_cur = self._conn.execute(
+                    f"UPDATE paper_account SET {', '.join(f'{key}=?' for key in keys)} WHERE id=1",
+                    [account_fields.get(key) for key in keys],
+                )
+                if account_cur.rowcount != 1:
+                    raise RuntimeError("conta PAPER indisponível durante liquidação")
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(time.time() * 1000), "paper_settle", audit_json),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def open_experimental_trade_atomic(self, trade: dict, account_fields: dict, audit_payload: dict) -> int:
+        """Grava trade, conta e auditoria experimental em uma transação."""
+        self.ensure_experimental()
+        audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                cur = self._conn.execute(
+                    """INSERT INTO experimental_trades (
+                        symbol, direction, stake, payout_source, payout_rate, result, pnl, balance_after,
+                        opened_at_ms, closed_at_ms, horizon, entry_close, interval
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        trade["symbol"], trade["direction"], trade["stake"], trade["payout_source"],
+                        trade.get("payout_rate"), trade.get("result"), trade.get("pnl"),
+                        trade.get("balance_after"), trade["opened_at_ms"], trade.get("closed_at_ms"),
+                        trade["horizon"], trade["entry_close"], trade["interval"],
+                    ),
+                )
+                self._conn.execute(
+                    """UPDATE experimental_account SET balance=?, stake=?, wins=?, losses=?, ties=?, status=?
+                       WHERE id=1""",
+                    (
+                        account_fields["balance"], account_fields["stake"], account_fields["wins"],
+                        account_fields["losses"], account_fields["ties"], account_fields["status"],
+                    ),
+                )
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(time.time() * 1000), "experimental_open", audit_json),
+                )
+                self._conn.commit()
+                return int(cur.lastrowid)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def settle_experimental_trade_atomic(
+        self, trade_id: int, result: str, pnl: float, balance_after: float,
+        closed_at_ms: int, account_fields: dict, audit_payload: dict,
+    ) -> None:
+        """Liquida trade, atualiza conta e audita com rollback integral."""
+        audit_json = json.dumps(audit_payload, ensure_ascii=False, default=str, allow_nan=False)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                cur = self._conn.execute(
+                    """UPDATE experimental_trades
+                       SET result=?, pnl=?, balance_after=?, closed_at_ms=?
+                       WHERE id=? AND result IS NULL""",
+                    (result, pnl, balance_after, closed_at_ms, int(trade_id)),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError("operação experimental inexistente ou já liquidada")
+                account_cur = self._conn.execute(
+                    """UPDATE experimental_account SET balance=?, stake=?, wins=?, losses=?, ties=?, status=?
+                       WHERE id=1""",
+                    (
+                        account_fields["balance"], account_fields["stake"], account_fields["wins"],
+                        account_fields["losses"], account_fields["ties"], account_fields["status"],
+                    ),
+                )
+                if account_cur.rowcount != 1:
+                    raise RuntimeError("conta experimental indisponível durante liquidação")
+                self._conn.execute(
+                    "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                    (int(time.time() * 1000), "experimental_settle", audit_json),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def ensure_experimental(self) -> None:
         with self._lock:
             row = self._conn.execute("SELECT id FROM experimental_account WHERE id=1").fetchone()
