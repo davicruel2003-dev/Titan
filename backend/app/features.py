@@ -93,20 +93,40 @@ def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray,
             if arr.ndim != 1 or len(arr) != len(times):
                 raise ValueError("OHLCV deve ser unidimensional e alinhado aos timestamps")
             arrays.append(arr)
+        if len(times) and (np.any(times < 0) or np.any(times > np.iinfo(np.int64).max)):
+            return np.full((len(times), len(NAMES)), np.nan)
+        prices_open, prices_high, prices_low, prices_close, volumes = arrays
+        valid = (
+            np.isfinite(prices_open) & np.isfinite(prices_high)
+            & np.isfinite(prices_low) & np.isfinite(prices_close)
+            & np.isfinite(volumes)
+            & (prices_open > 0.0) & (prices_high > 0.0)
+            & (prices_low > 0.0) & (prices_close > 0.0)
+            & (volumes >= 0.0)
+            & (prices_low <= prices_high)
+            & (prices_low <= prices_open) & (prices_open <= prices_high)
+            & (prices_low <= prices_close) & (prices_close <= prices_high)
+        )
+        result = np.full((len(times), len(NAMES)), np.nan)
         if len(times) < 2:
-            return _causal_matrix_contiguous(times, *arrays)
+            if len(times) == 1 and valid[0]:
+                result[:] = _causal_matrix_contiguous(times, *arrays)
+            return result
         delta = np.diff(times.astype(np.int64))
         if np.any(delta <= 0):
-            return np.full((len(times), len(NAMES)), np.nan)
+            return result
         cadence, counts = np.unique(delta, return_counts=True)
         expected = int(cadence[np.flatnonzero(counts == counts.max())[0]])
         if expected <= 0:
-            return np.full((len(times), len(NAMES)), np.nan)
-        breaks = np.flatnonzero(delta != expected) + 1
-        boundaries = np.concatenate(([0], breaks, [len(times)]))
-        result = np.full((len(times), len(NAMES)), np.nan)
-        for start, end in zip(boundaries[:-1], boundaries[1:]):
-            if end > start:
+            return result
+        # Cada candle inválido também é uma quebra: nenhuma janela pode atravessá-lo.
+        boundaries = {0, len(times)}
+        boundaries.update((np.flatnonzero(delta != expected) + 1).tolist())
+        boundaries.update((np.flatnonzero(~valid)).tolist())
+        boundaries.update((np.flatnonzero(~valid) + 1).tolist())
+        ordered = sorted(boundaries)
+        for start, end in zip(ordered[:-1], ordered[1:]):
+            if end > start and np.all(valid[start:end]):
                 result[start:end] = _causal_matrix_contiguous(
                     times[start:end], *(arr[start:end] for arr in arrays)
                 )
