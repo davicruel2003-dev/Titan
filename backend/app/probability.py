@@ -335,7 +335,7 @@ def suggestion_record_by_threshold(prob: np.ndarray, y: np.ndarray, thresholds: 
 def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval: str) -> dict:
     Xfull = causal_matrix(times, open_, high, low, close, volume)
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = _labels_on_contiguous_bars(times, close, HORIZON, INTERVAL_MS[interval])
     if len(close) < 200:
         return _empty(interval, "série curta")
     t0, dev_end, confirm_end, t_last = split_bounds(times)
@@ -460,12 +460,31 @@ def _empty(interval: str, reason: str) -> dict:
     }
 
 
-def latest_probability(times, open_, high, low, close, volume, method: str = "platt") -> float:
+def _labels_on_contiguous_bars(times, close, horizon: int, bar_ms: int) -> np.ndarray:
+    """Só rotula vencimentos quando todos os candles do horizonte são adjacentes."""
+    times = np.asarray(times, dtype=np.int64)
+    close = np.asarray(close, dtype=float)
+    if times.ndim != 1 or close.ndim != 1 or len(times) != len(close):
+        raise ValueError("times e close precisam ser vetores alinhados")
+    if horizon <= 0 or bar_ms <= 0:
+        raise ValueError("horizon e bar_ms precisam ser positivos")
+    y = vertical_labels(close, horizon)
+    if len(times) <= horizon:
+        return y
+    valid = np.ones(len(times) - horizon, dtype=bool)
+    gaps = np.diff(times)
+    for step in range(horizon):
+        valid &= gaps[step : step + len(valid)] == bar_ms
+    y[: len(valid)][~valid] = np.nan
+    return y
+
+
+def latest_probability(times, open_, high, low, close, volume, method: str = "platt", bar_ms: int = 60_000) -> float:
     if len(close) < 80:
         return 0.5
     matrix = causal_matrix(times, open_, high, low, close, volume)
     X = matrix[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = _labels_on_contiguous_bars(times, close, HORIZON, bar_ms)
     return calibrated_at(X, y, len(close) - 1, method)
 
 
@@ -483,7 +502,7 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
     """Decisões fora da amostra, cada uma contra o fechamento real. Não preenche buracos."""
     Xfull = causal_matrix(times, open_, high, low, close, volume)
     X = Xfull[:, list(FEATURE_INDEX)]
-    y = vertical_labels(close, HORIZON)
+    y = _labels_on_contiguous_bars(times, close, HORIZON, INTERVAL_MS[interval])
     if len(close) < 200:
         return []
     t0, dev_end, _confirm_end, _t_last = split_bounds(times)
