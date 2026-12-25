@@ -350,7 +350,7 @@ def evaluate_frame(times: np.ndarray, open_, high, low, close, volume, interval:
         tr = purged_mask(times, *fold["train"], HORIZON, bar, fold["val_cal"][0])
         cal = purged_mask(times, *fold["val_cal"], HORIZON, bar, fold["val_tau"][0])
         tau_m = purged_mask(times, *fold["val_tau"], HORIZON, bar, fold["test"][0])
-        te = (times >= fold["test"][0]) & (times < fold["test"][1]) & np.isfinite(y)
+        te = purged_mask(times, *fold["test"], HORIZON, bar, fold["test"][1]) & np.isfinite(y)
         x_tr, y_tr = _rows(X, y, tr)
         x_cal, y_cal = _rows(X, y, cal)
         x_tau, y_tau = _rows(X, y, tau_m)
@@ -502,6 +502,7 @@ def oos_trades(times: np.ndarray, open_, high, low, close, volume, interval: str
         x_tau, y_tau = _rows(X, y, tau_m)
         idx = np.where(te & np.isfinite(X).all(axis=1))[0]
         idx = idx[(idx + HORIZON) < len(close)]
+        idx = idx[times[idx] + HORIZON * bar < fold["test"][1]]
         if len(y_tr) < 80 or len(y_cal) < 20 or len(idx) < 10:
             continue
         # Não selecionar o calibrador usando val_tau: esse mesmo bloco escolhe o limiar.
