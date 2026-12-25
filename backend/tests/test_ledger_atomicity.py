@@ -411,7 +411,7 @@ def test_session_reset_rolls_back_all_ledger_cancellations_when_audit_fails(tmp_
         store.archive_and_open_session(1_800_000_120_000)
 
     # A falha de auditoria não pode deixar sessão parcialmente resetada.
-    assert store.active_session_id() == session_id
+    assert store.current_session_id() == session_id
     assert len(store.open_trades()) == 1
     assert len(store.open_experimental()) == 1
     assert store.trades(limit=1)[0]["result"] is None
