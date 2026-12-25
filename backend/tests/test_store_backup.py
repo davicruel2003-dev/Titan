@@ -140,3 +140,32 @@ def test_conflicting_duplicate_candle_is_audited_without_overwriting(tmp_path):
     finally:
         store.close()
 \n
+
+def test_same_market_candle_from_another_source_is_not_a_content_conflict(tmp_path):
+    store = Store(tmp_path / "same-market.db")
+    try:
+        historical = check_integrity(
+            Candle(
+                "BTCUSDT.OTC", "1m", 1_700_000_040_000,
+                100.0, 101.0, 99.0, 100.5, 12.0,
+                "REST_HISTORICAL", 1_700_000_100_000,
+            )
+        )
+        live = check_integrity(
+            Candle(
+                "BTCUSDT.OTC", "1m", 1_700_000_040_000,
+                100.0, 101.0, 99.0, 100.5, 12.0,
+                "LIVE_WS", 1_700_000_101_000,
+            )
+        )
+        assert store.insert_candle(historical) is True
+        assert store.insert_candle(live) is False
+        assert store._conn.execute(
+            "SELECT COUNT(*) FROM audit WHERE kind='candle_content_conflict'"
+        ).fetchone()[0] == 0
+        rows = store.candles("BTCUSDT.OTC", "1m")
+        assert len(rows) == 1
+        assert rows[0]["source"] == "REST_HISTORICAL"
+    finally:
+        store.close()
+\n
