@@ -378,3 +378,21 @@ def test_suggest_rejects_neutral_threshold_at_half():
     assert result["certified"] is False
     assert result["p_up"] == pytest.approx(0.5)
     assert result["p_down"] == pytest.approx(0.5)
+
+
+def test_oos_threshold_metrics_reject_neutral_threshold():
+    result = suggestion_record_by_threshold(
+        np.array([0.99, 0.01, 0.99]),
+        np.array([1.0, 0.0, 1.0]),
+        np.array([0.5, 0.5, 0.6]),
+    )
+    assert result["n"] == 1
+    assert result["hits"] == 1
+
+
+@pytest.mark.parametrize(
+    "probability,threshold",
+    [(0.99, 0.5), (0.01, 0.5), (float("nan"), 0.6), (1.1, 0.6)],
+)
+def test_acted_side_fails_closed_on_invalid_or_neutral_inputs(probability, threshold):
+    assert probability_module._acted_side(probability, threshold) == "AGUARDAR"
