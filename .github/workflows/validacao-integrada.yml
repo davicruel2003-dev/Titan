@@ -43,6 +43,7 @@ on:
       - dev/front-g-independent-predictive-edge-loss-engine-2026-12-26
       - dev/front-h-market-microstructure-orderflow-predictive-edge-2026-12-26
       - dev/front-i-edge-persistence-regime-generalization-2026-12-26
+      - dev/front-j-economic-feasibility-predictive-horizons-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -82,6 +83,7 @@ on:
       - dev/front-g-independent-predictive-edge-loss-engine-2026-12-26
       - dev/front-h-market-microstructure-orderflow-predictive-edge-2026-12-26
       - dev/front-i-edge-persistence-regime-generalization-2026-12-26
+      - dev/front-j-economic-feasibility-predictive-horizons-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
