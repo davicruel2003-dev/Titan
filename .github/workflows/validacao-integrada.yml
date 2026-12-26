@@ -39,6 +39,7 @@ on:
       - dev/front-b-selective-abstention-calibration-loss-regimes-2026-12-26
       - dev/front-c-microstructure-loss-diagnosis-edge-discovery-2026-12-26
       - dev/front-d-xglobal-reconciliation-microstructure-prospective-2026-12-26
+      - dev/front-e-consolidated-audit-staging-prospective-readiness-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -74,6 +75,7 @@ on:
       - dev/front-b-selective-abstention-calibration-loss-regimes-2026-12-26
       - dev/front-c-microstructure-loss-diagnosis-edge-discovery-2026-12-26
       - dev/front-d-xglobal-reconciliation-microstructure-prospective-2026-12-26
+      - dev/front-e-consolidated-audit-staging-prospective-readiness-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
