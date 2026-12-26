@@ -59,6 +59,13 @@ from app.stratified_calibration import (
 from app.xglobal import parse_ws_message
 
 
+
+
+def _test_only_receipt_attestation(raw_bytes: bytes, source_origin: str) -> bool:
+    """Attestacao ficticia exclusiva de teste; nunca representa assinatura da corretora."""
+    return source_origin == "synthetic_test_fixture" and bool(raw_bytes)
+
+
 def _valid_receipt_payload(**overrides) -> dict:
     base = {
         "receipt_id": "RCPT-0001",
@@ -138,7 +145,7 @@ def test_cycle82_xglobal_undocumented_and_abstract_adapter_disabled():
 
 
 def test_cycle83_all_10_receipt_import_cases():
-    importer = BrokerReceiptImporter()
+    importer = BrokerReceiptImporter(attestation_verifier=_test_only_receipt_attestation)
     ctx = {
         "symbol": "EURUSD.OTC",
         "entry_close": 1.08500,
@@ -151,7 +158,7 @@ def test_cycle83_all_10_receipt_import_cases():
     valid_sha = hashlib.sha256(valid_raw.encode("utf-8")).hexdigest()
     r1 = importer.import_receipt(
         valid_raw,
-        source_origin="manual_official_export",
+        source_origin="synthetic_test_fixture",
         expected_sha256=valid_sha,
         expected_context=ctx,
     )
@@ -257,6 +264,22 @@ def test_cycle83_all_10_receipt_import_cases():
     assert r10["status"] == "BROKER_RECEIPT_MISSING"
     assert len(importer.audit_trail) >= 10
 
+
+
+def test_cycle91_default_importer_rejects_self_asserted_receipt_even_with_caller_hash():
+    importer = BrokerReceiptImporter()
+    raw = json.dumps(_valid_receipt_payload(), sort_keys=True)
+    caller_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    result = importer.import_receipt(
+        raw,
+        source_origin="manual_official_export",
+        expected_sha256=caller_hash,
+    )
+    assert result["accepted"] is False
+    assert result["status"] == "UNVERIFIABLE_SOURCE"
+    assert result["provenance_state"] == "UNVERIFIABLE"
+    assert result["errors"] == ["INDEPENDENT_SOURCE_ATTESTATION_MISSING_OR_INVALID"]
+    assert importer.records == ()
 
 # =====================================================================
 # CICLO 84 — RECONCILIACAO TEMPORAL E FINANCEIRA NAO-DESTRUTIVA
@@ -578,8 +601,8 @@ def test_cycle88_all_13_controlled_failure_and_resilience_scenarios(tmp_path: Pa
     assert rec_dup["issue_counts"]["DUPLICATE_RECORD"] == 1
 
     # 12. Conflito de liquidacao -> CONFLICTING_EVIDENCE
-    imp = BrokerReceiptImporter()
-    imp.import_receipt(_valid_receipt_payload(), source_origin="official_test")
+    imp = BrokerReceiptImporter(attestation_verifier=_test_only_receipt_attestation)
+    imp.import_receipt(_valid_receipt_payload(), source_origin="synthetic_test_fixture")
     conf = imp.import_receipt(_valid_receipt_payload(receipt_id="RCPT-0002", official_outcome="LOSS"), source_origin="official_test")
     assert conf["accepted"] is False and conf["provenance_state"] == "CONFLICTING_EVIDENCE"
 

@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 LIVE_BROKER_CONNECTION_ENABLED: bool = False
 REAL_ORDERS: int = 0
@@ -470,7 +470,15 @@ class BrokerReceiptImporter:
         "official_outcome",
     )
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        attestation_verifier: Callable[[bytes, str], bool] | None = None,
+    ) -> None:
+        # Sem verificador independente configurado, nenhum payload pode receber
+        # o estado BROKER_VERIFIED. SHA-256 sozinho prova integridade dos bytes,
+        # nao a identidade do emissor.
+        self._attestation_verifier = attestation_verifier
         self._by_receipt_id: dict[str, BrokerReceiptRecord] = {}
         self._by_operation_id: dict[str, BrokerReceiptRecord] = {}
         self._audit_trail: list[dict[str, Any]] = []
@@ -580,6 +588,30 @@ class BrokerReceiptImporter:
             }
 
         content_sha256 = _sha256_bytes(raw_bytes)
+
+        # A origem textual e o hash fornecido pelo proprio chamador nao autenticam
+        # o emissor. Exigir verificador independente (p.ex. assinatura/documento
+        # validado por chave oficial obtida de fonte confiavel). Por padrao: fail-closed.
+        attestation_ok = False
+        if self._attestation_verifier is not None:
+            try:
+                attestation_ok = self._attestation_verifier(raw_bytes, source_origin.strip()) is True
+            except Exception:
+                attestation_ok = False
+        if not attestation_ok:
+            self._log_audit(
+                "IMPORT",
+                "UNVERIFIABLE_SOURCE",
+                {"source_origin": source_origin.strip(), "content_sha256": content_sha256},
+            )
+            return {
+                "accepted": False,
+                "status": "UNVERIFIABLE_SOURCE",
+                "errors": ["INDEPENDENT_SOURCE_ATTESTATION_MISSING_OR_INVALID"],
+                "content_sha256": content_sha256,
+                "provenance_state": "UNVERIFIABLE",
+            }
+
         if expected_sha256 is not None and content_sha256 != str(expected_sha256).strip().lower():
             self._log_audit(
                 "IMPORT",
