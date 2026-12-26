@@ -370,3 +370,240 @@ class HierarchicalShrinkageCalibrator:
             z = float(np.clip(a * logits[i] + b, -20.0, 20.0))
             out[i] = 1.0 / (1.0 + math.exp(-z))
         return out
+
+
+# =====================================================================
+# CICLO 86 — MONITORAMENTO DE QUALIDADE DE CALIBRACAO E 6 ALERTAS
+# =====================================================================
+
+CALIBRATION_ALERT_CODES: tuple[str, ...] = (
+    "INSUFFICIENT_SAMPLE",
+    "CALIBRATION_DRIFT",
+    "HIGH_ECE",
+    "DEGRADED_BRIER",
+    "UNSTABLE_CALIBRATION",
+    "OUT_OF_DOMAIN_DISTRIBUTION",
+)
+
+
+def _compute_ece_and_brier(probs: np.ndarray, y_true: np.ndarray, n_bins: int = 10) -> tuple[float, float]:
+    p = np.asarray(probs, dtype=float)
+    y = np.asarray(y_true, dtype=float)
+    valid = np.isfinite(p) & ((y == 0.0) | (y == 1.0))
+    if not np.any(valid):
+        return 1.0, 1.0
+    pv = np.clip(p[valid], 0.0, 1.0)
+    yv = y[valid]
+    brier = float(np.mean((pv - yv) ** 2))
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = len(pv)
+    for b in range(n_bins):
+        lo, hi = edges[b], edges[b + 1]
+        mask = (pv >= lo) & (pv <= hi if b == n_bins - 1 else pv < hi)
+        cnt = int(np.sum(mask))
+        if cnt > 0:
+            ece += (cnt / n) * abs(float(np.mean(pv[mask])) - float(np.mean(yv[mask])))
+    return float(ece), brier
+
+
+def evaluate_calibration_alerts(
+    probs: Sequence[float] | np.ndarray,
+    y_true: Sequence[float] | np.ndarray,
+    *,
+    min_samples: int = 100,
+    max_ece: float = 0.03,
+    max_brier: float = 0.255,
+    baseline_ece: float | None = None,
+    baseline_brier: float | None = None,
+    max_ece_drift: float = 0.015,
+    max_brier_drift: float = 0.008,
+    fold_eces: Sequence[float] | None = None,
+    fold_briers: Sequence[float] | None = None,
+    max_fold_ece_std: float = 0.015,
+    max_fold_brier_std: float = 0.008,
+    train_domain_probs: Sequence[float] | np.ndarray | None = None,
+    max_domain_z: float = 3.0,
+    max_ood_fraction: float = 0.10,
+) -> dict[str, Any]:
+    """Avalia os 6 alertas obrigatorios do Ciclo 86 e forca AGUARDAR se a confiabilidade falhar.
+
+    Uma probabilidade bem calibrada nunca e apresentada como previsao lucrativa.
+    """
+    p = np.asarray(probs, dtype=float)
+    y = np.asarray(y_true, dtype=float)
+    valid = np.isfinite(p) & ((y == 0.0) | (y == 1.0))
+    n_valid = int(np.sum(valid))
+
+    alerts: list[dict[str, Any]] = []
+    ece, brier = _compute_ece_and_brier(p, y)
+
+    # 1. INSUFFICIENT_SAMPLE
+    if n_valid < int(min_samples):
+        alerts.append(
+            {
+                "code": "INSUFFICIENT_SAMPLE",
+                "value": n_valid,
+                "threshold": int(min_samples),
+                "message": f"Amostra insuficiente para calibracao confiavel ({n_valid} < {min_samples}).",
+            }
+        )
+
+    # 2. CALIBRATION_DRIFT
+    ece_drift = None if baseline_ece is None else float(ece - float(baseline_ece))
+    brier_drift = None if baseline_brier is None else float(brier - float(baseline_brier))
+    if (ece_drift is not None and ece_drift > max_ece_drift) or (
+        brier_drift is not None and brier_drift > max_brier_drift
+    ):
+        alerts.append(
+            {
+                "code": "CALIBRATION_DRIFT",
+                "ece_drift": round(ece_drift, 6) if ece_drift is not None else None,
+                "brier_drift": round(brier_drift, 6) if brier_drift is not None else None,
+                "thresholds": {"max_ece_drift": max_ece_drift, "max_brier_drift": max_brier_drift},
+                "message": "Deriva de calibracao detectada em relacao a referencia historica.",
+            }
+        )
+
+    # 3. HIGH_ECE
+    if ece > max_ece:
+        alerts.append(
+            {
+                "code": "HIGH_ECE",
+                "value": round(ece, 6),
+                "threshold": max_ece,
+                "message": f"ECE elevado ({ece:.5f} > {max_ece:.5f}).",
+            }
+        )
+
+    # 4. DEGRADED_BRIER
+    if brier > max_brier or (brier_drift is not None and brier_drift > max_brier_drift):
+        alerts.append(
+            {
+                "code": "DEGRADED_BRIER",
+                "value": round(brier, 6),
+                "threshold": max_brier,
+                "message": f"Brier Score deteriorado ({brier:.5f} > {max_brier:.5f}).",
+            }
+        )
+
+    # 5. UNSTABLE_CALIBRATION
+    fold_ece_std = float(np.std(fold_eces)) if fold_eces and len(fold_eces) >= 2 else 0.0
+    fold_brier_std = float(np.std(fold_briers)) if fold_briers and len(fold_briers) >= 2 else 0.0
+    if fold_ece_std > max_fold_ece_std or fold_brier_std > max_fold_brier_std:
+        alerts.append(
+            {
+                "code": "UNSTABLE_CALIBRATION",
+                "fold_ece_std": round(fold_ece_std, 6),
+                "fold_brier_std": round(fold_brier_std, 6),
+                "thresholds": {
+                    "max_fold_ece_std": max_fold_ece_std,
+                    "max_fold_brier_std": max_fold_brier_std,
+                },
+                "message": "Instabilidade de calibracao entre folds.",
+            }
+        )
+
+    # 6. OUT_OF_DOMAIN_DISTRIBUTION
+    ood_fraction = 0.0
+    domain_z = 0.0
+    if train_domain_probs is not None and n_valid > 0:
+        tp = np.asarray(train_domain_probs, dtype=float)
+        tp = tp[np.isfinite(tp)]
+        if len(tp) >= 10:
+            pv = p[valid]
+            t_min, t_max = float(np.min(tp)), float(np.max(tp))
+            t_mean, t_std = float(np.mean(tp)), max(float(np.std(tp)), 1e-6)
+            ood_fraction = float(np.mean((pv < t_min) | (pv > t_max)))
+            domain_z = abs(float(np.mean(pv)) - t_mean) / t_std
+            if ood_fraction > max_ood_fraction or domain_z > max_domain_z:
+                alerts.append(
+                    {
+                        "code": "OUT_OF_DOMAIN_DISTRIBUTION",
+                        "ood_fraction": round(ood_fraction, 6),
+                        "domain_z": round(domain_z, 6),
+                        "thresholds": {
+                            "max_ood_fraction": max_ood_fraction,
+                            "max_domain_z": max_domain_z,
+                        },
+                        "message": "Distribuicao de probabilidades fora do dominio observado no treino.",
+                    }
+                )
+
+    reliable = len(alerts) == 0
+    return {
+        "reliable": reliable,
+        "decision": "AGUARDAR" if not reliable else "CALIBRATION_OK_NO_EDGE_IMPLIED",
+        "profitable_edge_implied": False,
+        "alert_codes": [a["code"] for a in alerts],
+        "alerts": alerts,
+        "metrics": {
+            "n_valid": n_valid,
+            "ece": round(ece, 6),
+            "brier": round(brier, 6),
+            "ece_drift": round(ece_drift, 6) if ece_drift is not None else None,
+            "brier_drift": round(brier_drift, 6) if brier_drift is not None else None,
+            "fold_ece_std": round(fold_ece_std, 6),
+            "fold_brier_std": round(fold_brier_std, 6),
+            "ood_fraction": round(ood_fraction, 6),
+            "domain_z": round(domain_z, 6),
+        },
+    }
+
+
+class CalibrationQualityMonitor:
+    """Monitor stateful leve para qualidade de calibracao (Ciclo 86)."""
+
+    def __init__(
+        self,
+        *,
+        min_samples: int = 100,
+        max_ece: float = 0.03,
+        max_brier: float = 0.255,
+        max_ece_drift: float = 0.015,
+        max_brier_drift: float = 0.008,
+        max_fold_ece_std: float = 0.015,
+        max_fold_brier_std: float = 0.008,
+    ) -> None:
+        self.min_samples = min_samples
+        self.max_ece = max_ece
+        self.max_brier = max_brier
+        self.max_ece_drift = max_ece_drift
+        self.max_brier_drift = max_brier_drift
+        self.max_fold_ece_std = max_fold_ece_std
+        self.max_fold_brier_std = max_fold_brier_std
+        self.baseline_ece: float | None = None
+        self.baseline_brier: float | None = None
+        self.train_domain_probs: np.ndarray | None = None
+
+    def set_baseline(self, probs: Sequence[float] | np.ndarray, y_true: Sequence[float] | np.ndarray) -> dict[str, float]:
+        ece, brier = _compute_ece_and_brier(np.asarray(probs, dtype=float), np.asarray(y_true, dtype=float))
+        self.baseline_ece = ece
+        self.baseline_brier = brier
+        self.train_domain_probs = np.asarray(probs, dtype=float).copy()
+        return {"baseline_ece": round(ece, 6), "baseline_brier": round(brier, 6)}
+
+    def evaluate(
+        self,
+        probs: Sequence[float] | np.ndarray,
+        y_true: Sequence[float] | np.ndarray,
+        *,
+        fold_eces: Sequence[float] | None = None,
+        fold_briers: Sequence[float] | None = None,
+    ) -> dict[str, Any]:
+        return evaluate_calibration_alerts(
+            probs,
+            y_true,
+            min_samples=self.min_samples,
+            max_ece=self.max_ece,
+            max_brier=self.max_brier,
+            baseline_ece=self.baseline_ece,
+            baseline_brier=self.baseline_brier,
+            max_ece_drift=self.max_ece_drift,
+            max_brier_drift=self.max_brier_drift,
+            fold_eces=fold_eces,
+            fold_briers=fold_briers,
+            max_fold_ece_std=self.max_fold_ece_std,
+            max_fold_brier_std=self.max_fold_brier_std,
+            train_domain_probs=self.train_domain_probs,
+        )

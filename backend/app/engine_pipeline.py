@@ -10,7 +10,7 @@ Constrói uma análise causal com dependências explícitas (sem votação artif
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
@@ -1055,3 +1055,173 @@ def compute_experimental_hmm_params(close: np.ndarray, *, min_bars: int = 30) ->
         return fit_hmm(rets, n_iter=10, seed=0)
     except Exception:
         return None
+
+
+# =====================================================================
+# CICLO 87 — SISTEMA DE ABSTENCAO EXPLICAVEL E AUDITAVEL (10 GATILHOS)
+# =====================================================================
+
+EXPLAINABLE_ABSTENTION_TRIGGERS: tuple[str, ...] = (
+    "INCOMPLETE_CANDLE",
+    "DELAYED_CANDLE",
+    "BAD_TEMPORAL_SEQUENCE",
+    "FEED_DISCONNECTED",
+    "UNSTABLE_REGIME",
+    "INSUFFICIENT_CALIBRATION",
+    "MISSING_SETTLEMENT_EVIDENCE",
+    "REFERENCE_DIVERGENCE",
+    "NEGATIVE_EV_LOWER_BOUND",
+    "ARTIFICIALLY_COLLAPSED_COVERAGE",
+)
+
+
+def build_explainable_abstention_record(
+    *,
+    reason_code: str,
+    timestamp_ms: int,
+    triggering_data: Mapping[str, Any],
+    component: str,
+) -> dict[str, Any]:
+    """Cria registro auditavel individual de bloqueio com hash SHA-256 deterministico."""
+    import hashlib as _hashlib
+    import json as _json
+
+    payload = {
+        "reason_code": str(reason_code),
+        "timestamp_ms": int(timestamp_ms),
+        "triggering_data": dict(triggering_data),
+        "component": str(component),
+    }
+    canonical = _json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    payload["auditable_record_sha256"] = _hashlib.sha256(canonical).hexdigest()
+    return payload
+
+
+def evaluate_explainable_abstention(
+    *,
+    timestamp_ms: int,
+    candle_complete: bool = True,
+    candle_delay_ms: float = 0.0,
+    max_candle_delay_ms: float = 10_000.0,
+    temporal_sequence_valid: bool = True,
+    feed_connected: bool = True,
+    regime_stable: bool = True,
+    regime_diagnostics: Mapping[str, Any] | None = None,
+    calibration_reliable: bool = True,
+    calibration_diagnostics: Mapping[str, Any] | None = None,
+    settlement_evidence_present: bool = False,
+    reference_divergence_bps: float = 0.0,
+    max_reference_divergence_bps: float = 2.0,
+    ev_lower_bound: float = -0.10,
+    min_ev_lower_bound: float = 0.0,
+    coverage_ratio: float = 1.0,
+    min_coverage_ratio: float = 0.05,
+    ev_vs_coverage_curve: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Avalia todos os 10 gatilhos obrigatorios do Ciclo 87 e explica cada AGUARDAR com trilha SHA-256."""
+    blocks: list[dict[str, Any]] = []
+
+    def _block(code: str, data: Mapping[str, Any], comp: str) -> None:
+        blocks.append(
+            build_explainable_abstention_record(
+                reason_code=code,
+                timestamp_ms=int(timestamp_ms),
+                triggering_data=data,
+                component=comp,
+            )
+        )
+
+    # 1. INCOMPLETE_CANDLE
+    if candle_complete is not True:
+        _block("INCOMPLETE_CANDLE", {"candle_complete": candle_complete}, "settlement_sync_audit.CandleSyncGuard")
+
+    # 2. DELAYED_CANDLE
+    ok_d, d_val = _parse_finite_float(candle_delay_ms)
+    if not ok_d or d_val is None or d_val < 0.0 or d_val > float(max_candle_delay_ms):
+        _block(
+            "DELAYED_CANDLE",
+            {"candle_delay_ms": candle_delay_ms, "max_candle_delay_ms": max_candle_delay_ms},
+            "settlement_sync_audit.CandleSyncGuard",
+        )
+
+    # 3. BAD_TEMPORAL_SEQUENCE
+    if temporal_sequence_valid is not True:
+        _block("BAD_TEMPORAL_SEQUENCE", {"temporal_sequence_valid": temporal_sequence_valid}, "candles.check_integrity")
+
+    # 4. FEED_DISCONNECTED
+    if feed_connected is not True:
+        _block("FEED_DISCONNECTED", {"feed_connected": feed_connected}, "xglobal.feed_monitor")
+
+    # 5. UNSTABLE_REGIME
+    if regime_stable is not True:
+        _block(
+            "UNSTABLE_REGIME",
+            {"regime_stable": regime_stable, "diagnostics": dict(regime_diagnostics or {})},
+            "regime_intelligence.BayesianOnlineChangePointDetector",
+        )
+
+    # 6. INSUFFICIENT_CALIBRATION
+    if calibration_reliable is not True:
+        _block(
+            "INSUFFICIENT_CALIBRATION",
+            {"calibration_reliable": calibration_reliable, "diagnostics": dict(calibration_diagnostics or {})},
+            "stratified_calibration.CalibrationQualityMonitor",
+        )
+
+    # 7. MISSING_SETTLEMENT_EVIDENCE
+    if settlement_evidence_present is not True:
+        _block(
+            "MISSING_SETTLEMENT_EVIDENCE",
+            {"settlement_evidence_present": settlement_evidence_present, "status": "BROKER_RECEIPT_MISSING"},
+            "settlement_verification.BrokerReceiptImporter",
+        )
+
+    # 8. REFERENCE_DIVERGENCE
+    ok_div, div_val = _parse_finite_float(reference_divergence_bps)
+    if not ok_div or div_val is None or abs(div_val) > float(max_reference_divergence_bps):
+        _block(
+            "REFERENCE_DIVERGENCE",
+            {"reference_divergence_bps": reference_divergence_bps, "max_bps": max_reference_divergence_bps},
+            "settlement_verification.SettlementReconciler",
+        )
+
+    # 9. NEGATIVE_EV_LOWER_BOUND
+    ok_ev, ev_val = _parse_finite_float(ev_lower_bound)
+    if not ok_ev or ev_val is None or ev_val <= float(min_ev_lower_bound):
+        _block(
+            "NEGATIVE_EV_LOWER_BOUND",
+            {"ev_lower_bound": ev_lower_bound, "min_ev_lower_bound": min_ev_lower_bound},
+            "probabilistic_forecast.compute_ev_lower_confidence_bound",
+        )
+
+    # 10. ARTIFICIALLY_COLLAPSED_COVERAGE
+    ok_cov, cov_val = _parse_finite_float(coverage_ratio)
+    if not ok_cov or cov_val is None or cov_val < float(min_coverage_ratio):
+        _block(
+            "ARTIFICIALLY_COLLAPSED_COVERAGE",
+            {"coverage_ratio": coverage_ratio, "min_coverage_ratio": min_coverage_ratio},
+            "consensus_optimizer.detect_coverage_collapse",
+        )
+
+    abstain = len(blocks) > 0
+    reason_codes = [b["reason_code"] for b in blocks]
+    explanation_pt = (
+        f"AGUARDAR acionado por {len(blocks)} bloqueio(s): {', '.join(reason_codes)}."
+        if abstain
+        else "Nenhum bloqueio de abstencao acionado (execucao real permanece desativada)."
+    )
+
+    return {
+        "decision": "AGUARDAR" if abstain else "ELIGIBLE_OBSERVATION_ONLY",
+        "abstain": abstain,
+        "block_count": len(blocks),
+        "reason_codes": reason_codes,
+        "blocks": blocks,
+        "explanation_pt": explanation_pt,
+        "ev_vs_coverage_curve": list(ev_vs_coverage_curve) if ev_vs_coverage_curve is not None else [],
+        "guardrails": {
+            "REAL_ORDERS": 0,
+            "LIVE_EXECUTION": "DISABLED",
+            "MARTINGALE": "1.0x_HARD_BLOCKED",
+        },
+    }
