@@ -17,6 +17,7 @@ on:
       - dev/cycle4-multi-candle-triple-barrier-2026-12-25
       - dev/cycle5-10-loss-audit-observation-persistence-2026-12-25
       - dev/cycle11-13-audit-integration-prospective-2026-12-25
+      - dev/cycle14-18-runtime-integration-engines-2026-12-25
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -29,6 +30,7 @@ on:
       - dev/cycle3-cross-asset-meta-labeling-2026-12-25
       - dev/cycle4-multi-candle-triple-barrier-2026-12-25
       - dev/cycle5-10-loss-audit-observation-persistence-2026-12-25
+      - dev/cycle11-13-audit-integration-prospective-2026-12-25
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.

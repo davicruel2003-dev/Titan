@@ -22,7 +22,20 @@ from .probability import MIN_LIVE_CALIBRATION_BARS, latest_probability, with_sug
 from .safety import ASSETS, safety_snapshot
 from .evolution import Evolution
 from .scanner import Scanner
-from .filter_monitor import settle_due_filter_observations
+from .engine_pipeline import (
+    CYCLE17_ABSTENTION_TRIGGERS,
+    evaluate_integrated_engines,
+    evaluate_smart_abstention,
+)
+from .filter_monitor import build_filter_monitor_report, settle_due_filter_observations
+from .prospective_observation import (
+    HOLDOUT_STATUS,
+    LIVE_COLLECTION_ENABLED,
+    LIVE_EXECUTION_MODE,
+    REAL_ORDERS_LIMIT,
+    build_prospective_observation_record,
+    separate_signal_and_execution_buckets,
+)
 from .xglobal import XGlobalSocket, fetch_candles, fetch_symbols_metadata
 from .volume_diagnostics import VolumeDiagnostics
 
@@ -148,6 +161,7 @@ class Hub:
         self._symbols_meta: dict[str, dict] = {}
         self._symbols_meta_ts: float = 0.0
         self.auto.set_market_closed_provider(lambda sym: sym in self.market_closed_symbols)
+        self._prospective_observations: list[dict] = []
 
     def on_status(self, status: str) -> None:
         self.status = status
@@ -290,6 +304,184 @@ class Hub:
         score -= min(0.3, gaps * 0.02)
         return max(0.0, score), connected
 
+
+    def _validate_closed_ordered_frames(self, frames: list[Candle]) -> tuple[bool, str | None]:
+        if not frames:
+            return False, "EMPTY_CANDLES"
+        prev_t: int | None = None
+        for c in frames:
+            t = int(c.open_time_ms)
+            if prev_t is not None and t <= prev_t:
+                return False, "OUT_OF_ORDER_CANDLES"
+            prev_t = t
+            if not getattr(c, "complete", True) or not getattr(c, "integrity_ok", True):
+                return False, "INCOMPLETE_OR_INVALID_CANDLE"
+            vals = (float(c.open), float(c.high), float(c.low), float(c.close))
+            if not all(np.isfinite(v) and v > 0.0 for v in vals):
+                return False, "NON_FINITE_OR_NON_POSITIVE_OHLC"
+            if vals[1] < max(vals[0], vals[3]) or vals[2] > min(vals[0], vals[3]):
+                return False, "INVALID_OHLC_GEOMETRY"
+        return True, None
+
+    def _enrich_decision_with_integrated_engines(
+        self,
+        *,
+        symbol: str,
+        interval: str,
+        frames: list[Candle],
+        decision: dict,
+        spec: dict,
+        feed_delay_ms: int = 0,
+        candle_source: str = "LIVE_WS",
+        decision_id: int | str | None = None,
+        decided_at_ms: int | None = None,
+        enforce_abstention: bool = True,
+    ) -> dict:
+        """Ciclo 14 + 17 + 18: integra os 14 motores, abstenção inteligente e registro prospectivo."""
+        bar_ms = INTERVAL_MS.get(interval, 60_000)
+        candles_valid, candle_err = self._validate_closed_ordered_frames(frames)
+        p_up_raw = decision.get("p_up")
+        p_down_raw = decision.get("p_down")
+        prob_up = float(p_up_raw) if p_up_raw is not None and not isinstance(p_up_raw, bool) and np.isfinite(float(p_up_raw)) else None
+        prob_down = float(p_down_raw) if p_down_raw is not None and not isinstance(p_down_raw, bool) and np.isfinite(float(p_down_raw)) else None
+        best_prob = max(prob_up, prob_down) if (prob_up is not None and prob_down is not None) else (prob_up if prob_up is not None else 0.5)
+        ev80 = round(0.80 * float(best_prob) - (1.0 - float(best_prob)), 6)
+
+        m1_context = None
+        if hasattr(self, "_frames"):
+            try:
+                m1_frames = self._frames(symbol, "1m")
+                if len(m1_frames) >= 30:
+                    m1_context = {
+                        "open_time_ms": np.array([int(c.open_time_ms) for c in m1_frames], dtype=np.int64),
+                        "open": np.array([float(c.open) for c in m1_frames], dtype=float),
+                        "high": np.array([float(c.high) for c in m1_frames], dtype=float),
+                        "low": np.array([float(c.low) for c in m1_frames], dtype=float),
+                        "close": np.array([float(c.close) for c in m1_frames], dtype=float),
+                    }
+            except Exception:
+                m1_context = None
+
+        if candles_valid:
+            pipe = evaluate_integrated_engines(
+                timeframe=interval.upper() if interval.startswith(("1m", "5m", "15m")) is False else ("M" + interval[:-1]),
+                open_time_ms=np.array([int(c.open_time_ms) for c in frames], dtype=np.int64),
+                open_=np.array([float(c.open) for c in frames], dtype=float),
+                high=np.array([float(c.high) for c in frames], dtype=float),
+                low=np.array([float(c.low) for c in frames], dtype=float),
+                close=np.array([float(c.close) for c in frames], dtype=float),
+                ai_prob_up=prob_up,
+                min_prob_edge=0.0556,
+                m1_context=m1_context,
+                bar_ms=bar_ms,
+                candle_complete=True,
+                feed_delay_ms=int(feed_delay_ms),
+                horizon=int(decision.get("horizon") or 1),
+                expected_value=ev80,
+            )
+        else:
+            pipe = {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": candle_err or "INVALID_CANDLES",
+                "signal_state": "DADOS_INSUFICIENTES",
+                "trace": {"stages": {}, "dependencies": {}},
+            }
+
+        cal_brier = spec.get("brier") if isinstance(spec, dict) else None
+        cal_ece = spec.get("ece") if isinstance(spec, dict) else None
+        abstention = evaluate_smart_abstention(
+            prob_up=prob_up,
+            bars_available=len(frames),
+            min_bars_required=30,
+            candles_valid=candles_valid,
+            candle_complete=all(getattr(c, "complete", True) for c in frames) if frames else False,
+            feed_delay_ms=int(feed_delay_ms),
+            min_prob_edge=0.0556,
+            confidence=decision.get("confidence"),
+            calibration_brier=cal_brier,
+            calibration_ece=cal_ece,
+            pipeline_result=pipe,
+            regime_label=pipe.get("regime") or decision.get("regime"),
+            expected_value=ev80,
+            horizon_has_edge=(ev80 > 0.0),
+        )
+
+        deps = (pipe.get("trace") or {}).get("dependencies") or {}
+        decision["engine_pipeline_audit"] = {
+            "decision": pipe.get("decision"),
+            "allow": bool(pipe.get("allow", False)),
+            "reason": pipe.get("reason"),
+            "signal_state": pipe.get("signal_state"),
+            "regime": pipe.get("regime") or decision.get("regime"),
+            "ev80": ev80,
+            "volatility_momentum_independent": "2_momentum" not in tuple(deps.get("3_volatility_context", ())),
+            "stages_executed": sorted(list(((pipe.get("trace") or {}).get("stages") or {}).keys())),
+        }
+        decision["abstention_audit"] = abstention
+
+        if enforce_abstention and abstention["should_abstain"]:
+            decision["signal"] = "AGUARDAR"
+            decision["approved"] = False
+            decision["abstention_reason"] = abstention["primary_trigger"]
+
+        ts_ms = int(decided_at_ms or decision.get("decided_at_ms") or (int(frames[-1].open_time_ms) + bar_ms if frames else int(time.time() * 1000)))
+        horizon = max(1, int(decision.get("horizon") or 1))
+        exp_ms = ts_ms + horizon * bar_ms
+        rec_id = decision_id if decision_id is not None else f"{symbol}:{interval}:{ts_ms}"
+        final_dir = str(decision.get("signal") or "AGUARDAR").upper()
+        if final_dir not in ("COMPRA", "VENDA", "AGUARDAR"):
+            final_dir = "AGUARDAR"
+        bucket = "BLOCKED_DECISION" if final_dir == "AGUARDAR" else "OBSERVED_SIGNAL"
+        try:
+            prosp = build_prospective_observation_record(
+                decision_id=rec_id,
+                symbol=symbol,
+                timeframe=interval,
+                direction=final_dir,
+                probability=float(best_prob) if np.isfinite(best_prob) and 0.0 <= best_prob <= 1.0 else 0.5,
+                indicators={
+                    "p_up": prob_up,
+                    "p_down": prob_down,
+                    "ev80": ev80,
+                    "regime": decision["engine_pipeline_audit"]["regime"],
+                    "abstention_triggers": list(abstention["triggers"]),
+                },
+                model_version=str((getattr(self, "artifact", None) or {}).get("protocol_sha256") or "titan-runtime-c14"),
+                timestamp_ms=ts_ms,
+                candle_source=str(candle_source or "LIVE_WS").upper(),
+                integrity={
+                    "candle_complete": bool(candles_valid),
+                    "integrity_ok": bool(candles_valid),
+                    "feed_delay_ms": int(feed_delay_ms),
+                },
+                expected_expiry_ms=exp_ms,
+                validated_outcome="PENDING",
+                bucket=bucket,
+            ).to_dict()
+            decision["prospective_observation"] = prosp
+            buf = getattr(self, "_prospective_observations", None)
+            if buf is None:
+                self._prospective_observations = []
+                buf = self._prospective_observations
+            buf.append(prosp)
+            if len(buf) > 500:
+                del buf[:-500]
+        except Exception:
+            decision["prospective_observation"] = None
+        return decision
+
+    def get_filter_monitor_report(self) -> dict:
+        """Relatório integrado de observação, auditoria individual de LOSS e separação em 4 níveis."""
+        report = build_filter_monitor_report(
+            self.store,
+            market_closed_symbols=sorted(getattr(self, "market_closed_symbols", None) or set()),
+        )
+        report["runtime_prospective_buckets"] = separate_signal_and_execution_buckets(
+            list(getattr(self, "_prospective_observations", None) or [])
+        )
+        return report
+
     def _on_closed_m1(self, candle: Candle) -> None:
         resolve_due_decisions(self.store, candle)
         self._settle_due(candle)
@@ -323,6 +515,17 @@ class Hub:
                 decision_close_at_ms = frames[-1].open_time_ms + bar
                 decision["decided_at_ms"] = decision_close_at_ms
                 decision["close_at_decision"] = frames[-1].close
+                self._enrich_decision_with_integrated_engines(
+                    symbol=candle.symbol,
+                    interval=interval,
+                    frames=frames,
+                    decision=decision,
+                    spec=spec,
+                    feed_delay_ms=int(received_lag_ms),
+                    candle_source=str(candle.source or "LIVE_WS"),
+                    decided_at_ms=decision_close_at_ms,
+                    enforce_abstention=True,
+                )
                 decision_id = self.store.add_decision(
                     {
                         "decided_at_ms": decision_close_at_ms,
@@ -1011,6 +1214,17 @@ class Hub:
             dec["interval"] = interval
             dec["close_at_decision"] = float(frames[-1].close)
             dec["provenance"] = "LIVE_UNLOCKED_PAPER"
+            self._enrich_decision_with_integrated_engines(
+                symbol=symbol,
+                interval=interval,
+                frames=frames,
+                decision=dec,
+                spec=spec,
+                feed_delay_ms=0,
+                candle_source=str(getattr(frames[-1], "source", "LIVE_WS") or "LIVE_WS"),
+                decided_at_ms=now_ms,
+                enforce_abstention=False,
+            )
             self.decisions[symbol] = dec
             computed.append(dec)
         if computed:

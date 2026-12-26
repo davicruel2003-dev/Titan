@@ -312,3 +312,124 @@ def evaluate_integrated_engines(
         "prob_up": round(prob, 6),
         "trace": trace,
     }
+
+CYCLE17_ABSTENTION_TRIGGERS: tuple[str, ...] = (
+    "LOW_CONFIDENCE",
+    "POOR_CALIBRATION",
+    "INSUFFICIENT_DATA",
+    "DELAYED_FEED",
+    "ENGINE_DIVERGENCE",
+    "UNFAVORABLE_REGIME",
+    "NO_STATISTICAL_EDGE",
+)
+
+
+def evaluate_smart_abstention(
+    *,
+    prob_up: float | None,
+    bars_available: int,
+    min_bars_required: int = 30,
+    candles_valid: bool = True,
+    candle_complete: bool = True,
+    feed_delay_ms: int = 0,
+    max_delay_ms: int = 10_000,
+    min_prob_edge: float = 0.0556,
+    confidence: float | None = None,
+    min_confidence: float = 0.0,
+    calibration_brier: float | None = None,
+    calibration_ece: float | None = None,
+    max_brier: float = 0.25,
+    max_ece: float = 0.05,
+    pipeline_result: Mapping[str, Any] | None = None,
+    regime_label: str | None = None,
+    expected_value: float | None = None,
+    horizon_has_edge: bool | None = None,
+) -> dict[str, Any]:
+    """Avalia os 7 bloqueios inteligentes do Ciclo 17 (fail-closed -> AGUARDAR)."""
+    triggers: list[str] = []
+
+    # 1. INSUFFICIENT_DATA
+    prob_valid = (
+        prob_up is not None
+        and not isinstance(prob_up, bool)
+        and math.isfinite(float(prob_up))
+        and 0.0 <= float(prob_up) <= 1.0
+    )
+    if (
+        not candles_valid
+        or not candle_complete
+        or int(bars_available) < int(min_bars_required)
+        or not prob_valid
+    ):
+        triggers.append("INSUFFICIENT_DATA")
+
+    # 2. DELAYED_FEED
+    if isinstance(feed_delay_ms, bool) or int(feed_delay_ms) > int(max_delay_ms) or int(feed_delay_ms) < -5_000:
+        triggers.append("DELAYED_FEED")
+
+    # 3. POOR_CALIBRATION
+    if (
+        (calibration_brier is not None and not isinstance(calibration_brier, bool) and math.isfinite(float(calibration_brier)) and float(calibration_brier) >= float(max_brier))
+        or (calibration_ece is not None and not isinstance(calibration_ece, bool) and math.isfinite(float(calibration_ece)) and float(calibration_ece) > float(max_ece))
+    ):
+        triggers.append("POOR_CALIBRATION")
+
+    # 4. LOW_CONFIDENCE
+    if prob_valid:
+        edge = abs(float(prob_up) - 0.5)
+        if edge < float(min_prob_edge):
+            triggers.append("LOW_CONFIDENCE")
+    if (
+        confidence is not None
+        and not isinstance(confidence, bool)
+        and math.isfinite(float(confidence))
+        and float(confidence) < float(min_confidence)
+        and "LOW_CONFIDENCE" not in triggers
+    ):
+        triggers.append("LOW_CONFIDENCE")
+
+    # 5. ENGINE_DIVERGENCE
+    pipe_reason = str((pipeline_result or {}).get("reason") or "")
+    pipe_state = str((pipeline_result or {}).get("signal_state") or "")
+    if (
+        pipe_reason in (
+            "MTF_DIVERGENCE_VETO",
+            "CROSS_ASSET_DIVERGENCE_VETO",
+            "FALSE_BREAKOUT_UP_VETO",
+            "FALSE_BREAKOUT_DOWN_VETO",
+        )
+        or pipe_state == "SINAL_CONTRADITORIO"
+    ):
+        triggers.append("ENGINE_DIVERGENCE")
+
+    # 6. UNFAVORABLE_REGIME
+    reg = str(regime_label or (pipeline_result or {}).get("regime") or "").upper()
+    if (
+        pipe_reason in ("VOLATILITY_SPIKE_BLOCK", "TIMEFRAME_GUARD_BLOCK", "TIMEFRAME_GUARD_VETO")
+        or reg in ("EXTREME_VOL", "UNFAVORABLE", "SIDEWAYS_NO_EDGE", "HIGH_VOL_CHOP")
+    ):
+        triggers.append("UNFAVORABLE_REGIME")
+
+    # 7. NO_STATISTICAL_EDGE
+    if (
+        (expected_value is not None and not isinstance(expected_value, bool) and math.isfinite(float(expected_value)) and float(expected_value) <= 0.0)
+        or horizon_has_edge is False
+        or pipe_reason in ("NEGATIVE_EXPECTED_VALUE", "HORIZON_WITHOUT_EDGE")
+    ):
+        triggers.append("NO_STATISTICAL_EDGE")
+
+    should_abstain = len(triggers) > 0
+    direction = "AGUARDAR"
+    if not should_abstain and prob_valid:
+        direction = "COMPRA" if float(prob_up) > 0.5 else "VENDA"
+
+    return {
+        "should_abstain": should_abstain,
+        "decision": direction,
+        "triggers": triggers,
+        "primary_trigger": triggers[0] if triggers else None,
+        "evaluated_triggers": list(CYCLE17_ABSTENTION_TRIGGERS),
+    }
+
+
+run_14_engine_pipeline = evaluate_integrated_engines
