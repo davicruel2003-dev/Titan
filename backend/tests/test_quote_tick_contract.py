@@ -30,7 +30,7 @@ def test_accepts_explicit_bid_ask_quote():
     (quote(bid=float("nan")), "NON_FINITE_BID_ASK"),
     (quote(bid=1.2, ask=1.1), "INVALID_MARKET_QUOTE"),
     (quote(sequence=True), "INVALID_SEQUENCE"),
-    (quote(received_at_ms=900_000), "STALE_EVENT"),
+    (quote(received_at_ms=1_100_000), "STALE_EVENT"),
     (quote(event_time_ms=1_010_000), "FUTURE_EVENT"),
     (quote(source_id=""), "MISSING_SOURCE_ID"),
 ])
