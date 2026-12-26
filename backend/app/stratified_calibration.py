@@ -254,3 +254,119 @@ def calibration_diagnostics(
         "recall": recall,
         "curve": curve,
     }
+
+
+class HierarchicalShrinkageCalibrator:
+    """Calibrador hierárquico com shrinkage Empirical-Bayes (Ciclo 47).
+
+    Combina calibração global com estratos por:
+    - timeframe (M1/M5/M15)
+    - (asset, timeframe)
+    - (asset, timeframe, regime)
+    - (asset, timeframe, regime, hour_bucket)
+
+    Cada nível sofre shrinkage w = n / (n + prior_strength) em direção ao nível pai,
+    evitando sobreajuste em amostras pequenas.
+    """
+
+    def __init__(self, *, prior_strength: float = 200.0, min_stratum_samples: int = 30) -> None:
+        self.prior_strength = float(max(prior_strength, 1.0))
+        self.min_stratum_samples = int(max(min_stratum_samples, 10))
+        self._global_a: float = 1.0
+        self._global_b: float = 0.0
+        self._strata_params: dict[tuple[str, ...], tuple[float, float, int]] = {}
+
+    @staticmethod
+    def _fit_platt_pair(logits: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+        if len(y) < 10 or len(np.unique(y)) < 2:
+            rate = float(np.clip(np.mean(y) if len(y) else 0.5, 1e-4, 1.0 - 1e-4))
+            return 0.0, float(np.log(rate / (1.0 - rate)))
+        clf = LogisticRegression(C=0.5, max_iter=200)
+        clf.fit(logits.reshape(-1, 1), y.astype(int))
+        return float(clf.coef_[0, 0]), float(clf.intercept_[0])
+
+    @staticmethod
+    def _hour_bucket(hour: int) -> str:
+        h = int(hour) % 24
+        return f"H{(h // 4) * 4:02d}"
+
+    def fit(
+        self,
+        probs: np.ndarray,
+        y_true: np.ndarray,
+        *,
+        assets: Sequence[str],
+        timeframes: Sequence[str],
+        regimes: Sequence[str],
+        hours: Sequence[int],
+    ) -> "HierarchicalShrinkageCalibrator":
+        p = np.asarray(probs, dtype=float)
+        y = np.asarray(y_true, dtype=float)
+        valid = np.isfinite(p) & ((y == 0.0) | (y == 1.0))
+        logits = _safe_logit(p[valid])
+        yv = y[valid]
+        self._global_a, self._global_b = self._fit_platt_pair(logits, yv)
+        self._strata_params = {}
+
+        a_arr = [str(assets[i]) for i in range(len(p)) if valid[i]]
+        tf_arr = [str(timeframes[i]) for i in range(len(p)) if valid[i]]
+        rg_arr = [str(regimes[i]) for i in range(len(p)) if valid[i]]
+        hr_arr = [self._hour_bucket(int(hours[i])) for i in range(len(p)) if valid[i]]
+
+        # Agrupa indices por nivel hierarquico
+        buckets: dict[tuple[str, ...], list[int]] = {}
+        for i in range(len(yv)):
+            keys = (
+                ("TF", tf_arr[i]),
+                ("ATF", a_arr[i], tf_arr[i]),
+                ("ATFR", a_arr[i], tf_arr[i], rg_arr[i]),
+                ("ATFRH", a_arr[i], tf_arr[i], rg_arr[i], hr_arr[i]),
+            )
+            for k in keys:
+                buckets.setdefault(k, []).append(i)
+
+        for key, idxs in buckets.items():
+            if len(idxs) < self.min_stratum_samples:
+                continue
+            sub_l = logits[idxs]
+            sub_y = yv[idxs]
+            a_loc, b_loc = self._fit_platt_pair(sub_l, sub_y)
+            self._strata_params[key] = (a_loc, b_loc, len(idxs))
+        return self
+
+    def _shrunk_params(self, asset: str, timeframe: str, regime: str, hour: int) -> tuple[float, float]:
+        a_cur, b_cur = self._global_a, self._global_b
+        hb = self._hour_bucket(hour)
+        chain = (
+            ("TF", str(timeframe)),
+            ("ATF", str(asset), str(timeframe)),
+            ("ATFR", str(asset), str(timeframe), str(regime)),
+            ("ATFRH", str(asset), str(timeframe), str(regime), hb),
+        )
+        for key in chain:
+            entry = self._strata_params.get(key)
+            if entry is None:
+                continue
+            a_loc, b_loc, n_loc = entry
+            w = n_loc / (n_loc + self.prior_strength)
+            a_cur = w * a_loc + (1.0 - w) * a_cur
+            b_cur = w * b_loc + (1.0 - w) * b_cur
+        return a_cur, b_cur
+
+    def predict(
+        self,
+        probs: np.ndarray,
+        *,
+        assets: Sequence[str],
+        timeframes: Sequence[str],
+        regimes: Sequence[str],
+        hours: Sequence[int],
+    ) -> np.ndarray:
+        p = np.asarray(probs, dtype=float)
+        logits = _safe_logit(p)
+        out = np.empty(len(p), dtype=float)
+        for i in range(len(p)):
+            a, b = self._shrunk_params(assets[i], timeframes[i], regimes[i], int(hours[i]))
+            z = float(np.clip(a * logits[i] + b, -20.0, 20.0))
+            out[i] = 1.0 / (1.0 + math.exp(-z))
+        return out
