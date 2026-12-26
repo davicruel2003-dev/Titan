@@ -36,6 +36,11 @@ HOLDOUT_STATUS: str = "FROZEN_AND_UNTOUCHED"
 STATUS_BLOCKED_AGUARDAR: str = "BLOCKED_AGUARDAR"
 STATUS_ELIGIBLE_OFFLINE_ONLY: str = "ELIGIBLE_FOR_OFFLINE_RESEARCH_ONLY"
 
+# Minimo absoluto de comprovantes conciliados (alem da taxa), para impedir que
+# amostras minusculas (ex.: 1/1 = 100%) reabram a pesquisa direcional.
+DEFAULT_MIN_RECONCILED_COUNT: int = 30
+REASON_RECONCILED_COUNT_BELOW_MINIMUM: str = "RECONCILED_RECEIPT_COUNT_BELOW_MINIMUM"
+
 
 def _canonical_sha256(payload: Mapping[str, Any]) -> str:
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -70,10 +75,16 @@ class ReopeningGateInput:
     synthetic_data_present: bool = False
     min_reconciled_rate: float = 0.0
     max_conflict_rate: float = 0.0
+    min_reconciled_count: int = DEFAULT_MIN_RECONCILED_COUNT
 
 
 def _is_valid_nonneg_int(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _is_valid_positive_int(val: Any) -> bool:
+    """Inteiro estrito (bool rejeitado) maior ou igual a 1."""
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 1
 
 
 def _is_valid_unit_float(val: Any) -> bool:
@@ -101,13 +112,14 @@ def evaluate_reopening_gate(gate_input: ReopeningGateInput) -> dict[str, Any]:
         _is_valid_unit_float(gate_input.min_reconciled_rate)
         and _is_valid_unit_float(gate_input.max_conflict_rate)
     )
+    min_count_valid = _is_valid_positive_int(gate_input.min_reconciled_count)
     bounds_ok = (
         counts_ok
         and gate_input.reconciled_receipt_count <= gate_input.total_evaluated_records
         and gate_input.conflict_receipt_count <= gate_input.total_evaluated_records
     )
 
-    inputs_valid = source_ok and counts_ok and thresholds_ok and bounds_ok
+    inputs_valid = source_ok and counts_ok and thresholds_ok and bounds_ok and min_count_valid
     if not inputs_valid:
         blocking_reasons.append("INVALID_GATE_INPUT")
 
@@ -141,6 +153,16 @@ def evaluate_reopening_gate(gate_input: ReopeningGateInput) -> dict[str, Any]:
     if not reconciled_rate_ok:
         blocking_reasons.append("RECONCILED_RECEIPT_RATE_BELOW_THRESHOLD")
 
+    # (b2) Contagem minima absoluta de comprovantes conciliados (default 30),
+    # independente da taxa: 1/1 = 100% continua bloqueado.
+    reconciled_count_ok = (
+        min_count_valid
+        and _is_valid_nonneg_int(gate_input.reconciled_receipt_count)
+        and gate_input.reconciled_receipt_count >= gate_input.min_reconciled_count
+    )
+    if not reconciled_count_ok:
+        blocking_reasons.append(REASON_RECONCILED_COUNT_BELOW_MINIMUM)
+
     # (c) Ausencia de conflito de liquidacao acima do limite
     if not conflict_rate_ok:
         blocking_reasons.append("SETTLEMENT_CONFLICT_RATE_EXCEEDED")
@@ -162,6 +184,7 @@ def evaluate_reopening_gate(gate_input: ReopeningGateInput) -> dict[str, Any]:
         "inputs_valid": inputs_valid,
         "documentation_or_audited_source": docs_or_audited_source_ok,
         "reconciled_receipt_rate": reconciled_rate_ok,
+        "reconciled_receipt_count": reconciled_count_ok,
         "settlement_conflict_rate": conflict_rate_ok,
         "provenance_sha256_integrity": provenance_ok,
         "holdout_frozen_integrity": holdout_ok,
@@ -188,6 +211,7 @@ def evaluate_reopening_gate(gate_input: ReopeningGateInput) -> dict[str, Any]:
             "reconciled_rate": round(reconciled_rate, 6),
             "conflict_rate": round(conflict_rate, 6),
             "min_reconciled_rate": round(float(gate_input.min_reconciled_rate), 6) if thresholds_ok else None,
+            "min_reconciled_count": gate_input.min_reconciled_count if min_count_valid else None,
             "max_conflict_rate": round(float(gate_input.max_conflict_rate), 6) if thresholds_ok else None,
         },
         "guardrails": _guardrails_snapshot(),
@@ -210,6 +234,7 @@ def evaluate_from_reconciliation_report(
     synthetic_data_present: bool = False,
     min_reconciled_rate: float = 0.0,
     max_conflict_rate: float = 0.0,
+    min_reconciled_count: int = DEFAULT_MIN_RECONCILED_COUNT,
 ) -> dict[str, Any]:
     """Avalia o gate diretamente a partir do relatorio gerado por SettlementReconciler."""
     docs_ok = (
@@ -234,5 +259,6 @@ def evaluate_from_reconciliation_report(
         synthetic_data_present=synthetic_data_present,
         min_reconciled_rate=min_reconciled_rate,
         max_conflict_rate=max_conflict_rate,
+        min_reconciled_count=min_reconciled_count,
     )
     return evaluate_reopening_gate(gate_in)

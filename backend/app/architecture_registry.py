@@ -300,6 +300,15 @@ class MinimalCalibratedArchitecture:
 
 DEFAULT_OFFLINE_ALLOWED_LABELS: tuple[str, ...] = ("RETAIN", "SIMPLIFY")
 
+# Rotulos explicitos de auditoria do perfil experimental offline.
+EXPERIMENTAL_PROFILE_MINIMAL_FROZEN: str = "MINIMAL_FROZEN_BASELINE"
+EXPERIMENTAL_PROFILE_LEGACY_FULL: str = "LEGACY_FULL_NOT_FOR_CERTIFICATION"
+
+
+def experimental_profile_label(include_removed: bool) -> str:
+    """Rotula o perfil: legado completo (opt-in) nunca e o baseline congelado."""
+    return EXPERIMENTAL_PROFILE_LEGACY_FULL if bool(include_removed) else EXPERIMENTAL_PROFILE_MINIMAL_FROZEN
+
 
 def resolve_offline_experimental_modules(
     *,
@@ -330,6 +339,7 @@ def resolve_offline_experimental_modules(
 
     return {
         "profile": "SIMPLIFIED_DEFAULT" if not (include_removed or include_isolated or include_insufficient_evidence) else "CUSTOM_OPT_IN",
+        "experimental_profile": experimental_profile_label(include_removed),
         "include_removed": bool(include_removed),
         "include_isolated": bool(include_isolated),
         "include_insufficient_evidence": bool(include_insufficient_evidence),
@@ -383,6 +393,7 @@ def run_simplified_offline_profile(
 
     return {
         "profile": resolved["profile"],
+        "experimental_profile": resolved["experimental_profile"],
         "module_resolution": resolved,
         "n_bars": n_bars,
         "feature_dim": int(feats.shape[1]),
