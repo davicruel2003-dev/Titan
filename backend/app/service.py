@@ -24,6 +24,7 @@ from .evolution import Evolution
 from .scanner import Scanner
 from .engine_pipeline import (
     CYCLE17_ABSTENTION_TRIGGERS,
+    compute_directional_probability_and_ev80,
     evaluate_integrated_engines,
     evaluate_smart_abstention,
 )
@@ -337,15 +338,23 @@ class Hub:
         decided_at_ms: int | None = None,
         enforce_abstention: bool = True,
     ) -> dict:
-        """Ciclo 14 + 17 + 18: integra os 14 motores, abstenção inteligente e registro prospectivo."""
+        """Ciclo 14 + 17 + 18 + 19 + 20: integra os 14 motores, abstenção efetiva e registro prospectivo."""
         bar_ms = INTERVAL_MS.get(interval, 60_000)
         candles_valid, candle_err = self._validate_closed_ordered_frames(frames)
-        p_up_raw = decision.get("p_up")
-        p_down_raw = decision.get("p_down")
-        prob_up = float(p_up_raw) if p_up_raw is not None and not isinstance(p_up_raw, bool) and np.isfinite(float(p_up_raw)) else None
-        prob_down = float(p_down_raw) if p_down_raw is not None and not isinstance(p_down_raw, bool) and np.isfinite(float(p_down_raw)) else None
-        best_prob = max(prob_up, prob_down) if (prob_up is not None and prob_down is not None) else (prob_up if prob_up is not None else 0.5)
-        ev80 = round(0.80 * float(best_prob) - (1.0 - float(best_prob)), 6)
+        original_signal = str(decision.get("signal") or "AGUARDAR").strip().upper()
+        if original_signal not in ("COMPRA", "VENDA", "AGUARDAR"):
+            original_signal = "AGUARDAR"
+        decision["original_signal"] = original_signal
+        prob_info = compute_directional_probability_and_ev80(
+            p_up=decision.get("p_up"),
+            p_down=decision.get("p_down"),
+            direction=original_signal,
+            payout=0.80,
+        )
+        prob_up = prob_info["p_up"] if prob_info["valid"] else None
+        prob_down = prob_info["p_down"] if prob_info["valid"] else None
+        best_prob = float(prob_info["directional_probability"]) if prob_info["valid"] and prob_info["directional_probability"] is not None else 0.5
+        ev80 = float(prob_info["ev80"]) if prob_info["valid"] and prob_info["ev80"] is not None else -1.0
 
         m1_context = None
         if hasattr(self, "_frames"):
@@ -375,7 +384,7 @@ class Hub:
                 m1_context=m1_context,
                 bar_ms=bar_ms,
                 candle_complete=True,
-                feed_delay_ms=int(feed_delay_ms),
+                feed_delay_ms=feed_delay_ms,
                 horizon=int(decision.get("horizon") or 1),
                 expected_value=ev80,
             )
@@ -391,20 +400,22 @@ class Hub:
         cal_brier = spec.get("brier") if isinstance(spec, dict) else None
         cal_ece = spec.get("ece") if isinstance(spec, dict) else None
         abstention = evaluate_smart_abstention(
-            prob_up=prob_up,
+            prob_up=decision.get("p_up"),
+            prob_down=decision.get("p_down"),
+            direction=original_signal,
             bars_available=len(frames),
             min_bars_required=30,
             candles_valid=candles_valid,
             candle_complete=all(getattr(c, "complete", True) for c in frames) if frames else False,
-            feed_delay_ms=int(feed_delay_ms),
+            feed_delay_ms=feed_delay_ms,
             min_prob_edge=0.0556,
             confidence=decision.get("confidence"),
             calibration_brier=cal_brier,
             calibration_ece=cal_ece,
             pipeline_result=pipe,
             regime_label=pipe.get("regime") or decision.get("regime"),
-            expected_value=ev80,
-            horizon_has_edge=(ev80 > 0.0),
+            expected_value=ev80 if prob_info["valid"] else None,
+            horizon_has_edge=(bool(prob_info["valid"]) and ev80 > 0.0),
         )
 
         deps = (pipe.get("trace") or {}).get("dependencies") or {}
@@ -420,10 +431,27 @@ class Hub:
         }
         decision["abstention_audit"] = abstention
 
-        if enforce_abstention and abstention["should_abstain"]:
+        # Ciclo 19: bloqueio efetivo obrigatório em TODAS as rotas — nunca vazar COMPRA/VENDA com should_abstain=True.
+        decision["ev80"] = abstention["ev80"]
+        decision["directional_probability"] = abstention["directional_probability"]
+        decision["real_orders"] = 0
+        decision["live_execution"] = False
+        decision["abstention_enforced"] = True
+        if abstention["should_abstain"]:
             decision["signal"] = "AGUARDAR"
             decision["approved"] = False
             decision["abstention_reason"] = abstention["primary_trigger"]
+            decision["block_reason"] = abstention["primary_trigger"]
+            decision["abstention_reasons"] = list(abstention["triggers"])
+            if decision.get("justification"):
+                if str(abstention["primary_trigger"]) not in str(decision["justification"]):
+                    decision["justification"] = f"{decision['justification']} | BLOQUEIO:{abstention['primary_trigger']}"
+            else:
+                decision["justification"] = f"AGUARDAR · bloqueio efetivo ({abstention['primary_trigger']})"
+        else:
+            decision["abstention_reason"] = None
+            decision["block_reason"] = None
+            decision["abstention_reasons"] = []
 
         ts_ms = int(decided_at_ms or decision.get("decided_at_ms") or (int(frames[-1].open_time_ms) + bar_ms if frames else int(time.time() * 1000)))
         horizon = max(1, int(decision.get("horizon") or 1))
@@ -1223,14 +1251,26 @@ class Hub:
                 feed_delay_ms=0,
                 candle_source=str(getattr(frames[-1], "source", "LIVE_WS") or "LIVE_WS"),
                 decided_at_ms=now_ms,
-                enforce_abstention=False,
+                enforce_abstention=True,
             )
             self.decisions[symbol] = dec
             computed.append(dec)
         if computed:
             computed.sort(key=lambda d: (-(max(float(d["p_up"]), float(d["p_down"]))), -(float(d["confidence"])), d["symbol"]))
             return computed[:limit]
-        return stored
+        safe_stored = []
+        for item in stored:
+            row = dict(item)
+            audit = row.get("abstention_audit")
+            if isinstance(audit, dict) and audit.get("should_abstain") is True:
+                row["signal"] = "AGUARDAR"
+                row["approved"] = False
+                row["block_reason"] = audit.get("primary_trigger")
+                row["abstention_reason"] = audit.get("primary_trigger")
+            row["real_orders"] = 0
+            row["live_execution"] = False
+            safe_stored.append(row)
+        return safe_stored
 
     def start_paper_simulation(self, now_ms: int) -> dict:
         from .paper_session import start_session

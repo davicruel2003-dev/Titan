@@ -204,3 +204,186 @@ def separate_signal_and_execution_buckets(records: list[Mapping[str, Any]]) -> d
         "paper_operations": paper_operations,
         "real_operations": real_operations,
     }
+
+
+PROSPECTIVE_CHAIN_LINKS: tuple[str, ...] = (
+    "1_original_decision",
+    "2_final_signal",
+    "3_abstention_blocks",
+    "4_prospective_observation",
+    "5_entry_candle",
+    "6_expiry_candle",
+    "7_validated_outcome",
+    "8_individual_loss_audit",
+)
+
+
+def _valid_candle_dict(candle: Mapping[str, Any] | None) -> tuple[bool, list[str]]:
+    errs: list[str] = []
+    if not isinstance(candle, Mapping):
+        return False, ["candle_missing"]
+    if candle.get("complete") is not True or candle.get("integrity_ok") is not True:
+        errs.append("candle_incomplete_or_unverified")
+    ts = candle.get("open_time_ms")
+    if isinstance(ts, bool) or ts is None:
+        errs.append("candle_invalid_timestamp")
+    else:
+        try:
+            if int(ts) < 0:
+                errs.append("candle_negative_timestamp")
+        except (TypeError, ValueError):
+            errs.append("candle_invalid_timestamp")
+    vals: list[float] = []
+    for k in ("open", "high", "low", "close"):
+        v = candle.get(k)
+        if isinstance(v, bool) or v is None:
+            errs.append(f"candle_invalid_{k}")
+            continue
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            errs.append(f"candle_invalid_{k}")
+            continue
+        if not math.isfinite(fv) or fv <= 0.0:
+            errs.append(f"candle_non_positive_or_non_finite_{k}")
+        else:
+            vals.append(fv)
+    if len(vals) == 4:
+        o, h, l, c = vals
+        if h < max(o, c) or l > min(o, c):
+            errs.append("candle_invalid_ohlc_geometry")
+    return len(errs) == 0, errs
+
+
+def verify_prospective_chain_consistency(
+    *,
+    original_decision: Mapping[str, Any],
+    final_decision: Mapping[str, Any],
+    abstention_audit: Mapping[str, Any],
+    prospective_observation: Mapping[str, Any],
+    entry_candle: Mapping[str, Any],
+    expiry_candle: Mapping[str, Any] | None = None,
+    validated_outcome: str = "PENDING",
+    individual_loss_audit: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ciclo 23: audita a consistência ponta a ponta nos 8 elos da cadeia prospectiva."""
+    violations: list[str] = []
+
+    # Travas globais obrigatórias
+    if REAL_ORDERS_LIMIT != 0 or LIVE_EXECUTION_MODE != "DISABLED" or HOLDOUT_STATUS != "FROZEN_AND_UNTOUCHED" or LIVE_COLLECTION_ENABLED is not False:
+        violations.append("GOVERNANCE_LOCK_VIOLATION")
+
+    # Elo 1: decisão original
+    orig_sig = str(original_decision.get("signal") or original_decision.get("original_signal") or "").strip().upper()
+    orig_sym = str(original_decision.get("symbol") or "").strip()
+    if orig_sig not in ALLOWED_DIRECTIONS:
+        violations.append("LINK1_INVALID_ORIGINAL_SIGNAL")
+    if not orig_sym:
+        violations.append("LINK1_MISSING_SYMBOL")
+
+    # Elo 2 & 3: sinal final vs bloqueios de abstenção
+    final_sig = str(final_decision.get("signal") or "").strip().upper()
+    final_approved = final_decision.get("approved")
+    should_abstain = abstention_audit.get("should_abstain")
+    triggers = list(abstention_audit.get("triggers") or [])
+
+    if final_sig not in ALLOWED_DIRECTIONS:
+        violations.append("LINK2_INVALID_FINAL_SIGNAL")
+    if not isinstance(should_abstain, bool):
+        violations.append("LINK3_INVALID_SHOULD_ABSTAIN")
+    if should_abstain is True:
+        if final_sig != "AGUARDAR":
+            violations.append("LINK2_ABSTENTION_BYPASS_SIGNAL_NOT_AGUARDAR")
+        if final_approved is not False:
+            violations.append("LINK2_ABSTENTION_BYPASS_APPROVED_NOT_FALSE")
+        if len(triggers) == 0:
+            violations.append("LINK3_ABSTENTION_WITHOUT_TRIGGERS")
+        if not final_decision.get("block_reason") and not final_decision.get("abstention_reason"):
+            violations.append("LINK3_MISSING_EXPLICIT_BLOCK_REASON")
+    if final_decision.get("real_orders", 0) != 0 or final_decision.get("live_execution", False) is True:
+        violations.append("LINK2_REAL_EXECUTION_FORBIDDEN")
+
+    # Elo 4: registro prospectivo (12 campos obrigatórios + não-execução real)
+    for field in PROSPECTIVE_OBSERVATION_FIELDS:
+        if field not in prospective_observation:
+            violations.append(f"LINK4_MISSING_FIELD:{field}")
+    if prospective_observation.get("is_real_execution") is not False:
+        violations.append("LINK4_MARKED_AS_REAL_EXECUTION")
+    if prospective_observation.get("real_orders") != 0:
+        violations.append("LINK4_NON_ZERO_REAL_ORDERS")
+    if str(prospective_observation.get("direction") or "").upper() != final_sig:
+        violations.append("LINK4_DIRECTION_MISMATCH_FINAL_SIGNAL")
+    if orig_sym and str(prospective_observation.get("symbol") or "").strip() != orig_sym:
+        violations.append("LINK4_SYMBOL_MISMATCH")
+    bucket = str(prospective_observation.get("bucket") or "").upper()
+    if final_sig == "AGUARDAR" and bucket != "BLOCKED_DECISION":
+        violations.append("LINK4_BLOCKED_SIGNAL_WRONG_BUCKET")
+    if final_sig in ("COMPRA", "VENDA") and bucket not in ("OBSERVED_SIGNAL", "PAPER_OPERATION"):
+        violations.append("LINK4_ACTIVE_SIGNAL_WRONG_BUCKET")
+
+    # Elo 5: candle de entrada
+    entry_ok, entry_errs = _valid_candle_dict(entry_candle)
+    if not entry_ok:
+        violations.extend(f"LINK5_{e.upper()}" for e in entry_errs)
+
+    # Elo 6 & 7: candle de expiração e resultado validado
+    outcome_norm = str(validated_outcome or "PENDING").strip().upper()
+    if outcome_norm not in ALLOWED_OUTCOMES:
+        violations.append("LINK7_INVALID_VALIDATED_OUTCOME")
+    if str(prospective_observation.get("validated_outcome") or "PENDING").strip().upper() != outcome_norm:
+        violations.append("LINK7_PROSPECTIVE_OUTCOME_MISMATCH")
+
+    if outcome_norm != "PENDING":
+        if expiry_candle is None:
+            violations.append("LINK6_SETTLED_WITHOUT_EXPIRY_CANDLE")
+        else:
+            exp_ok, exp_errs = _valid_candle_dict(expiry_candle)
+            if not exp_ok:
+                violations.extend(f"LINK6_{e.upper()}" for e in exp_errs)
+            exp_src = str(expiry_candle.get("source") or "").strip().upper()
+            if exp_src != "LIVE_WS":
+                violations.append("LINK6_EXPIRY_NOT_LIVE_WS")
+            if entry_ok and exp_ok:
+                entry_ts = int(entry_candle["open_time_ms"])
+                exp_ts = int(expiry_candle["open_time_ms"])
+                if exp_ts <= entry_ts:
+                    violations.append("LINK6_EXPIRY_NOT_AFTER_ENTRY")
+                entry_close = float(entry_candle["close"])
+                exp_close = float(expiry_candle["close"])
+                if final_sig == "COMPRA":
+                    expected_out = "WIN" if exp_close > entry_close else ("LOSS" if exp_close < entry_close else "EMPATE")
+                elif final_sig == "VENDA":
+                    expected_out = "WIN" if exp_close < entry_close else ("LOSS" if exp_close > entry_close else "EMPATE")
+                else:
+                    expected_out = "PENDING"
+                    violations.append("LINK7_AGUARDAR_CANNOT_SETTLE_DIRECTIONAL")
+                if expected_out != "PENDING" and outcome_norm != expected_out:
+                    violations.append(f"LINK7_OUTCOME_PRICE_MISMATCH:got={outcome_norm},expected={expected_out}")
+
+    # Elo 8: auditoria individual de LOSS (17 campos, não-causal, não-execução real)
+    if outcome_norm == "LOSS":
+        if not isinstance(individual_loss_audit, Mapping):
+            violations.append("LINK8_MISSING_INDIVIDUAL_LOSS_AUDIT")
+        else:
+            if individual_loss_audit.get("is_real_execution") is not False:
+                violations.append("LINK8_LOSS_AUDIT_REAL_EXECUTION_FORBIDDEN")
+            hyps = individual_loss_audit.get("hypotheses")
+            top_causal = individual_loss_audit.get("causality_proven")
+            if top_causal is True or (isinstance(hyps, list) and any(isinstance(h, Mapping) and h.get("causality_proven") is not False for h in hyps)):
+                violations.append("LINK8_CAUSALITY_PROVEN_MUST_BE_FALSE")
+            if str(individual_loss_audit.get("decision_id")) != str(prospective_observation.get("decision_id")):
+                violations.append("LINK8_DECISION_ID_MISMATCH")
+            if orig_sym and str(individual_loss_audit.get("symbol") or "").strip() != orig_sym:
+                violations.append("LINK8_SYMBOL_MISMATCH")
+
+    return {
+        "consistent": len(violations) == 0,
+        "violations": violations,
+        "checked_links": list(PROSPECTIVE_CHAIN_LINKS),
+        "governance": {
+            "real_orders_limit": REAL_ORDERS_LIMIT,
+            "live_execution_mode": LIVE_EXECUTION_MODE,
+            "holdout_status": HOLDOUT_STATUS,
+            "live_collection_enabled": LIVE_COLLECTION_ENABLED,
+        },
+    }
