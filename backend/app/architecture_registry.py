@@ -292,3 +292,103 @@ class MinimalCalibratedArchitecture:
             "real_orders": self.REAL_ORDERS,
             "live_execution": self.LIVE_EXECUTION,
         }
+
+
+# =====================================================================
+# CICLOS 96-97 — PERFIL EXPERIMENTAL OFFLINE SIMPLIFICADO (PADRAO)
+# =====================================================================
+
+DEFAULT_OFFLINE_ALLOWED_LABELS: tuple[str, ...] = ("RETAIN", "SIMPLIFY")
+
+
+def resolve_offline_experimental_modules(
+    *,
+    include_removed: bool = False,
+    include_isolated: bool = False,
+    include_insufficient_evidence: bool = False,
+) -> dict[str, Any]:
+    """Resolve quais modulos participam do caminho experimental offline padrao.
+
+    Por padrao, ignora modulos marcados como REMOVE_FROM_EXPERIMENTAL_PATH, ISOLATE e
+    INSUFFICIENT_EVIDENCE. Tudo permanece 100% reversivel via flags explicitas.
+    """
+    allowed: set[str] = set(DEFAULT_OFFLINE_ALLOWED_LABELS)
+    if include_removed:
+        allowed.add("REMOVE_FROM_EXPERIMENTAL_PATH")
+    if include_isolated:
+        allowed.add("ISOLATE")
+    if include_insufficient_evidence:
+        allowed.add("INSUFFICIENT_EVIDENCE")
+
+    active_modules: dict[str, dict[str, Any]] = {}
+    skipped_modules: dict[str, dict[str, Any]] = {}
+    for name, meta in PIPELINE_MODULE_CLASSIFICATION.items():
+        if str(meta["classification"]) in allowed:
+            active_modules[name] = meta
+        else:
+            skipped_modules[name] = meta
+
+    return {
+        "profile": "SIMPLIFIED_DEFAULT" if not (include_removed or include_isolated or include_insufficient_evidence) else "CUSTOM_OPT_IN",
+        "include_removed": bool(include_removed),
+        "include_isolated": bool(include_isolated),
+        "include_insufficient_evidence": bool(include_insufficient_evidence),
+        "active_count": len(active_modules),
+        "skipped_count": len(skipped_modules),
+        "active_modules": list(active_modules.keys()),
+        "skipped_modules": list(skipped_modules.keys()),
+        "reversible": True,
+        "historical_files_deleted": False,
+    }
+
+
+def run_simplified_offline_profile(
+    open_arr: np.ndarray,
+    high_arr: np.ndarray,
+    low_arr: np.ndarray,
+    close_arr: np.ndarray,
+    *,
+    include_removed: bool = False,
+    payout: float = 0.80,
+    bocpd_threshold: float = 0.35,
+    settlement_verified: bool = False,
+    prob_up_calibrated: float = 0.50,
+    ev_lcb: float = -0.10,
+) -> dict[str, Any]:
+    """Executa o perfil offline simplificado (features causais + BOCPD + decisao fail-closed).
+
+    Nunca executa ordens reais (REAL_ORDERS=0, LIVE_EXECUTION=DISABLED).
+    """
+    import time
+
+    t0 = time.perf_counter()
+    resolved = resolve_offline_experimental_modules(include_removed=include_removed)
+    feats = extract_minimal_causal_features(open_arr, high_arr, low_arr, close_arr)
+    n_bars = int(feats.shape[0])
+    recent_returns = feats[:, 0]
+
+    arch = MinimalCalibratedArchitecture(
+        payout=payout,
+        bocpd_threshold=bocpd_threshold,
+    )
+    decision_payload = arch.evaluate_single(
+        prob_up_calibrated=prob_up_calibrated,
+        ev_lcb=ev_lcb,
+        recent_returns=recent_returns[-min(n_bars, 250):] if n_bars > 0 else np.zeros(0, dtype=float),
+        calibration_reliable=True,
+        settlement_verified=settlement_verified,
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    ms_per_10k = (elapsed_ms / max(n_bars, 1)) * 10_000.0
+
+    return {
+        "profile": resolved["profile"],
+        "module_resolution": resolved,
+        "n_bars": n_bars,
+        "feature_dim": int(feats.shape[1]),
+        "elapsed_ms": round(elapsed_ms, 4),
+        "ms_per_10k_bars": round(ms_per_10k, 4),
+        "decision_payload": decision_payload,
+        "real_orders": MinimalCalibratedArchitecture.REAL_ORDERS,
+        "live_execution": MinimalCalibratedArchitecture.LIVE_EXECUTION,
+    }
