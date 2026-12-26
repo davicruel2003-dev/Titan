@@ -3,7 +3,7 @@
 **Repository:** `davicruel2003-dev/Titan`  
 **Base reviewed:** PR #63 head `6ea29ab89dc0c6385c38ec73cf65f8b0b2a2378d`  
 **Working branch:** `dev/cycle91-100-independent-evidence-certification-2026-12-26`  
-**Status:** IN PROGRESS — no certification and no approval  
+**Status:** IN PROGRESS — first code correction committed; full certification pending  
 **Decision:** `AGUARDAR`
 
 ## Scope actually inspected
@@ -53,6 +53,19 @@ The Cycle 83 unit test constructs its own JSON receipt payload and supplies its 
 
 `REAL_ORDERS=0`, `LIVE_EXECUTION=DISABLED`, `LIVE_COLLECTION_ENABLED=False`, `LIVE_BROKER_CONNECTION_ENABLED=False`, and `HOLDOUT=FROZEN_AND_UNTOUCHED` remain required. No merge, deployment, restart, live collection, or broker operation was performed.
 
-## Next action
+## Remediation committed (not yet CI-validated)
 
-Implement and test the fail-closed source-authenticity boundary before continuing with statistical re-certification. Do not change the historical 0/51 official-verification result based on unit fixtures.
+The importer now accepts an optional independently configured `attestation_verifier(raw_bytes, source_origin)` callback. If no verifier is configured, or the callback does not return the literal boolean `True` (including callback exceptions), import fails closed with `UNVERIFIABLE_SOURCE` / `UNVERIFIABLE`. A caller-supplied SHA-256 remains an integrity check only and cannot substitute for issuer authentication.
+
+The existing Cycle 83 and Cycle 88 unit fixtures now use a clearly named test-only attestation callback and `synthetic_test_fixture` origin. A new Cycle 91 regression test verifies that the default importer rejects a self-authored payload even when the caller supplies a matching SHA-256. This test attestation is solely a test double and is not a real broker signature or evidence.
+
+Files changed so far:
+- `backend/app/settlement_verification.py`
+- `backend/tests/test_cycle81_90_data_integrity_architecture.py`
+- `docs/CYCLE91_INITIAL_REPRODUCIBILITY_AUDIT.md`
+
+**CI has not yet been run for these commits.** The historical real-data result remains 0/51 officially verified.
+
+## Next actions
+
+Run the full CI suite, inspect any failures, then continue the independent raw-data and XGlobal source audits. Do not change the historical 0/51 official-verification result based on unit fixtures.
