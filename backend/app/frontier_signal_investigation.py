@@ -30,17 +30,17 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
-from app.architecture_registry import (
+from .architecture_registry import (
     experimental_profile_label,
     extract_minimal_causal_features,
 )
-from app.cross_asset_latency import CrossAssetCausalCoupler
-from app.regime_intelligence import (
+from .cross_asset_latency import CrossAssetCausalCoupler
+from .regime_intelligence import (
     BayesianOnlineChangePointDetector,
     RegimeDurationSurvival,
     SimplifiedCausalHMM,
 )
-from app.volatility_engine import (
+from .volatility_engine import (
     VolatilityForecastModel,
     build_causal_volatility_features,
     build_volatility_targets,

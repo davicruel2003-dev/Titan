@@ -27,7 +27,7 @@ const BANCA_KEY = "titan.banca.xglobal";
 const GOAL_PAYOUT_KEY = "titan.goal.payout";
 const GOAL_FRACTION_KEY = "titan.goal.fraction";
 let goalSeq = 0;
-const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000 };
+const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000, "30m": 1800000, "1h": 3600000 };
 const XGLOBAL_WS = "wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8";
 const EASE_MS = 200;
 const PRICE_DECIMALS = {

@@ -22,7 +22,7 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
-from app.forensic_audit import autopsy_prediction_error
+from .forensic_audit import autopsy_prediction_error
 
 MOVEMENT_MODEL_TYPES: tuple[str, ...] = (
     "1_trend_continuation",
