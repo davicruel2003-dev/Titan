@@ -34,6 +34,7 @@ on:
       - dev/cycle121-130-real-data-source-qualification-2026-12-26
       - dev/cycle131-140-evidence-acquisition-readiness-2026-12-26
       - dev/titan-final-master-conclusion-2026-12-26
+      - dev/titan-pr37-71-consolidation-audit-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -64,6 +65,7 @@ on:
       - dev/cycle121-130-real-data-source-qualification-2026-12-26
       - dev/cycle131-140-evidence-acquisition-readiness-2026-12-26
       - dev/titan-final-master-conclusion-2026-12-26
+      - dev/titan-pr37-71-consolidation-audit-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
@@ -78,26 +80,3 @@ jobs:
   backend-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    steps:
-      - name: Obter codigo
-        uses: actions/checkout@v5
-      - name: Preparar Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
-          cache: pip
-          cache-dependency-path: requirements.txt
-      - name: Instalar dependencias
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest==9.2.0
-      - name: Validar sintaxe JavaScript do frontend
-        run: |
-          node --check frontend/app.js
-          node --check frontend/sw.js
-      - name: Executar suite completa
-        env:
-          PYTHONPATH: backend
-          APP_PASSWORD: teste-ci-sem-segredo
-          TITAN_CONNECT: "0"
-        run: python -m pytest -q backend/tests

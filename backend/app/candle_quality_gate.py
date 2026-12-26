@@ -325,3 +325,67 @@ def evaluate_candle_quality_gate(
             "expiration_sync": exp_details,
         },
     )
+
+
+def classify_multi_asset_gaps(
+    series_by_asset: dict[str, Sequence[int]],
+    *,
+    bar_ms: int = 60_000,
+) -> dict[str, Any]:
+    """Classifica lacunas temporais multiativo (somente leitura; nunca sintetiza candles).
+
+    Distingue indisponibilidade global sincronizada (todos os ativos param e retomam no
+    mesmo intervalo) de quedas isoladas por ativo (possível falha local de ingestão).
+    """
+    assets = sorted(series_by_asset.keys())
+    n_assets = len(assets)
+    by_window: dict[tuple[int, int], list[str]] = {}
+    total_gaps = 0
+
+    for asset in assets:
+        ts_list = list(series_by_asset[asset])
+        for idx in range(1, len(ts_list)):
+            dt = int(ts_list[idx]) - int(ts_list[idx - 1])
+            if dt > bar_ms:
+                total_gaps += 1
+                key = (int(ts_list[idx - 1]), int(ts_list[idx]))
+                by_window.setdefault(key, []).append(asset)
+
+    windows = []
+    global_count = 0
+    multi_count = 0
+    isolated_count = 0
+
+    for (t0, t1), affected in sorted(by_window.items()):
+        aff_sorted = sorted(affected)
+        k = len(aff_sorted)
+        if n_assets > 0 and k == n_assets:
+            kind = "GLOBAL_SYNCHRONIZED_OUTAGE"
+            global_count += 1
+        elif k >= 2:
+            kind = "MULTI_ASSET_SYNCHRONIZED_OUTAGE"
+            multi_count += 1
+        else:
+            kind = "ISOLATED_SINGLE_ASSET_DROP"
+            isolated_count += 1
+        windows.append({
+            "ts_before": t0,
+            "ts_after": t1,
+            "gap_ms": t1 - t0,
+            "missing_bars": int((t1 - t0) // bar_ms - 1),
+            "affected_count": k,
+            "affected_assets": aff_sorted,
+            "classification": kind,
+        })
+
+    return {
+        "assets_checked": n_assets,
+        "total_gaps": total_gaps,
+        "unique_windows": len(windows),
+        "global_synchronized_windows": global_count,
+        "multi_asset_windows": multi_count,
+        "isolated_single_asset_windows": isolated_count,
+        "synthetic_fill_applied": False,
+        "decision_on_gap": "AGUARDAR",
+        "windows": windows,
+    }
