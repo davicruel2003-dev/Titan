@@ -46,6 +46,7 @@ on:
       - dev/front-j-economic-feasibility-predictive-horizons-2026-12-26
       - dev/front-k-opportunity-prediction-movement-feasibility-2026-12-26
       - dev/front-l-experimental-falsification-audit-2026-12-26
+      - dev/front-m-market-domain-transferability-free-evidence-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -88,6 +89,7 @@ on:
       - dev/front-j-economic-feasibility-predictive-horizons-2026-12-26
       - dev/front-k-opportunity-prediction-movement-feasibility-2026-12-26
       - dev/front-l-experimental-falsification-audit-2026-12-26
+      - dev/front-m-market-domain-transferability-free-evidence-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
