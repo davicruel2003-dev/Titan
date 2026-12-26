@@ -228,3 +228,117 @@ class CausalProbabilisticForecaster:
             payout=float(payout),
             cost_rate=float(cost_rate),
         )
+
+
+# =============================================================================
+# Cycle 79: Temporal Split Conformal, Shrinkage Calibration & 7-Condition Gate
+# =============================================================================
+
+class TemporalSplitConformal3Class:
+    """Split conformal estritamente cronológico para 3 classes (DOWN=0, FLAT=1, UP=2).
+
+    Nunca embaralha o tempo. Não é garantia de lucro: conjuntos multi-classe viram AGUARDAR.
+    """
+
+    CLASS_NAMES = (0, 1, 2)
+    LABEL_MAP = {0: "DOWN", 1: "FLAT", 2: "UP"}
+
+    def __init__(self, *, alpha: float = 0.20) -> None:
+        self.alpha = min(0.50, max(0.01, float(alpha)))
+        self._q_hat: float = 1.0
+        self._n_cal: int = 0
+
+    def calibrate(self, probs_3: np.ndarray, y_true: np.ndarray) -> "TemporalSplitConformal3Class":
+        P = np.asarray(probs_3, dtype=float)
+        y = np.asarray(y_true, dtype=int)
+        n = len(y)
+        self._n_cal = n
+        if n == 0 or P.ndim != 2 or P.shape[1] != 3:
+            self._q_hat = 1.0
+            return self
+        scores = np.array([1.0 - float(np.clip(P[i, int(y[i])], 0.0, 1.0)) for i in range(n)], dtype=float)
+        level = min(1.0, math.ceil((n + 1) * (1.0 - self.alpha)) / n)
+        self._q_hat = float(np.quantile(scores, level))
+        return self
+
+    def predict_sets(self, probs_3: np.ndarray) -> list[dict[str, Any]]:
+        P = np.asarray(probs_3, dtype=float)
+        out: list[dict[str, Any]] = []
+        threshold = 1.0 - self._q_hat
+        for i in range(len(P)):
+            pset = [self.LABEL_MAP[c] for c in self.CLASS_NAMES if float(P[i, c]) >= threshold]
+            if len(pset) == 1 and pset[0] == "UP":
+                action = "COMPRA"
+            elif len(pset) == 1 and pset[0] == "DOWN":
+                action = "VENDA"
+            else:
+                action = "AGUARDAR"
+            out.append(
+                {
+                    "prediction_set": pset,
+                    "singleton": len(pset) == 1,
+                    "action": action,
+                    "q_hat": round(self._q_hat, 6),
+                }
+            )
+        return out
+
+
+def compute_ev_lower_confidence_bound(
+    ev_samples: np.ndarray,
+    *,
+    z_score: float = 1.959964,
+) -> dict[str, float | int]:
+    """Calcula média e limite inferior de confiança (LCB) do EV líquido."""
+    arr = np.asarray(ev_samples, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    n = len(arr)
+    if n == 0:
+        return {"n": 0, "mean_ev": 0.0, "se": 0.0, "lcb": -1.0, "ucb": 0.0}
+    mean_ev = float(np.mean(arr))
+    se = float(np.std(arr, ddof=1) / math.sqrt(n)) if n > 1 else 1.0
+    return {
+        "n": int(n),
+        "mean_ev": round(mean_ev, 6),
+        "se": round(se, 6),
+        "lcb": round(mean_ev - z_score * se, 6),
+        "ucb": round(mean_ev + z_score * se, 6),
+    }
+
+
+def evaluate_economic_selection(
+    *,
+    data_integrity_ok: bool,
+    candle_closed: bool,
+    sync_valid: bool,
+    calibration_ece: float,
+    ev_lcb: float,
+    coverage: float,
+    external_validation_survived: bool,
+    candidate_direction: str = "AGUARDAR",
+    max_ece: float = 0.05,
+    min_coverage: float = 0.02,
+) -> dict[str, Any]:
+    """Regra obrigatória de seleção econômica com 7 condições (Ciclo 79).
+
+    Qualquer falha em uma das 7 condições resulta obrigatoriamente em AGUARDAR.
+    """
+    checks = {
+        "1_data_integrity": bool(data_integrity_ok),
+        "2_candle_closed": bool(candle_closed),
+        "3_sync_valid": bool(sync_valid),
+        "4_calibration_adequate": bool(math.isfinite(calibration_ece) and calibration_ece <= max_ece),
+        "5_positive_net_ev_lcb": bool(math.isfinite(ev_lcb) and ev_lcb > 0.0),
+        "6_non_collapsed_coverage": bool(math.isfinite(coverage) and coverage >= min_coverage),
+        "7_external_validation_survived": bool(external_validation_survived),
+    }
+    failed = [k for k, ok in checks.items() if not ok]
+    all_passed = len(failed) == 0 and candidate_direction in ("COMPRA", "VENDA")
+    decision = candidate_direction if all_passed else "AGUARDAR"
+    return {
+        "decision": decision,
+        "experimental_candidate_approved": all_passed,
+        "checks": checks,
+        "failed_conditions": failed,
+        "auto_approved_live": False,
+    }
