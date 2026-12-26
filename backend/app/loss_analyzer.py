@@ -629,6 +629,9 @@ class IndividualLossAudit:
     model_version: str
     confirmed_outcome: str
     hypotheses: list[dict[str, Any]]
+    data_inconsistencies: list[str] = ()  # type: ignore[assignment]
+    is_real_execution: bool = False
+    record_kind: str = "DECISION_OBSERVATION"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -650,6 +653,9 @@ class IndividualLossAudit:
             "model_version": self.model_version,
             "confirmed_outcome": self.confirmed_outcome,
             "hypotheses": self.hypotheses,
+            "data_inconsistencies": list(self.data_inconsistencies),
+            "is_real_execution": False,
+            "record_kind": self.record_kind,
         }
 
 
@@ -668,14 +674,30 @@ def build_individual_loss_audit(obs: dict[str, Any]) -> IndividualLossAudit:
     if not isinstance(obs, dict):
         raise ValueError("registro de perda deve ser um dicionário")
 
-    decision_id = obs.get("decision_id")
-    if decision_id is None:
-        decision_id = obs.get("id")
+    data_inconsistencies: list[str] = []
+    raw_decision_id = obs.get("decision_id")
+    if raw_decision_id is None:
+        raw_decision_id = obs.get("id")
+    if isinstance(raw_decision_id, bool):
+        data_inconsistencies.append("INVALID_DECISION_ID_BOOLEAN")
+        decision_id: int | str | None = None
+    else:
+        decision_id = raw_decision_id
     symbol = str(obs.get("symbol") or "INDISPONIVEL")
     timeframe = str(obs.get("timeframe") or obs.get("interval") or "INDISPONIVEL")
     direction = str(obs.get("direction") or obs.get("signal") or "INDISPONIVEL").upper()
-    entry_price = _finite_float(obs.get("entry_price") if obs.get("entry_price") is not None else obs.get("entry_close"))
-    exit_price = _finite_float(obs.get("exit_price") if obs.get("exit_price") is not None else obs.get("exit_close"))
+
+    raw_entry = obs.get("entry_price") if obs.get("entry_price") is not None else obs.get("entry_close")
+    entry_price = _finite_float(raw_entry)
+    if raw_entry is not None and (entry_price is None or entry_price <= 0):
+        data_inconsistencies.append("INVALID_ENTRY_PRICE")
+        entry_price = None
+
+    raw_exit = obs.get("exit_price") if obs.get("exit_price") is not None else obs.get("exit_close")
+    exit_price = _finite_float(raw_exit)
+    if raw_exit is not None and (exit_price is None or exit_price <= 0):
+        data_inconsistencies.append("INVALID_EXIT_PRICE")
+        exit_price = None
     decision_time_ms = _safe_int(
         obs.get("decision_time_ms") if obs.get("decision_time_ms") is not None else obs.get("decided_at_ms")
     )
@@ -817,6 +839,33 @@ def build_individual_loss_audit(obs: dict[str, Any]) -> IndividualLossAudit:
             "Perda registrada sem anomalia operacional explícita; evidência insuficiente para causa específica",
         )
 
+    # Detecção explícita de contradições internas nos dados (Seção 4 — Ciclo 11)
+    if (
+        decision_time_ms is not None
+        and expiry_time_ms is not None
+        and expiry_time_ms < decision_time_ms
+    ):
+        data_inconsistencies.append("EXPIRY_BEFORE_DECISION")
+    if (
+        decision_time_ms is not None
+        and settlement_time_ms is not None
+        and settlement_time_ms < decision_time_ms
+    ):
+        data_inconsistencies.append("SETTLEMENT_BEFORE_DECISION")
+    if (
+        confirmed_outcome == "LOSS"
+        and entry_price is not None
+        and exit_price is not None
+        and direction in ("COMPRA", "VENDA")
+    ):
+        favorable = (direction == "COMPRA" and exit_price > entry_price) or (
+            direction == "VENDA" and exit_price < entry_price
+        )
+        if favorable:
+            data_inconsistencies.append("OUTCOME_CONTRADICTS_PRICE_DIRECTION")
+    if obs.get("is_real_execution") is True:
+        data_inconsistencies.append("DECISION_MISLABELED_AS_REAL_EXECUTION")
+
     return IndividualLossAudit(
         decision_id=decision_id,
         symbol=symbol,
@@ -836,6 +885,9 @@ def build_individual_loss_audit(obs: dict[str, Any]) -> IndividualLossAudit:
         model_version=model_version,
         confirmed_outcome=confirmed_outcome,
         hypotheses=hypotheses,
+        data_inconsistencies=data_inconsistencies,
+        is_real_execution=False,
+        record_kind="DECISION_OBSERVATION",
     )
 
 
