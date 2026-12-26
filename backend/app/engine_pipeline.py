@@ -622,6 +622,13 @@ def evaluate_smart_abstention(
     direction: str | None = None,
     require_calibration: bool = False,
     regime_uncertain: bool = False,
+    model_uncertainty: float | None = None,
+    max_model_uncertainty: float = 0.25,
+    engine_divergence_score: float | None = None,
+    max_engine_divergence: float = 0.30,
+    volatility_instability: bool = False,
+    coverage_ratio: float | None = None,
+    min_coverage_ratio: float = 0.02,
 ) -> dict[str, Any]:
     """Avalia os 7 bloqueios inteligentes dos Ciclos 17 e 20 (fail-closed -> AGUARDAR, sem exceções)."""
     triggers: list[str] = []
@@ -778,6 +785,43 @@ def evaluate_smart_abstention(
     if pipe_reason in ("NEGATIVE_EXPECTED_VALUE", "HORIZON_WITHOUT_EDGE"):
         _add_trigger("NO_STATISTICAL_EDGE")
 
+    # 4b. MODEL_UNCERTAINTY (Ciclo 46: incerteza epistêmica/variância do modelo)
+    if model_uncertainty is not None:
+        ok_u, u_val = _parse_finite_float(model_uncertainty)
+        ok_umax, umax_val = _parse_finite_float(max_model_uncertainty)
+        if not ok_u or u_val is None or not ok_umax or umax_val is None or u_val < 0.0 or umax_val < 0.0:
+            invalid_inputs.append("INVALID_MODEL_UNCERTAINTY")
+            _add_trigger("LOW_CONFIDENCE")
+        elif u_val > umax_val:
+            _add_trigger("LOW_CONFIDENCE")
+
+    # 5b. ENGINE_DIVERGENCE numérico (Ciclo 46)
+    if engine_divergence_score is not None:
+        ok_div, div_val = _parse_finite_float(engine_divergence_score)
+        ok_dmax, dmax_val = _parse_finite_float(max_engine_divergence)
+        if not ok_div or div_val is None or not ok_dmax or dmax_val is None or div_val < 0.0 or dmax_val < 0.0:
+            invalid_inputs.append("INVALID_ENGINE_DIVERGENCE")
+            _add_trigger("ENGINE_DIVERGENCE")
+        elif div_val > dmax_val:
+            _add_trigger("ENGINE_DIVERGENCE")
+
+    # 6b. VOLATILITY_INSTABILITY (Ciclo 45/46: previsão de volatilidade como guarda, sem confundir com direção)
+    if volatility_instability is not False:
+        if volatility_instability is not True:
+            invalid_inputs.append("INVALID_VOLATILITY_INSTABILITY")
+        _add_trigger("UNFAVORABLE_REGIME")
+
+    # Diagnóstico de colapso de cobertura (Ciclo 46: evita inflar WR derrubando ~99% dos sinais)
+    coverage_warning: str | None = None
+    if coverage_ratio is not None:
+        ok_cov, cov_val = _parse_finite_float(coverage_ratio)
+        ok_cmin, cmin_val = _parse_finite_float(min_coverage_ratio)
+        if not ok_cov or cov_val is None or not ok_cmin or cmin_val is None or not (0.0 <= cov_val <= 1.0):
+            invalid_inputs.append("INVALID_COVERAGE_RATIO")
+            coverage_warning = "INVALID_COVERAGE_RATIO"
+        elif cov_val < cmin_val:
+            coverage_warning = "COVERAGE_COLLAPSE_WARNING"
+
     should_abstain = len(triggers) > 0
     resolved_direction = "AGUARDAR"
     if not should_abstain and prob_valid:
@@ -798,7 +842,34 @@ def evaluate_smart_abstention(
         "directional_probability": prob_info["directional_probability"],
         "ev80": ev_resolved,
         "invalid_inputs": invalid_inputs,
+        "coverage_warning": coverage_warning,
     }
 
 
 run_14_engine_pipeline = evaluate_integrated_engines
+
+
+def diagnose_abstention_coverage(
+    *,
+    total_opportunities: int,
+    called_trades: int,
+    wins: int,
+    min_coverage_ratio: float = 0.02,
+    min_sample_size: int = 200,
+) -> dict[str, Any]:
+    """Audita se um filtro de abstenção reduziu cobertura a ponto de inflar WR artificialmente (Ciclo 46)."""
+    tot = max(int(total_opportunities), 0)
+    called = max(int(called_trades), 0)
+    w = max(int(wins), 0)
+    cov = (called / float(tot)) if tot > 0 else 0.0
+    wr = (w / float(called)) if called > 0 else None
+    collapse = cov < float(min_coverage_ratio) or called < int(min_sample_size)
+    return {
+        "total_opportunities": tot,
+        "called_trades": called,
+        "abstained_trades": max(tot - called, 0),
+        "coverage_ratio": round(cov, 6),
+        "win_rate": round(wr, 5) if wr is not None else None,
+        "coverage_collapse": collapse,
+        "warning": "COVERAGE_COLLAPSE_ARTIFICIAL_WR_RISK" if collapse else None,
+    }

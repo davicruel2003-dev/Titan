@@ -387,3 +387,108 @@ def verify_prospective_chain_consistency(
             "live_collection_enabled": LIVE_COLLECTION_ENABLED,
         },
     }
+
+
+class ProspectiveEvaluationWindow:
+    """Janela controlada de observação prospectiva com modelo congelado (Ciclo 49).
+
+    - Proíbe alteração de modelo (model_version_hash) durante a janela.
+    - Mantém REAL_ORDERS=0, LIVE_EXECUTION=DISABLED, HOLDOUT=FROZEN_AND_UNTOUCHED
+      e LIVE_COLLECTION_ENABLED=False.
+    - Exige autorização explícita documentada para qualquer coleta experimental externa.
+    """
+
+    def __init__(
+        self,
+        *,
+        window_id: str,
+        model_version_hash: str,
+        external_collection_authorized: bool = False,
+        authorization_reference: str | None = None,
+    ) -> None:
+        if not window_id or not str(window_id).strip():
+            raise ValueError("INVALID_WINDOW_ID")
+        if not model_version_hash or not str(model_version_hash).strip():
+            raise ValueError("INVALID_MODEL_VERSION_HASH")
+        if LIVE_COLLECTION_ENABLED is not False or REAL_ORDERS_LIMIT != 0 or LIVE_EXECUTION_MODE != "DISABLED":
+            raise RuntimeError("SAFETY_GUARDRAIL_VIOLATION")
+        if external_collection_authorized and (not authorization_reference or not str(authorization_reference).strip()):
+            raise ValueError("AUTHORIZATION_REFERENCE_REQUIRED")
+        self.window_id = str(window_id).strip()
+        self.frozen_model_hash = str(model_version_hash).strip()
+        self.external_collection_authorized = bool(external_collection_authorized)
+        self.authorization_reference = str(authorization_reference).strip() if authorization_reference else None
+        self.records: list[dict[str, Any]] = []
+
+    def record_decision(
+        self,
+        *,
+        model_version_hash: str,
+        symbol: str,
+        timeframe: str,
+        decided_at_ms: int,
+        decision: str,
+        probability_up: float | None,
+        abstention_reasons: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if str(model_version_hash).strip() != self.frozen_model_hash:
+            raise ValueError("MODEL_MUTATION_FORBIDDEN_DURING_EVAL_WINDOW")
+        dec = str(decision or "").strip().upper()
+        if dec not in ("COMPRA", "VENDA", "AGUARDAR"):
+            raise ValueError("INVALID_DECISION")
+        entry = {
+            "seq": len(self.records) + 1,
+            "window_id": self.window_id,
+            "model_version_hash": self.frozen_model_hash,
+            "symbol": str(symbol),
+            "timeframe": str(timeframe),
+            "decided_at_ms": int(decided_at_ms),
+            "decision": dec,
+            "probability_up": float(probability_up) if probability_up is not None else None,
+            "abstention_reasons": list(abstention_reasons or []),
+            "outcome": "PENDING",
+            "settled_at_ms": None,
+            "real_orders": REAL_ORDERS_LIMIT,
+        }
+        self.records.append(entry)
+        return entry
+
+    def settle_decision(self, seq: int, *, outcome: str, settled_at_ms: int) -> dict[str, Any]:
+        out = str(outcome or "").strip().upper()
+        if out not in ("WIN", "LOSS", "EMPATE", "ABSTAINED"):
+            raise ValueError("INVALID_OUTCOME")
+        if seq < 1 or seq > len(self.records):
+            raise IndexError("INVALID_SEQ")
+        rec = self.records[seq - 1]
+        if rec["outcome"] != "PENDING":
+            raise ValueError("ALREADY_SETTLED")
+        rec["outcome"] = out
+        rec["settled_at_ms"] = int(settled_at_ms)
+        return rec
+
+    def summary(self) -> dict[str, Any]:
+        total = len(self.records)
+        abstained = sum(1 for r in self.records if r["decision"] == "AGUARDAR")
+        wins = sum(1 for r in self.records if r["outcome"] == "WIN")
+        losses = sum(1 for r in self.records if r["outcome"] == "LOSS")
+        ties = sum(1 for r in self.records if r["outcome"] == "EMPATE")
+        decided = wins + losses
+        return {
+            "window_id": self.window_id,
+            "frozen_model_hash": self.frozen_model_hash,
+            "total_records": total,
+            "abstained": abstained,
+            "called": total - abstained,
+            "wins": wins,
+            "losses": losses,
+            "ties": ties,
+            "win_rate": round(wins / float(decided), 5) if decided > 0 else None,
+            "external_collection_authorized": self.external_collection_authorized,
+            "authorization_reference": self.authorization_reference,
+            "guardrails": {
+                "REAL_ORDERS": REAL_ORDERS_LIMIT,
+                "LIVE_EXECUTION": LIVE_EXECUTION_MODE,
+                "HOLDOUT": HOLDOUT_STATUS,
+                "LIVE_COLLECTION_ENABLED": LIVE_COLLECTION_ENABLED,
+            },
+        }
