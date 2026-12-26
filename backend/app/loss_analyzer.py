@@ -920,3 +920,223 @@ def audit_individual_losses(observations: list[dict[str, Any]]) -> dict[str, Any
         "by_timeframe": dict(by_timeframe.most_common()),
         "records": records,
     }
+
+
+# ---------------------------------------------------------------------------
+# Ciclo 67 — Evolução do Motor de Aprendizado de Perdas (10 categorias verificáveis)
+# ---------------------------------------------------------------------------
+
+CYCLE67_LOSS_CATEGORIES: tuple[str, ...] = (
+    "entrada_atrasada",
+    "falso_rompimento",
+    "reversao",
+    "regime_lateral",
+    "volatilidade_inadequada",
+    "feed_atrasado",
+    "candle_invalido",
+    "erro_de_sincronizacao",
+    "erro_de_classificacao",
+    "causa_desconhecida",
+)
+
+EX_ANTE_DETECTABLE_CATEGORIES: frozenset[str] = frozenset({
+    "entrada_atrasada",
+    "falso_rompimento",
+    "regime_lateral",
+    "volatilidade_inadequada",
+    "feed_atrasado",
+    "candle_invalido",
+    "erro_de_sincronizacao",
+})
+
+
+def classify_loss_verifiable(obs: dict[str, Any]) -> dict[str, Any]:
+    """Classifica um LOSS nas 10 categorias verificáveis do Ciclo 67.
+
+    Separa estritamente:
+    - fatos_observados: evidências objetivas extraídas de timestamps, OHLC, sync guard e métricas.
+    - hipoteses: interpretações causais não comprovadas por si sós.
+    """
+    if not isinstance(obs, dict):
+        return {
+            "category": "causa_desconhecida",
+            "fatos_observados": ["registro_invalido_ou_ausente"],
+            "hipoteses": ["evidencia_insuficiente_para_classificacao"],
+            "ex_ante_detectable": False,
+        }
+
+    fatos: list[str] = []
+    hipoteses: list[str] = []
+
+    candle_valid = obs.get("candle_complete")
+    candles_valid_flag = obs.get("candles_valid")
+    integrity_ok = obs.get("integrity_ok")
+    sync_audit = obs.get("sync_guard_audit") if isinstance(obs.get("sync_guard_audit"), dict) else {}
+    sync_valid = sync_audit.get("valid", True)
+    sync_reason = str(sync_audit.get("reason") or "")
+
+    feed_delay = _finite_float(obs.get("feed_delay_ms"))
+    if feed_delay is None:
+        feed_delay = _finite_float(obs.get("feed_age_ms"))
+
+    decided_ms = _safe_int(obs.get("decided_at_ms") or obs.get("decision_time_ms"))
+    candle_open_ms = _safe_int(obs.get("candle_open_ms") or obs.get("open_time_ms"))
+    bar_ms = _safe_int(obs.get("bar_ms")) or 60_000
+    entry_offset_ms = _finite_float(obs.get("entry_offset_ms"))
+    if entry_offset_ms is None and decided_ms is not None and candle_open_ms is not None:
+        expected_boundary = candle_open_ms + bar_ms
+        entry_offset_ms = float(abs(decided_ms - expected_boundary))
+
+    due_ms = _safe_int(obs.get("due_at_ms") or obs.get("expiry_time_ms"))
+    settled_ms = _safe_int(obs.get("settled_at_ms") or obs.get("settlement_time_ms"))
+    settlement_lag_ms = (
+        float(settled_ms - due_ms)
+        if (settled_ms is not None and due_ms is not None)
+        else _finite_float(obs.get("settlement_lag_ms"))
+    )
+
+    regime = str(obs.get("regime_label") or obs.get("regime_state") or obs.get("market_regime") or "").upper()
+    atr_ratio = _finite_float(obs.get("atr_ratio"))
+    vol_instab = _finite_float(obs.get("vol_instability_prob"))
+    false_bo_up = _finite_float(obs.get("false_breakout_up"))
+    false_bo_dn = _finite_float(obs.get("false_breakout_down"))
+    pat_rev = _finite_float(obs.get("pat_reversal"))
+    prob_dir = _finite_float(obs.get("directional_probability"))
+    if prob_dir is None:
+        pu = _finite_float(obs.get("p_up") or obs.get("prob_up"))
+        if pu is not None:
+            prob_dir = max(pu, 1.0 - pu)
+
+    category: str | None = None
+
+    # 1. candle_invalido (fato objetivo)
+    if candle_valid is False or candles_valid_flag is False or integrity_ok is False:
+        fatos.append("candle_incompleto_ou_integridade_falhou")
+        category = "candle_invalido"
+
+    # 2. erro_de_sincronizacao (fato objetivo)
+    if sync_valid is False or (due_ms is not None and bar_ms > 0 and (due_ms % bar_ms) != 0):
+        fatos.append(f"dessincronizacao_detectada:{sync_reason or 'DUE_AT_DESALINHADO'}")
+        if category is None:
+            category = "erro_de_sincronizacao"
+
+    # 3. feed_atrasado (fato objetivo)
+    if feed_delay is not None and feed_delay > 15_000.0:
+        fatos.append(f"feed_delay_ms={round(feed_delay, 1)}")
+        if category is None:
+            category = "feed_atrasado"
+
+    # 4. entrada_atrasada (fato objetivo)
+    if entry_offset_ms is not None and entry_offset_ms > float(LATE_ENTRY_THRESHOLD_MS):
+        fatos.append(f"entry_offset_ms={round(entry_offset_ms, 1)}")
+        if category is None:
+            category = "entrada_atrasada"
+    if settlement_lag_ms is not None and settlement_lag_ms > float(LATE_SETTLEMENT_THRESHOLD_MS):
+        fatos.append(f"settlement_lag_ms={round(settlement_lag_ms, 1)}")
+
+    # 5. falso_rompimento (fato estrutural + hipótese)
+    if (false_bo_up is not None and false_bo_up >= 0.5) or (false_bo_dn is not None and false_bo_dn >= 0.5):
+        fatos.append("violacao_canal_com_fechamento_interno_detectada")
+        hipoteses.append("falso_rompimento_pode_ter_induzido_entrada_contra_fluxo")
+        if category is None:
+            category = "falso_rompimento"
+
+    # 6. regime_lateral
+    if any(tok in regime for tok in ("LATERAL", "CHOP", "RANGE", "SIDEWAYS")):
+        fatos.append(f"regime_registrado={regime}")
+        hipoteses.append("regime_lateral_reduz_persistencia_direcional")
+        if category is None:
+            category = "regime_lateral"
+
+    # 7. volatilidade_inadequada
+    if (atr_ratio is not None and (atr_ratio < 0.55 or atr_ratio > 1.85)) or (vol_instab is not None and vol_instab > 0.70):
+        fatos.append(f"volatilidade_extrema:atr_ratio={atr_ratio},instab={vol_instab}")
+        hipoteses.append("volatilidade_inadequada_para_horizonte_fixo")
+        if category is None:
+            category = "volatilidade_inadequada"
+
+    # 8. reversao
+    if pat_rev is not None and abs(pat_rev) >= 0.35:
+        fatos.append(f"pat_reversal={round(pat_rev, 4)}")
+        hipoteses.append("reversao_curto_prazo_contra_direcao_prevista")
+        if category is None:
+            category = "reversao"
+
+    # 9. erro_de_classificacao
+    if category is None and prob_dir is not None:
+        fatos.append(f"probabilidade_direcional_prevista={round(prob_dir, 4)}")
+        hipoteses.append("modelo_superestimou_probabilidade_sem_vantagem_estrutural")
+        category = "erro_de_classificacao"
+
+    # 10. causa_desconhecida
+    if category is None:
+        fatos.append("sem_evidencia_objetiva_suficiente_no_registro")
+        hipoteses.append("causa_nao_identificavel_com_dados_disponiveis")
+        category = "causa_desconhecida"
+
+    return {
+        "category": category,
+        "fatos_observados": fatos,
+        "hipoteses": hipoteses,
+        "ex_ante_detectable": category in EX_ANTE_DETECTABLE_CATEGORIES,
+    }
+
+
+def build_ex_ante_loss_risk_context(
+    settled_observations: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    *,
+    symbol: str,
+    timeframe: str,
+    now_ms: int,
+    lookback_n: int = 20,
+    max_recent_loss_rate: float = 0.85,
+    min_samples_to_block: int = 10,
+) -> dict[str, Any]:
+    """Constrói contexto de risco ex-ante estritamente causal a partir de observações JÁ liquidadas.
+
+    Regra anti-leakage absoluta: considera somente registros com settled_at_ms <= now_ms.
+    """
+    prior: list[dict[str, Any]] = []
+    for obs in settled_observations or []:
+        if not isinstance(obs, dict):
+            continue
+        if str(obs.get("symbol") or "") != str(symbol):
+            continue
+        tf = str(obs.get("timeframe") or obs.get("interval") or "")
+        if tf and tf != str(timeframe):
+            continue
+        settled_ms = _safe_int(obs.get("settled_at_ms") or obs.get("settlement_time_ms") or obs.get("due_at_ms"))
+        if settled_ms is None or settled_ms > int(now_ms):
+            continue
+        res = str(obs.get("confirmed_outcome") or obs.get("result") or "").upper()
+        if res not in ("WIN", "LOSS", "TIE", "EMPATE"):
+            continue
+        prior.append(obs)
+
+    prior.sort(key=lambda r: _safe_int(r.get("settled_at_ms") or r.get("settlement_time_ms") or r.get("due_at_ms")) or 0)
+    window = prior[-max(1, int(lookback_n)) :]
+    n_obs = len(window)
+    losses = [r for r in window if str(r.get("confirmed_outcome") or r.get("result") or "").upper() == "LOSS"]
+    n_loss = len(losses)
+    loss_rate = (n_loss / float(n_obs)) if n_obs > 0 else 0.0
+
+    cat_counts: Counter[str] = Counter()
+    for r in losses:
+        cat_counts[classify_loss_verifiable(r)["category"]] += 1
+
+    block = (n_obs >= int(min_samples_to_block)) and (loss_rate >= float(max_recent_loss_rate))
+    return {
+        "causal_ex_ante": True,
+        "experimental": True,
+        "auto_approved": False,
+        "symbol": str(symbol),
+        "timeframe": str(timeframe),
+        "as_of_ms": int(now_ms),
+        "prior_settled_count": n_obs,
+        "recent_loss_count": n_loss,
+        "recent_loss_rate": round(loss_rate, 4),
+        "dominant_loss_category": cat_counts.most_common(1)[0][0] if cat_counts else None,
+        "loss_category_counts": dict(cat_counts),
+        "block": block,
+        "reason": "EX_ANTE_LOSS_CLUSTER_VETO" if block else "OK",
+    }
