@@ -14,6 +14,7 @@ on:
       - fix/filter-observation-numeric-integrity-2026-12-25
       - dev/prompt-mestre-integration-validation-2026-12-25
       - dev/cycle3-cross-asset-meta-labeling-2026-12-25
+      - dev/cycle4-multi-candle-triple-barrier-2026-12-25
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -23,6 +24,7 @@ on:
       - fix/atomic-paper-experimental-ledgers
       - fix/filter-observation-numeric-integrity-2026-12-25
       - dev/prompt-mestre-integration-validation-2026-12-25
+      - dev/cycle3-cross-asset-meta-labeling-2026-12-25
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.

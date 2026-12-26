@@ -63,10 +63,16 @@ def evaluate_integrated_engines(
     stratified_calibrator: StratifiedPlattCalibrator | None = None,
     stratum_key: str | None = None,
     max_delay_ms: int = 10_000,
+    horizon: int = 1,
+    barriers: Mapping[str, Any] | None = None,
+    horizon_has_edge: bool | None = None,
+    expected_value: float | None = None,
 ) -> dict[str, Any]:
     """Executa avaliação integrada dos 14 motores com trilha explícita e fail-closed."""
     trace: dict[str, Any] = {
         "timeframe": timeframe,
+        "horizon": int(horizon),
+        "barriers": dict(barriers) if barriers is not None else None,
         "dependencies": ENGINE_DEPENDENCY_GRAPH,
         "stages": {},
     }
@@ -258,6 +264,9 @@ def evaluate_integrated_engines(
         min_meta_score=0.55,
         timeframe_guard_allow=bool(guard.get("allow", False)),
         timeframe_guard_reason=str(guard.get("reason") or ""),
+        horizon=int(horizon),
+        horizon_has_edge=horizon_has_edge,
+        expected_value=expected_value,
     )
     trace["stages"]["signal_selector"] = selector
     if not selector["allow"]:
