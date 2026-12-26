@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -561,4 +562,309 @@ def analyze_recorded_losses(
             "causas listadas como CONFIRMED apenas com prova objetiva e como HYPOTHESIS "
             "quando não há comprovação causal completa."
         ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ciclo 5 — Auditoria individual de LOSS (Seção 6: 17 campos + 10 hipóteses)
+# ---------------------------------------------------------------------------
+
+SECTION6_FAILURE_HYPOTHESES: tuple[str, ...] = (
+    "ENTRADA_ATRASADA",
+    "CANDLE_INCOMPLETO",
+    "ROMPIMENTO_FALSO",
+    "REVERSAO_INESPERADA",
+    "VOLATILIDADE_EXCESSIVA",
+    "MERCADO_LATERAL",
+    "DIVERGENCIA_ENTRE_MOTORES",
+    "ERRO_CLASSIFICACAO_DIRECIONAL",
+    "EXPIRACAO_INCORRETA",
+    "DADOS_FORA_DE_SEQUENCIA",
+)
+
+INDIVIDUAL_LOSS_AUDIT_FIELDS: tuple[str, ...] = (
+    "decision_id",
+    "symbol",
+    "timeframe",
+    "direction",
+    "entry_price",
+    "exit_price",
+    "decision_time_ms",
+    "expiry_time_ms",
+    "settlement_time_ms",
+    "candle_source",
+    "integrity_continuity",
+    "feed_age_ms",
+    "market_regime",
+    "indicators_used",
+    "engine_directions",
+    "model_version",
+    "confirmed_outcome",
+)
+
+
+@dataclass(frozen=True)
+class IndividualLossAudit:
+    """Registro estruturado de auditoria individual de uma perda real (17 campos).
+
+    Regra de ouro: nunca fabrica valores ausentes e nunca declara causalidade
+    sem evidência objetiva; toda hipótese é emitida com `causality_proven=False`.
+    """
+
+    decision_id: int | str | None
+    symbol: str
+    timeframe: str
+    direction: str
+    entry_price: float | None
+    exit_price: float | None
+    decision_time_ms: int | None
+    expiry_time_ms: int | None
+    settlement_time_ms: int | None
+    candle_source: str
+    integrity_continuity: dict[str, Any]
+    feed_age_ms: int | None
+    market_regime: str
+    indicators_used: list[str]
+    engine_directions: dict[str, str]
+    model_version: str
+    confirmed_outcome: str
+    hypotheses: list[dict[str, Any]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "decision_id": self.decision_id,
+            "symbol": self.symbol,
+            "timeframe": self.timeframe,
+            "direction": self.direction,
+            "entry_price": self.entry_price,
+            "exit_price": self.exit_price,
+            "decision_time_ms": self.decision_time_ms,
+            "expiry_time_ms": self.expiry_time_ms,
+            "settlement_time_ms": self.settlement_time_ms,
+            "candle_source": self.candle_source,
+            "integrity_continuity": self.integrity_continuity,
+            "feed_age_ms": self.feed_age_ms,
+            "market_regime": self.market_regime,
+            "indicators_used": self.indicators_used,
+            "engine_directions": self.engine_directions,
+            "model_version": self.model_version,
+            "confirmed_outcome": self.confirmed_outcome,
+            "hypotheses": self.hypotheses,
+        }
+
+
+def _normalize_candle_source(raw: Any) -> str:
+    txt = str(raw or "").strip().upper()
+    if txt in ("LIVE_WS", "BACKFILL", "REST_HISTORICAL"):
+        return txt
+    return "UNKNOWN"
+
+
+def build_individual_loss_audit(obs: dict[str, Any]) -> IndividualLossAudit:
+    """Constrói auditoria individual de 17 campos e classifica hipóteses (Seção 6).
+
+    Nunca declara causalidade não comprovada (`causality_proven` é sempre False).
+    """
+    if not isinstance(obs, dict):
+        raise ValueError("registro de perda deve ser um dicionário")
+
+    decision_id = obs.get("decision_id")
+    if decision_id is None:
+        decision_id = obs.get("id")
+    symbol = str(obs.get("symbol") or "INDISPONIVEL")
+    timeframe = str(obs.get("timeframe") or obs.get("interval") or "INDISPONIVEL")
+    direction = str(obs.get("direction") or obs.get("signal") or "INDISPONIVEL").upper()
+    entry_price = _finite_float(obs.get("entry_price") if obs.get("entry_price") is not None else obs.get("entry_close"))
+    exit_price = _finite_float(obs.get("exit_price") if obs.get("exit_price") is not None else obs.get("exit_close"))
+    decision_time_ms = _safe_int(
+        obs.get("decision_time_ms") if obs.get("decision_time_ms") is not None else obs.get("decided_at_ms")
+    )
+    expiry_time_ms = _safe_int(
+        obs.get("expiry_time_ms") if obs.get("expiry_time_ms") is not None else obs.get("due_at_ms")
+    )
+    settlement_time_ms = _safe_int(
+        obs.get("settlement_time_ms") if obs.get("settlement_time_ms") is not None else obs.get("settled_at_ms")
+    )
+    candle_source = _normalize_candle_source(obs.get("candle_source") or obs.get("provenance"))
+
+    raw_ic = obs.get("integrity_continuity")
+    if isinstance(raw_ic, dict):
+        integrity_continuity = dict(raw_ic)
+    else:
+        integrity_continuity = {
+            "candle_complete": obs.get("candle_complete"),
+            "integrity_ok": obs.get("integrity_ok"),
+            "data_gap": obs.get("data_gap"),
+            "out_of_order": obs.get("out_of_order"),
+        }
+
+    feed_age_ms = _safe_int(obs.get("feed_age_ms") if obs.get("feed_age_ms") is not None else obs.get("entry_delay_ms"))
+    market_regime = str(obs.get("market_regime") or obs.get("regime_state") or obs.get("regime") or "INDISPONIVEL")
+
+    raw_indicators = obs.get("indicators_used")
+    if isinstance(raw_indicators, (list, tuple)):
+        indicators_used = [str(x) for x in raw_indicators if x is not None]
+    else:
+        indicators_used = []
+        for k in ("meta_label_score", "mtf_score", "atr_ratio", "prob_up", "cert_expectancy"):
+            if obs.get(k) is not None:
+                indicators_used.append(k)
+
+    raw_dirs = obs.get("engine_directions")
+    engine_directions: dict[str, str] = {}
+    if isinstance(raw_dirs, dict):
+        for k, v in raw_dirs.items():
+            if v is not None:
+                engine_directions[str(k)] = str(v).upper()
+
+    model_version = str(obs.get("model_version") or MODEL_VERSION_FALLBACK)
+    confirmed_outcome = str(obs.get("confirmed_outcome") or obs.get("result") or "INDISPONIVEL").upper()
+
+    hypotheses: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add_hyp(code: str, evidence: str) -> None:
+        if code not in SECTION6_FAILURE_HYPOTHESES:
+            raise ValueError(f"hipótese inválida da Seção 6: {code}")
+        if code in seen:
+            return
+        seen.add(code)
+        hypotheses.append({
+            "code": code,
+            "evidence": evidence,
+            "causality_proven": False,
+        })
+
+    # 1. ENTRADA_ATRASADA
+    if feed_age_ms is not None and feed_age_ms > LATE_ENTRY_THRESHOLD_MS:
+        _add_hyp("ENTRADA_ATRASADA", f"feed_age_ms={feed_age_ms}ms > {LATE_ENTRY_THRESHOLD_MS}ms")
+
+    # 2. CANDLE_INCOMPLETO
+    if integrity_continuity.get("candle_complete") is False or obs.get("candle_complete") is False:
+        _add_hyp("CANDLE_INCOMPLETO", "candle_complete=False reportado no registro")
+
+    # 3. ROMPIMENTO_FALSO
+    if obs.get("false_breakout") is True or "FALSE_BREAKOUT" in str(obs.get("veto_reason") or "").upper():
+        _add_hyp("ROMPIMENTO_FALSO", "Sinalização de falso rompimento (false_breakout/veto_reason)")
+
+    # 4. REVERSAO_INESPERADA
+    if entry_price is not None and exit_price is not None and entry_price > 0:
+        delta_pct = (exit_price - entry_price) / entry_price
+        against = (direction == "COMPRA" and delta_pct < 0) or (direction == "VENDA" and delta_pct > 0)
+        if against:
+            _add_hyp("REVERSAO_INESPERADA", f"Movimento contrário à direção {direction} (delta={delta_pct * 100:.4f}%)")
+
+    # 5. VOLATILIDADE_EXCESSIVA
+    atr_ratio = _finite_float(obs.get("atr_ratio"))
+    regime_upper = market_regime.upper()
+    if (
+        (atr_ratio is not None and atr_ratio > 2.0)
+        or "HIGH_VOL" in regime_upper
+        or "VOL_SPREAD_STRETCHED" in str(obs.get("veto_reason") or "").upper()
+    ):
+        _add_hyp("VOLATILIDADE_EXCESSIVA", f"Regime={market_regime}, atr_ratio={atr_ratio}")
+
+    # 6. MERCADO_LATERAL
+    if any(tok in regime_upper for tok in ("SIDEWAYS", "CHOP", "RANGE", "LATERAL")):
+        _add_hyp("MERCADO_LATERAL", f"Regime lateral/ruidoso detectado ({market_regime})")
+
+    # 7. DIVERGENCIA_ENTRE_MOTORES
+    dir_values = {v for v in engine_directions.values() if v in ("COMPRA", "VENDA")}
+    mtf_score = _finite_float(obs.get("mtf_score"))
+    if len(dir_values) > 1:
+        _add_hyp("DIVERGENCIA_ENTRE_MOTORES", f"Motores em direções opostas: {engine_directions}")
+    elif mtf_score is not None and abs(mtf_score) < 0.30:
+        _add_hyp("DIVERGENCIA_ENTRE_MOTORES", f"Baixa coerência MTF (mtf_score={mtf_score:.3f})")
+
+    # 8. ERRO_CLASSIFICACAO_DIRECIONAL
+    prob_val = _finite_float(obs.get("prob_up") if obs.get("prob_up") is not None else obs.get("confidence"))
+    if confirmed_outcome == "LOSS" and (prob_val is not None and abs(prob_val - 0.5) >= 0.05):
+        _add_hyp("ERRO_CLASSIFICACAO_DIRECIONAL", f"Sinal {direction} com probabilidade {prob_val:.4f} encerrado em LOSS")
+
+    # 9. EXPIRACAO_INCORRETA
+    if (
+        decision_time_ms is not None
+        and expiry_time_ms is not None
+        and expiry_time_ms <= decision_time_ms
+    ):
+        _add_hyp("EXPIRACAO_INCORRETA", f"expiry_time_ms ({expiry_time_ms}) <= decision_time_ms ({decision_time_ms})")
+    elif (
+        expiry_time_ms is not None
+        and settlement_time_ms is not None
+        and (settlement_time_ms < expiry_time_ms or (settlement_time_ms - expiry_time_ms) > LATE_SETTLEMENT_THRESHOLD_MS)
+    ):
+        _add_hyp(
+            "EXPIRACAO_INCORRETA",
+            f"Desvio entre settlement_time_ms ({settlement_time_ms}) e expiry_time_ms ({expiry_time_ms})",
+        )
+
+    # 10. DADOS_FORA_DE_SEQUENCIA
+    if (
+        integrity_continuity.get("out_of_order") is True
+        or integrity_continuity.get("data_gap") is True
+        or obs.get("out_of_order") is True
+        or obs.get("data_gap") is True
+        or (candle_source not in ("LIVE_WS", "REST_HISTORICAL", "UNKNOWN"))
+    ):
+        _add_hyp(
+            "DADOS_FORA_DE_SEQUENCIA",
+            f"Anomalia de sequência/lacuna (integrity_continuity={integrity_continuity}, source={candle_source})",
+        )
+
+    if not hypotheses:
+        _add_hyp(
+            "ERRO_CLASSIFICACAO_DIRECIONAL",
+            "Perda registrada sem anomalia operacional explícita; evidência insuficiente para causa específica",
+        )
+
+    return IndividualLossAudit(
+        decision_id=decision_id,
+        symbol=symbol,
+        timeframe=timeframe,
+        direction=direction,
+        entry_price=entry_price,
+        exit_price=exit_price,
+        decision_time_ms=decision_time_ms,
+        expiry_time_ms=expiry_time_ms,
+        settlement_time_ms=settlement_time_ms,
+        candle_source=candle_source,
+        integrity_continuity=integrity_continuity,
+        feed_age_ms=feed_age_ms,
+        market_regime=market_regime,
+        indicators_used=indicators_used,
+        engine_directions=engine_directions,
+        model_version=model_version,
+        confirmed_outcome=confirmed_outcome,
+        hypotheses=hypotheses,
+    )
+
+
+def audit_individual_losses(observations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Executa auditoria individual de cada LOSS real em uma lista de registros."""
+    records: list[dict[str, Any]] = []
+    by_hypothesis: Counter[str] = Counter()
+    by_symbol: Counter[str] = Counter()
+    by_timeframe: Counter[str] = Counter()
+
+    for obs in observations or []:
+        if not isinstance(obs, dict):
+            continue
+        outcome = str(obs.get("confirmed_outcome") or obs.get("result") or "").upper()
+        if outcome != "LOSS":
+            continue
+        audit = build_individual_loss_audit(obs)
+        d = audit.to_dict()
+        records.append(d)
+        by_symbol[audit.symbol] += 1
+        by_timeframe[audit.timeframe] += 1
+        for h in audit.hypotheses:
+            by_hypothesis[h["code"]] += 1
+
+    return {
+        "total_losses_audited": len(records),
+        "causality_policy": "HYPOTHESIS_ONLY_UNLESS_OBJECTIVELY_PROVEN",
+        "by_hypothesis": dict(by_hypothesis.most_common()),
+        "by_symbol": dict(by_symbol.most_common()),
+        "by_timeframe": dict(by_timeframe.most_common()),
+        "records": records,
     }
