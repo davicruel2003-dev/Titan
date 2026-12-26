@@ -21,6 +21,7 @@ on:
       - dev/cycle19-23-abstention-hardening-robustness-2026-12-26
       - dev/cycle24-28-forensic-audit-reconstruction-2026-12-26
       - dev/cycle29-35-new-predictive-edge-2026-12-26
+      - dev/cycle36-42-market-data-feasibility-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -37,6 +38,7 @@ on:
       - dev/cycle14-18-runtime-integration-engines-2026-12-25
       - dev/cycle19-23-abstention-hardening-robustness-2026-12-26
       - dev/cycle24-28-forensic-audit-reconstruction-2026-12-26
+      - dev/cycle29-35-new-predictive-edge-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
