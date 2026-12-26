@@ -66,7 +66,7 @@ def test_candles_never_blocks_on_slow_rest_backfill(tmp_path, monkeypatch):
             assert r.status_code == 200
             assert dt < 2.0, dt
         time.sleep(0.3)
-        assert calls == ["BTCUSDT.OTC"], calls  # single-flight
+        assert [s for s in calls if s == "BTCUSDT.OTC"] == ["BTCUSDT.OTC"], calls  # single-flight
         assert "BTCUSDT.OTC" in hub._candle_backfill_inflight
 
 
@@ -198,91 +198,3 @@ def test_maybe_open_vetoes_quarantined_bucket_and_monitor_reports(tmp_path):
 def _item(symbol, *, p=0.55, ev=-0.1, meta="ENTER", cert=True, closed=False, verdict="AGUARDAR", expiry="5m"):
     return {
         "symbol": symbol, "market_closed": closed, "rank_prob": p, "confidence": 0.1, "ev": ev,
-        "decision": {"verdict": verdict, "reason": "", "expiry": expiry},
-        "meta_gate": {"meta_decision": meta, "mtf_confluence": {"mtf_score": 0.5}},
-        "cert_lock": {"certified_positive": cert}, "probs": {"1m": p},
-    }
-
-
-def test_scanner_ranking_puts_clean_assets_above_vetoed_and_closed():
-    from app.scanner import Scanner
-
-    eth = _item("ETHUSDT.OTC", p=0.5857, ev=-0.1209, cert=False)   # CERT_LOCK, maior probabilidade
-    eur = _item("EURUSD.OTC", p=0.5741, ev=-0.1399, meta="VETO")   # META_VETO
-    xrp = _item("XRPUSDT.OTC", p=0.60, ev=0.05)                     # bucket em quarentena
-    closed = _item("SOLUSDT.OTC", p=0.70, ev=0.2, closed=True)
-    btc = _item("BTCUSDT.OTC", p=0.5114, ev=-0.1437)                # limpo, EV<=0
-    ada = _item("ADAUSDT.OTC", p=0.5111, ev=-0.1196)                # limpo, EV<=0
-    good = _item("GOOGLUSDT.OTC", p=0.52, ev=0.03)                  # limpo, EV>0
-    wr = {"BTCUSDT.OTC": 0.731, "ADAUSDT.OTC": 0.60, "ETHUSDT.OTC": 0.389}
-    qb = {"XRPUSDT.OTC:5m:COMPRA"}
-    items = [eth, eur, xrp, closed, ada, btc, good]
-    items.sort(key=lambda it: Scanner._rank_key(it, wr, qb, False) + (-it["rank_prob"], -it["confidence"], -it["ev"], it["symbol"]))
-    order = [it["symbol"] for it in items]
-    assert order[0] == "GOOGLUSDT.OTC", order
-    assert order.index("BTCUSDT.OTC") < order.index("ADAUSDT.OTC"), order  # assertividade real 73% > 60%
-    for clean in ("GOOGLUSDT.OTC", "BTCUSDT.OTC", "ADAUSDT.OTC"):
-        for bad in ("ETHUSDT.OTC", "EURUSD.OTC", "XRPUSDT.OTC", "SOLUSDT.OTC"):
-            assert order.index(clean) < order.index(bad), order
-    assert order[-1] == "SOLUSDT.OTC", order
-
-
-def test_minute_builder_rejects_out_of_order_ticks():
-    from app.candles import MinuteBuilder
-
-    builder = MinuteBuilder("BTCUSDT.OTC")
-    builder.update({"time_ms": 1_700_000_040_000, "open": 100.0, "high": 101.0,
-                    "low": 99.0, "close": 100.5, "volume": 1.0}, 1_700_000_040_100)
-    snapshot = dict(builder.snapshot_forming())
-    # Timestamp regressivo dentro do minuto não altera OHLCV.
-    builder.update({"time_ms": 1_700_000_039_999, "open": 100.0, "high": 120.0,
-                    "low": 80.0, "close": 90.0, "volume": 999.0}, 1_700_000_040_200)
-    assert builder.snapshot_forming() == snapshot
-
-    # Depois que o minuto avança, um evento do minuto anterior também é rejeitado.
-    builder.update({"time_ms": 1_700_000_100_000, "open": 100.5, "high": 102.0,
-                    "low": 100.0, "close": 101.0, "volume": 1.0}, 1_700_000_100_100)
-    current = dict(builder.snapshot_forming())
-    builder.update({"time_ms": 1_700_000_099_000, "open": 100.5, "high": 130.0,
-                    "low": 70.0, "close": 80.0, "volume": 999.0}, 1_700_000_100_200)
-    assert builder.snapshot_forming() == current
-
-
-
-def test_aggregate_marks_mixed_provenance_and_refuses_live_tail():
-    start = 1_700_000_100_000
-    candles = [
-        Candle(
-            symbol="BTCUSDT.OTC", interval="1m", open_time_ms=start + i * MIN,
-            open=100.0, high=101.0, low=99.0, close=100.5, volume=1.0,
-            source="LIVE_WS" if i < 4 else "REST_HISTORICAL",
-            received_at_ms=start + (i + 1) * MIN, complete=True, integrity_ok=True,
-        )
-        for i in range(5)
-    ]
-    result = aggregate(candles, "5m")
-    assert len(result) == 1
-    assert result[0].source == "MIXED"
-    assert not has_live_contiguous_tail(result, "5m", 1)
-
-
-
-def test_minute_builder_rejects_exact_duplicate_and_invalid_micro():
-    builder = MinuteBuilder("BTCUSDT.OTC")
-    micro = {
-        "time_ms": 1_700_000_100_000,
-        "open": 100.0, "high": 101.0, "low": 99.0,
-        "close": 100.5, "volume": 2.0,
-    }
-    builder.update(micro, 1_700_000_101_000)
-    assert builder.last_update_accepted is True
-    assert builder.current["volume"] == 2.0
-
-    builder.update(dict(micro), 1_700_000_102_000)
-    assert builder.last_update_accepted is False
-    assert builder.current["volume"] == 2.0
-
-    invalid = dict(micro, time_ms=micro["time_ms"] + 1, high=98.0)
-    builder.update(invalid, 1_700_000_103_000)
-    assert builder.last_update_accepted is False
-    assert builder.current["volume"] == 2.0

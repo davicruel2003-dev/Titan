@@ -36,6 +36,7 @@ on:
       - dev/titan-final-master-conclusion-2026-12-26
       - dev/titan-pr37-71-consolidation-audit-2026-12-26
       - dev/titan-post-pr72-technical-closure-2026-12-26
+      - dev/front-b-selective-abstention-calibration-loss-regimes-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -68,6 +69,7 @@ on:
       - dev/titan-final-master-conclusion-2026-12-26
       - dev/titan-pr37-71-consolidation-audit-2026-12-26
       - dev/titan-post-pr72-technical-closure-2026-12-26
+      - dev/front-b-selective-abstention-calibration-loss-regimes-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
