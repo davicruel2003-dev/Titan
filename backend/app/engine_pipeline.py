@@ -43,6 +43,174 @@ ENGINE_DEPENDENCY_GRAPH: dict[str, tuple[str, ...]] = {
 }
 
 
+
+def _parse_finite_float(value: Any) -> tuple[bool, float | None]:
+    """Converte estritamente para float finito rejeitando None, bool, strings inválidas, NaN e Inf."""
+    if value is None or isinstance(value, bool):
+        return False, None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return False, None
+    if not math.isfinite(num):
+        return False, None
+    return True, num
+
+
+def _parse_strict_int(value: Any) -> tuple[bool, int | None]:
+    """Converte estritamente para int rejeitando None, bool, strings inválidas, NaN, Inf e fracionários."""
+    if value is None or isinstance(value, bool):
+        return False, None
+    if isinstance(value, (int, np.integer)):
+        return True, int(value)
+    ok, num = _parse_finite_float(value)
+    if not ok or num is None or not num.is_integer():
+        return False, None
+    return True, int(num)
+
+
+def compute_directional_probability_and_ev80(
+    *,
+    p_up: Any,
+    p_down: Any = None,
+    direction: Any = None,
+    payout: float = 0.80,
+) -> dict[str, Any]:
+    """Valida coerência entre p_up, p_down e direção, retornando probabilidade direcional e EV80 exato."""
+    ok_payout, pay_val = _parse_finite_float(payout)
+    if not ok_payout or pay_val is None or pay_val <= 0.0:
+        return {
+            "valid": False,
+            "error": "INVALID_PAYOUT",
+            "p_up": None,
+            "p_down": None,
+            "directional_probability": None,
+            "direction": "AGUARDAR",
+            "ev80": None,
+        }
+
+    ok_up, up_val = _parse_finite_float(p_up) if p_up is not None else (False, None)
+    ok_down, down_val = _parse_finite_float(p_down) if p_down is not None else (False, None)
+
+    if p_up is not None and (not ok_up or up_val is None or not (0.0 <= up_val <= 1.0)):
+        return {
+            "valid": False,
+            "error": "INVALID_P_UP",
+            "p_up": None,
+            "p_down": None,
+            "directional_probability": None,
+            "direction": "AGUARDAR",
+            "ev80": None,
+        }
+    if p_down is not None and (not ok_down or down_val is None or not (0.0 <= down_val <= 1.0)):
+        return {
+            "valid": False,
+            "error": "INVALID_P_DOWN",
+            "p_up": None,
+            "p_down": None,
+            "directional_probability": None,
+            "direction": "AGUARDAR",
+            "ev80": None,
+        }
+    if up_val is None and down_val is None:
+        return {
+            "valid": False,
+            "error": "MISSING_PROBABILITIES",
+            "p_up": None,
+            "p_down": None,
+            "directional_probability": None,
+            "direction": "AGUARDAR",
+            "ev80": None,
+        }
+    if up_val is not None and down_val is not None:
+        if abs((up_val + down_val) - 1.0) > 1e-3:
+            return {
+                "valid": False,
+                "error": "CONTRADICTORY_PROBABILITIES",
+                "p_up": up_val,
+                "p_down": down_val,
+                "directional_probability": None,
+                "direction": "AGUARDAR",
+                "ev80": None,
+            }
+    elif up_val is not None:
+        down_val = 1.0 - up_val
+    else:
+        up_val = 1.0 - float(down_val)
+
+    dir_norm: str | None = None
+    if direction is not None:
+        if isinstance(direction, bool) or not isinstance(direction, str):
+            return {
+                "valid": False,
+                "error": "INVALID_DIRECTION",
+                "p_up": up_val,
+                "p_down": down_val,
+                "directional_probability": None,
+                "direction": "AGUARDAR",
+                "ev80": None,
+            }
+        dir_norm = direction.strip().upper()
+        if dir_norm not in ("COMPRA", "VENDA", "AGUARDAR"):
+            return {
+                "valid": False,
+                "error": "INVALID_DIRECTION",
+                "p_up": up_val,
+                "p_down": down_val,
+                "directional_probability": None,
+                "direction": "AGUARDAR",
+                "ev80": None,
+            }
+
+    if dir_norm == "COMPRA":
+        if up_val < 0.5 and down_val > 0.5:
+            return {
+                "valid": False,
+                "error": "CONTRADICTORY_DIRECTION_PROBABILITY",
+                "p_up": up_val,
+                "p_down": down_val,
+                "directional_probability": None,
+                "direction": "AGUARDAR",
+                "ev80": None,
+            }
+        p_dir = up_val
+        resolved_dir = "COMPRA"
+    elif dir_norm == "VENDA":
+        if down_val < 0.5 and up_val > 0.5:
+            return {
+                "valid": False,
+                "error": "CONTRADICTORY_DIRECTION_PROBABILITY",
+                "p_up": up_val,
+                "p_down": down_val,
+                "directional_probability": None,
+                "direction": "AGUARDAR",
+                "ev80": None,
+            }
+        p_dir = down_val
+        resolved_dir = "VENDA"
+    else:
+        if up_val > 0.5:
+            resolved_dir = "COMPRA"
+            p_dir = up_val
+        elif down_val > 0.5:
+            resolved_dir = "VENDA"
+            p_dir = down_val
+        else:
+            resolved_dir = "AGUARDAR"
+            p_dir = 0.5
+
+    ev80 = round(pay_val * p_dir - (1.0 - p_dir), 6)
+    return {
+        "valid": True,
+        "error": None,
+        "p_up": round(up_val, 6),
+        "p_down": round(down_val, 6),
+        "directional_probability": round(p_dir, 6),
+        "direction": resolved_dir,
+        "ev80": ev80,
+    }
+
+
 def evaluate_integrated_engines(
     *,
     timeframe: str,
@@ -69,16 +237,26 @@ def evaluate_integrated_engines(
     expected_value: float | None = None,
 ) -> dict[str, Any]:
     """Executa avaliação integrada dos 14 motores com trilha explícita e fail-closed."""
+    ok_horizon, horizon_int = _parse_strict_int(horizon)
     trace: dict[str, Any] = {
         "timeframe": timeframe,
-        "horizon": int(horizon),
-        "barriers": dict(barriers) if barriers is not None else None,
+        "horizon": horizon_int if ok_horizon else None,
+        "barriers": dict(barriers) if isinstance(barriers, Mapping) else None,
         "dependencies": ENGINE_DEPENDENCY_GRAPH,
         "stages": {},
     }
 
-    # Fail-closed em candle incompleto, atraso severo ou probabilidade inválida
-    if not candle_complete:
+    if not ok_horizon or horizon_int is None or horizon_int < 1:
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INVALID_HORIZON",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+
+    # Fail-closed em candle incompleto, atraso negativo/inválido/severo ou probabilidade inválida
+    if candle_complete is not True:
         return {
             "decision": "AGUARDAR",
             "allow": False,
@@ -86,15 +264,26 @@ def evaluate_integrated_engines(
             "signal_state": "CANDLE_INCOMPLETO",
             "trace": trace,
         }
-    if int(feed_delay_ms) > int(max_delay_ms):
+    ok_delay, delay_val = _parse_finite_float(feed_delay_ms)
+    ok_max_delay, max_delay_val = _parse_finite_float(max_delay_ms)
+    if not ok_delay or delay_val is None or not ok_max_delay or max_delay_val is None or max_delay_val < 0.0:
         return {
             "decision": "AGUARDAR",
             "allow": False,
-            "reason": "FEED_DELAY_EXCEEDED",
+            "reason": "INVALID_FEED_DELAY",
             "signal_state": "DADOS_ATRASADOS",
             "trace": trace,
         }
-    if ai_prob_up is None or isinstance(ai_prob_up, bool) or not math.isfinite(float(ai_prob_up)):
+    if delay_val < 0.0 or delay_val > max_delay_val:
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "FEED_DELAY_EXCEEDED" if delay_val > max_delay_val else "NEGATIVE_FEED_DELAY",
+            "signal_state": "DADOS_ATRASADOS",
+            "trace": trace,
+        }
+    ok_prob, raw_prob_opt = _parse_finite_float(ai_prob_up)
+    if not ok_prob or raw_prob_opt is None:
         return {
             "decision": "AGUARDAR",
             "allow": False,
@@ -102,7 +291,7 @@ def evaluate_integrated_engines(
             "signal_state": "DADOS_INSUFICIENTES",
             "trace": trace,
         }
-    raw_prob = float(ai_prob_up)
+    raw_prob = float(raw_prob_opt)
     if raw_prob < 0.0 or raw_prob > 1.0:
         return {
             "decision": "AGUARDAR",
@@ -111,15 +300,44 @@ def evaluate_integrated_engines(
             "signal_state": "DADOS_INSUFICIENTES",
             "trace": trace,
         }
-    if isinstance(meta_label_score, bool):
+    if meta_label_score is not None:
+        ok_meta, meta_val = _parse_finite_float(meta_label_score)
+        if not ok_meta or meta_val is None or not (0.0 <= meta_val <= 1.0):
+            return {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": "INVALID_META_LABEL_SCORE",
+                "signal_state": "DADOS_INSUFICIENTES",
+                "trace": trace,
+            }
+        meta_label_score = meta_val
+    if expected_value is not None:
+        ok_ev, ev_val = _parse_finite_float(expected_value)
+        if not ok_ev or ev_val is None:
+            return {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": "INVALID_EXPECTED_VALUE",
+                "signal_state": "DADOS_INSUFICIENTES",
+                "trace": trace,
+            }
+        expected_value = ev_val
+
+    try:
+        ts_arr = np.asarray(open_time_ms)
+        o_arr = np.asarray(open_, dtype=float)
+        h_arr = np.asarray(high, dtype=float)
+        l_arr = np.asarray(low, dtype=float)
+        c_arr = np.asarray(close, dtype=float)
+    except (TypeError, ValueError):
         return {
             "decision": "AGUARDAR",
             "allow": False,
-            "reason": "INVALID_META_LABEL_SCORE",
+            "reason": "INVALID_CANDLE_ARRAYS",
             "signal_state": "DADOS_INSUFICIENTES",
             "trace": trace,
         }
-    if len(open_time_ms) == 0:
+    if ts_arr.dtype == bool or len(ts_arr) == 0:
         return {
             "decision": "AGUARDAR",
             "allow": False,
@@ -127,6 +345,34 @@ def evaluate_integrated_engines(
             "signal_state": "DADOS_INSUFICIENTES",
             "trace": trace,
         }
+    if not (len(ts_arr) == len(o_arr) == len(h_arr) == len(l_arr) == len(c_arr)):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "MISMATCHED_CANDLE_LENGTHS",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    try:
+        ts_float = ts_arr.astype(float)
+    except (TypeError, ValueError):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INVALID_TIMESTAMPS",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    if not bool(np.all(np.isfinite(ts_float))) or bool(np.any(ts_float < 0)):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INVALID_TIMESTAMPS",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    open_time_ms = ts_float.astype(np.int64)
+    open_, high, low, close = o_arr, h_arr, l_arr, c_arr
     if len(open_time_ms) > 1 and bool(np.any(np.diff(open_time_ms) <= 0)):
         return {
             "decision": "AGUARDAR",
@@ -135,6 +381,34 @@ def evaluate_integrated_engines(
             "signal_state": "DADOS_FORA_DE_SEQUENCIA",
             "trace": trace,
         }
+    if not (
+        bool(np.all(np.isfinite(open_)))
+        and bool(np.all(np.isfinite(high)))
+        and bool(np.all(np.isfinite(low)))
+        and bool(np.all(np.isfinite(close)))
+        and bool(np.all(open_ > 0.0))
+        and bool(np.all(high > 0.0))
+        and bool(np.all(low > 0.0))
+        and bool(np.all(close > 0.0))
+    ):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "NON_FINITE_OR_NON_POSITIVE_OHLC",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    if bool(np.any(high < np.maximum(open_, close))) or bool(np.any(low > np.minimum(open_, close))):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INVALID_OHLC_GEOMETRY",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    horizon = horizon_int
+    feed_delay_ms = int(delay_val)
+    max_delay_ms = int(max_delay_val)
 
     bars = [
         {
@@ -344,53 +618,120 @@ def evaluate_smart_abstention(
     regime_label: str | None = None,
     expected_value: float | None = None,
     horizon_has_edge: bool | None = None,
+    prob_down: float | None = None,
+    direction: str | None = None,
+    require_calibration: bool = False,
 ) -> dict[str, Any]:
-    """Avalia os 7 bloqueios inteligentes do Ciclo 17 (fail-closed -> AGUARDAR)."""
+    """Avalia os 7 bloqueios inteligentes dos Ciclos 17 e 20 (fail-closed -> AGUARDAR, sem exceções)."""
     triggers: list[str] = []
+    invalid_inputs: list[str] = []
 
-    # 1. INSUFFICIENT_DATA
-    prob_valid = (
-        prob_up is not None
-        and not isinstance(prob_up, bool)
-        and math.isfinite(float(prob_up))
-        and 0.0 <= float(prob_up) <= 1.0
+    def _add_trigger(name: str) -> None:
+        if name not in triggers:
+            triggers.append(name)
+
+    # 1. Validação estrita de probabilidades direcionais (p_up / p_down / direction) e EV80
+    prob_info = compute_directional_probability_and_ev80(
+        p_up=prob_up,
+        p_down=prob_down,
+        direction=direction,
+        payout=0.80,
     )
+    prob_valid = bool(prob_info["valid"])
+    if not prob_valid:
+        invalid_inputs.append(str(prob_info["error"] or "INVALID_PROBABILITY"))
+
+    # 1b. INSUFFICIENT_DATA
+    ok_bars, bars_int = _parse_strict_int(bars_available)
+    ok_min_bars, min_bars_int = _parse_strict_int(min_bars_required)
+    if not ok_bars or bars_int is None or bars_int < 0:
+        invalid_inputs.append("INVALID_BARS_AVAILABLE")
+    if not ok_min_bars or min_bars_int is None or min_bars_int < 0:
+        invalid_inputs.append("INVALID_MIN_BARS_REQUIRED")
+    if candles_valid is not True:
+        invalid_inputs.append("INVALID_CANDLES")
+    if candle_complete is not True:
+        invalid_inputs.append("INCOMPLETE_CANDLE")
+
     if (
-        not candles_valid
-        or not candle_complete
-        or int(bars_available) < int(min_bars_required)
+        candles_valid is not True
+        or candle_complete is not True
+        or not ok_bars
+        or bars_int is None
+        or not ok_min_bars
+        or min_bars_int is None
+        or bars_int < min_bars_int
         or not prob_valid
     ):
-        triggers.append("INSUFFICIENT_DATA")
+        _add_trigger("INSUFFICIENT_DATA")
 
-    # 2. DELAYED_FEED
-    if isinstance(feed_delay_ms, bool) or int(feed_delay_ms) > int(max_delay_ms) or int(feed_delay_ms) < -5_000:
-        triggers.append("DELAYED_FEED")
-
-    # 3. POOR_CALIBRATION
+    # 2. DELAYED_FEED (rejeita atraso negativo, NaN, Inf, bool, string inválida ou acima do limite)
+    ok_delay, delay_val = _parse_finite_float(feed_delay_ms)
+    ok_max_delay, max_delay_val = _parse_finite_float(max_delay_ms)
     if (
-        (calibration_brier is not None and not isinstance(calibration_brier, bool) and math.isfinite(float(calibration_brier)) and float(calibration_brier) >= float(max_brier))
-        or (calibration_ece is not None and not isinstance(calibration_ece, bool) and math.isfinite(float(calibration_ece)) and float(calibration_ece) > float(max_ece))
+        not ok_delay
+        or delay_val is None
+        or not ok_max_delay
+        or max_delay_val is None
+        or max_delay_val < 0.0
+        or delay_val < 0.0
+        or delay_val > max_delay_val
     ):
-        triggers.append("POOR_CALIBRATION")
+        if not ok_delay or delay_val is None or delay_val < 0.0:
+            invalid_inputs.append("INVALID_OR_NEGATIVE_FEED_DELAY")
+        _add_trigger("DELAYED_FEED")
+
+    # 3. POOR_CALIBRATION (rejeita calibração inválida/fora de [0,1] ou ausente quando exigida)
+    ok_max_brier, max_brier_val = _parse_finite_float(max_brier)
+    ok_max_ece, max_ece_val = _parse_finite_float(max_ece)
+    if not ok_max_brier or max_brier_val is None or not ok_max_ece or max_ece_val is None:
+        invalid_inputs.append("INVALID_CALIBRATION_LIMITS")
+        _add_trigger("POOR_CALIBRATION")
+    else:
+        if require_calibration and calibration_brier is None and calibration_ece is None:
+            invalid_inputs.append("MISSING_CALIBRATION")
+            _add_trigger("POOR_CALIBRATION")
+        if calibration_brier is not None:
+            ok_brier, brier_val = _parse_finite_float(calibration_brier)
+            if not ok_brier or brier_val is None or not (0.0 <= brier_val <= 1.0):
+                invalid_inputs.append("INVALID_CALIBRATION_BRIER")
+                _add_trigger("POOR_CALIBRATION")
+            elif brier_val >= max_brier_val:
+                _add_trigger("POOR_CALIBRATION")
+        if calibration_ece is not None:
+            ok_ece, ece_val = _parse_finite_float(calibration_ece)
+            if not ok_ece or ece_val is None or not (0.0 <= ece_val <= 1.0):
+                invalid_inputs.append("INVALID_CALIBRATION_ECE")
+                _add_trigger("POOR_CALIBRATION")
+            elif ece_val > max_ece_val:
+                _add_trigger("POOR_CALIBRATION")
 
     # 4. LOW_CONFIDENCE
-    if prob_valid:
-        edge = abs(float(prob_up) - 0.5)
-        if edge < float(min_prob_edge):
-            triggers.append("LOW_CONFIDENCE")
-    if (
-        confidence is not None
-        and not isinstance(confidence, bool)
-        and math.isfinite(float(confidence))
-        and float(confidence) < float(min_confidence)
-        and "LOW_CONFIDENCE" not in triggers
-    ):
-        triggers.append("LOW_CONFIDENCE")
+    ok_edge_min, min_edge_val = _parse_finite_float(min_prob_edge)
+    if not ok_edge_min or min_edge_val is None or min_edge_val < 0.0:
+        invalid_inputs.append("INVALID_MIN_PROB_EDGE")
+        _add_trigger("LOW_CONFIDENCE")
+    elif prob_valid and prob_info["directional_probability"] is not None:
+        edge = abs(float(prob_info["directional_probability"]) - 0.5)
+        if edge < min_edge_val:
+            _add_trigger("LOW_CONFIDENCE")
+
+    ok_min_conf, min_conf_val = _parse_finite_float(min_confidence)
+    if not ok_min_conf or min_conf_val is None:
+        invalid_inputs.append("INVALID_MIN_CONFIDENCE")
+        _add_trigger("LOW_CONFIDENCE")
+    elif confidence is not None:
+        ok_conf, conf_val = _parse_finite_float(confidence)
+        if not ok_conf or conf_val is None or not (0.0 <= conf_val <= 1.0):
+            invalid_inputs.append("INVALID_CONFIDENCE")
+            _add_trigger("LOW_CONFIDENCE")
+        elif conf_val < min_conf_val:
+            _add_trigger("LOW_CONFIDENCE")
 
     # 5. ENGINE_DIVERGENCE
-    pipe_reason = str((pipeline_result or {}).get("reason") or "")
-    pipe_state = str((pipeline_result or {}).get("signal_state") or "")
+    pipe_map = pipeline_result if isinstance(pipeline_result, Mapping) else {}
+    pipe_reason = str(pipe_map.get("reason") or "")
+    pipe_state = str(pipe_map.get("signal_state") or "")
     if (
         pipe_reason in (
             "MTF_DIVERGENCE_VETO",
@@ -400,35 +741,58 @@ def evaluate_smart_abstention(
         )
         or pipe_state == "SINAL_CONTRADITORIO"
     ):
-        triggers.append("ENGINE_DIVERGENCE")
+        _add_trigger("ENGINE_DIVERGENCE")
 
     # 6. UNFAVORABLE_REGIME
-    reg = str(regime_label or (pipeline_result or {}).get("regime") or "").upper()
+    reg_raw = regime_label if regime_label is not None else pipe_map.get("regime")
+    reg = str(reg_raw or "").strip().upper()
     if (
         pipe_reason in ("VOLATILITY_SPIKE_BLOCK", "TIMEFRAME_GUARD_BLOCK", "TIMEFRAME_GUARD_VETO")
         or reg in ("EXTREME_VOL", "UNFAVORABLE", "SIDEWAYS_NO_EDGE", "HIGH_VOL_CHOP")
     ):
-        triggers.append("UNFAVORABLE_REGIME")
+        _add_trigger("UNFAVORABLE_REGIME")
 
-    # 7. NO_STATISTICAL_EDGE
-    if (
-        (expected_value is not None and not isinstance(expected_value, bool) and math.isfinite(float(expected_value)) and float(expected_value) <= 0.0)
-        or horizon_has_edge is False
-        or pipe_reason in ("NEGATIVE_EXPECTED_VALUE", "HORIZON_WITHOUT_EDGE")
-    ):
-        triggers.append("NO_STATISTICAL_EDGE")
+    # 7. NO_STATISTICAL_EDGE (valida expected_value explícito e EV80 direcional coerente)
+    ev_resolved: float | None = prob_info["ev80"]
+    if expected_value is not None:
+        ok_ev, ev_val = _parse_finite_float(expected_value)
+        if not ok_ev or ev_val is None:
+            invalid_inputs.append("INVALID_EXPECTED_VALUE")
+            _add_trigger("NO_STATISTICAL_EDGE")
+        else:
+            ev_resolved = ev_val
+            if ev_val <= 0.0:
+                _add_trigger("NO_STATISTICAL_EDGE")
+    elif prob_valid and ev_resolved is not None and ev_resolved <= 0.0:
+        _add_trigger("NO_STATISTICAL_EDGE")
+
+    if horizon_has_edge is not None and horizon_has_edge is not True:
+        if not isinstance(horizon_has_edge, bool):
+            invalid_inputs.append("INVALID_HORIZON_HAS_EDGE")
+        _add_trigger("NO_STATISTICAL_EDGE")
+    if pipe_reason in ("NEGATIVE_EXPECTED_VALUE", "HORIZON_WITHOUT_EDGE"):
+        _add_trigger("NO_STATISTICAL_EDGE")
 
     should_abstain = len(triggers) > 0
-    direction = "AGUARDAR"
+    resolved_direction = "AGUARDAR"
     if not should_abstain and prob_valid:
-        direction = "COMPRA" if float(prob_up) > 0.5 else "VENDA"
+        resolved_direction = str(prob_info["direction"])
+        if resolved_direction not in ("COMPRA", "VENDA"):
+            should_abstain = True
+            _add_trigger("LOW_CONFIDENCE")
+            resolved_direction = "AGUARDAR"
 
     return {
         "should_abstain": should_abstain,
-        "decision": direction,
+        "decision": resolved_direction,
         "triggers": triggers,
         "primary_trigger": triggers[0] if triggers else None,
         "evaluated_triggers": list(CYCLE17_ABSTENTION_TRIGGERS),
+        "p_up": prob_info["p_up"],
+        "p_down": prob_info["p_down"],
+        "directional_probability": prob_info["directional_probability"],
+        "ev80": ev_resolved,
+        "invalid_inputs": invalid_inputs,
     }
 
 
