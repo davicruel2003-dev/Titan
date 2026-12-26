@@ -128,6 +128,6 @@ Todos os motores verificados com `causal = True`, anti-leakage `max_diff == 0.0`
 ## 9. Verificação Final (Testes e CI)
 
 *(Preenchido com os resultados exatos da execução final local e do CI remoto.)*
-- **Testes locais (pytest):** `PENDING_FINAL_RUN`
+- **Testes locais (pytest):** `840 passed, 0 failed, 0 skipped` (em 18.22s)
 - **Frontend JS:** `node --check frontend/app.js` e `node --check frontend/sw.js` → `OK`
-- **CI Remoto:** `PENDING_FINAL_CI`
+- **CI Remoto (`f528101`):** `834 passed, 6 skipped, 0 failed` (os 6 testes skipped dependem de `union_obs.json` e artefatos locais fora do runner) — `push` [#51970763590](https://github.com/davicruel2003-dev/Titan/actions/runs/51970763590) e `pull_request` [#51970767933](https://github.com/davicruel2003-dev/Titan/actions/runs/51970767933) ambos `completed / success`
