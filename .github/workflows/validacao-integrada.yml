@@ -28,6 +28,7 @@ on:
       - dev/cycle71-80-economic-edge-regime-certification-2026-12-26
       - dev/cycle81-90-data-integrity-architecture-2026-12-26
       - dev/cycle91-100-baseline-freeze-reopening-gate-2026-12-26
+      - dev/post-cycle100-reopening-gate-hardening-2026-12-26
       - dev/cycle71-80-economic-edge-regime-certification-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
@@ -53,6 +54,7 @@ on:
       - dev/cycle71-80-economic-edge-regime-certification-2026-12-26
       - dev/cycle81-90-data-integrity-architecture-2026-12-26
       - dev/cycle91-100-baseline-freeze-reopening-gate-2026-12-26
+      - dev/post-cycle100-reopening-gate-hardening-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.

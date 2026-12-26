@@ -280,3 +280,175 @@ def test_simplified_offline_profile_fail_closed_and_anti_leakage() -> None:
     b_orig = BayesianOnlineChangePointDetector().evaluate_series(f_orig[:, 0])["change_point_prob"]
     b_pert = BayesianOnlineChangePointDetector().evaluate_series(f_pert[:, 0])["change_point_prob"]
     assert float(np.max(np.abs(b_orig[:cut] - b_pert[:cut]))) == 0.0
+
+
+# =====================================================================
+# AJUSTE FINO POS-CICLO 100 — HARDENING DO GATE DE REABERTURA
+# =====================================================================
+
+import json
+from pathlib import Path
+
+from app.architecture_registry import (
+    EXPERIMENTAL_PROFILE_LEGACY_FULL,
+    EXPERIMENTAL_PROFILE_MINIMAL_FROZEN,
+)
+from app.research_reopening_gate import (
+    DEFAULT_MIN_RECONCILED_COUNT,
+    REASON_RECONCILED_COUNT_BELOW_MINIMUM,
+)
+
+UNION_OBS_PATH = Path("/workspace/gb70-audit/union_obs.json")
+
+
+def test_hardening_default_min_reconciled_count_is_30() -> None:
+    assert DEFAULT_MIN_RECONCILED_COUNT == 30
+    assert _valid_offline_input().min_reconciled_count == 30
+
+
+def test_hardening_single_reconciled_receipt_100_percent_is_blocked() -> None:
+    res = evaluate_reopening_gate(
+        _valid_offline_input(
+            reconciled_receipt_count=1,
+            total_evaluated_records=1,
+            min_reconciled_rate=0.0,
+        )
+    )
+    assert res["status"] == STATUS_BLOCKED_AGUARDAR
+    assert res["decision"] == "AGUARDAR"
+    assert res["can_reopen_directional_research"] is False
+    assert REASON_RECONCILED_COUNT_BELOW_MINIMUM in res["blocking_reasons"]
+    assert res["blocking_reasons"] == [REASON_RECONCILED_COUNT_BELOW_MINIMUM]
+    assert res["checks"]["reconciled_receipt_rate"] is True
+    assert res["checks"]["reconciled_receipt_count"] is False
+    assert res["metrics"]["reconciled_rate"] == 1.0
+    assert res["metrics"]["reconciled_receipt_count"] == 1
+    assert res["metrics"]["min_reconciled_count"] == 30
+    assert res["real_orders"] == 0
+    assert res["live_execution_authorized"] is False
+
+
+def test_hardening_single_receipt_via_reconciliation_report_is_blocked() -> None:
+    res = evaluate_from_reconciliation_report(
+        {"total_records": 1, "reconciled_count": 1, "conflicting_count": 0},
+        official_broker_docs_verified=True,
+    )
+    assert res["status"] == STATUS_BLOCKED_AGUARDAR
+    assert REASON_RECONCILED_COUNT_BELOW_MINIMUM in res["blocking_reasons"]
+
+
+@pytest.mark.parametrize(
+    ("reconciled", "total"),
+    [(30, 30), (45, 50)],
+)
+def test_hardening_count_at_or_above_minimum_allows_theoretical_offline_pass(reconciled: int, total: int) -> None:
+    res = evaluate_reopening_gate(
+        _valid_offline_input(
+            reconciled_receipt_count=reconciled,
+            total_evaluated_records=total,
+            min_reconciled_rate=0.50,
+        )
+    )
+    assert res["status"] == STATUS_ELIGIBLE_OFFLINE_ONLY
+    assert res["can_reopen_directional_research"] is True
+    assert res["blocking_reasons"] == []
+    assert res["checks"]["reconciled_receipt_count"] is True
+    assert res["metrics"]["min_reconciled_count"] == 30
+    assert res["real_orders"] == 0
+    assert res["live_execution_authorized"] is False
+    assert res["guardrails"]["LIVE_EXECUTION"] == "DISABLED"
+
+
+def test_hardening_count_just_below_minimum_is_blocked() -> None:
+    res = evaluate_reopening_gate(
+        _valid_offline_input(reconciled_receipt_count=29, total_evaluated_records=29)
+    )
+    assert res["status"] == STATUS_BLOCKED_AGUARDAR
+    assert REASON_RECONCILED_COUNT_BELOW_MINIMUM in res["blocking_reasons"]
+
+
+def test_hardening_min_reconciled_count_is_configurable() -> None:
+    res = evaluate_reopening_gate(
+        _valid_offline_input(
+            reconciled_receipt_count=45,
+            total_evaluated_records=50,
+            min_reconciled_count=50,
+        )
+    )
+    assert res["status"] == STATUS_BLOCKED_AGUARDAR
+    assert REASON_RECONCILED_COUNT_BELOW_MINIMUM in res["blocking_reasons"]
+    assert res["metrics"]["min_reconciled_count"] == 50
+
+    res_ok = evaluate_from_reconciliation_report(
+        {"total_records": 5, "reconciled_count": 5, "conflicting_count": 0},
+        official_broker_docs_verified=True,
+        min_reconciled_count=5,
+    )
+    assert res_ok["status"] == STATUS_ELIGIBLE_OFFLINE_ONLY
+    assert res_ok["real_orders"] == 0
+
+
+@pytest.mark.parametrize("bad_min_count", [0, -1, True, False, 30.0, "30", None])
+def test_hardening_invalid_min_reconciled_count_fails_closed(bad_min_count) -> None:
+    res = evaluate_reopening_gate(_valid_offline_input(min_reconciled_count=bad_min_count))
+    assert res["status"] == STATUS_BLOCKED_AGUARDAR
+    assert res["can_reopen_directional_research"] is False
+    assert "INVALID_GATE_INPUT" in res["blocking_reasons"]
+    assert REASON_RECONCILED_COUNT_BELOW_MINIMUM in res["blocking_reasons"]
+    assert res["metrics"]["min_reconciled_count"] is None
+    assert res["real_orders"] == 0
+
+
+def test_hardening_experimental_profile_labels_are_explicit() -> None:
+    assert EXPERIMENTAL_PROFILE_MINIMAL_FROZEN == "MINIMAL_FROZEN_BASELINE"
+    assert EXPERIMENTAL_PROFILE_LEGACY_FULL == "LEGACY_FULL_NOT_FOR_CERTIFICATION"
+    assert resolve_offline_experimental_modules()["experimental_profile"] == "MINIMAL_FROZEN_BASELINE"
+    assert (
+        resolve_offline_experimental_modules(include_removed=False)["experimental_profile"]
+        == "MINIMAL_FROZEN_BASELINE"
+    )
+    assert (
+        resolve_offline_experimental_modules(include_removed=True)["experimental_profile"]
+        == "LEGACY_FULL_NOT_FOR_CERTIFICATION"
+    )
+
+    rng = np.random.default_rng(100)
+    n = 120
+    close = 100.0 + np.cumsum(rng.normal(0.0, 0.2, size=n))
+    open_ = np.r_[close[0], close[:-1]]
+    high = np.maximum(open_, close) + 0.05
+    low = np.minimum(open_, close) - 0.05
+    out_min = run_simplified_offline_profile(open_, high, low, close, include_removed=False)
+    out_legacy = run_simplified_offline_profile(open_, high, low, close, include_removed=True)
+    assert out_min["experimental_profile"] == "MINIMAL_FROZEN_BASELINE"
+    assert out_min["module_resolution"]["experimental_profile"] == "MINIMAL_FROZEN_BASELINE"
+    assert out_legacy["experimental_profile"] == "LEGACY_FULL_NOT_FOR_CERTIFICATION"
+    assert out_legacy["module_resolution"]["experimental_profile"] == "LEGACY_FULL_NOT_FOR_CERTIFICATION"
+    for out in (out_min, out_legacy):
+        assert out["real_orders"] == 0
+        assert out["live_execution"] == "DISABLED"
+        assert out["decision_payload"]["decision"] == "AGUARDAR"
+
+
+@pytest.mark.skipif(not UNION_OBS_PATH.exists(), reason="union_obs.json local audit artifact unavailable")
+def test_hardening_union_obs_baseline_remains_blocked() -> None:
+    import hashlib
+
+    raw = UNION_OBS_PATH.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "0e4ac7c90ebc76db748f890911ce3e0488315d87af48410a8f8d1eb6adeb4551"
+    records = json.loads(raw)
+    assert len(records) == 51
+    recon = SettlementReconciler().reconcile(records, receipts=[])
+    res = evaluate_from_reconciliation_report(recon)
+    assert res["status"] == STATUS_BLOCKED_AGUARDAR
+    assert res["decision"] == "AGUARDAR"
+    assert res["can_reopen_directional_research"] is False
+    assert "OFFICIAL_DOCUMENTATION_OR_AUDITED_SOURCE_MISSING" in res["blocking_reasons"]
+    assert "RECONCILED_RECEIPT_RATE_BELOW_THRESHOLD" in res["blocking_reasons"]
+    assert REASON_RECONCILED_COUNT_BELOW_MINIMUM in res["blocking_reasons"]
+    assert res["metrics"]["total_evaluated_records"] == 51
+    assert res["metrics"]["reconciled_receipt_count"] == 0
+    assert res["metrics"]["reconciled_rate"] == 0.0
+    assert res["real_orders"] == 0
+    assert res["live_execution_authorized"] is False
+    assert hashlib.sha256(UNION_OBS_PATH.read_bytes()).hexdigest() == hashlib.sha256(raw).hexdigest()
