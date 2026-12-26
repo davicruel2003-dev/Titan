@@ -34,6 +34,7 @@ on:
       - dev/cycle121-130-real-data-source-qualification-2026-12-26
       - dev/cycle131-140-evidence-acquisition-readiness-2026-12-26
       - dev/titan-final-master-conclusion-2026-12-26
+      - dev/titan-pr37-71-consolidation-audit-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -64,6 +65,7 @@ on:
       - dev/cycle121-130-real-data-source-qualification-2026-12-26
       - dev/cycle131-140-evidence-acquisition-readiness-2026-12-26
       - dev/titan-final-master-conclusion-2026-12-26
+      - dev/titan-pr37-71-consolidation-audit-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
