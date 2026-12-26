@@ -15,6 +15,14 @@ from .auto_paper import ASSUMED_PAYOUT_LABEL, ASSUMED_PAYOUT_RATE, FIXED_STAKE
 from .meta_labeling import HOLDOUT, STATISTICAL_SEAL, governance_snapshot
 from .protocol import INTERVAL_MS
 from .bucket_quarantine import bucket_quarantine_snapshot
+from .loss_analyzer import build_individual_loss_audit
+from .prospective_observation import (
+    HOLDOUT_STATUS,
+    LIVE_COLLECTION_ENABLED,
+    LIVE_EXECUTION_MODE,
+    REAL_ORDERS_LIMIT,
+    separate_signal_and_execution_buckets,
+)
 
 
 def record_filter_observation(
@@ -367,6 +375,12 @@ def build_filter_monitor_report(
     vol_rows = [r for r in rows if "VOL_SPREAD_STRETCHED" in str(r.get("veto_reason") or "")]
     late_rows = [r for r in rows if "IMPULSE_LATE_CHASE" in str(r.get("veto_reason") or "")]
     sniper_rows = [r for r in rows if r.get("stage") == "VETOED_SNIPER"]
+    loss_audits = [
+        build_individual_loss_audit(r).to_dict()
+        for r in rows
+        if str(r.get("result") or r.get("outcome") or "").strip().upper() == "LOSS"
+    ]
+    prospective_buckets = separate_signal_and_execution_buckets(rows)
     return {
         "statistical_seal": STATISTICAL_SEAL,
         "payout_seal": ASSUMED_PAYOUT_LABEL,
@@ -421,5 +435,13 @@ def build_filter_monitor_report(
             "count": len(sniper_rows),
             "shadow": _metrics(sniper_rows),
             "losses_avoided": int(_metrics(sniper_rows)["losses"]),
+        },
+        "individual_loss_audits": loss_audits,
+        "prospective_buckets": prospective_buckets,
+        "prospective_readiness": {
+            "REAL_ORDERS": REAL_ORDERS_LIMIT,
+            "LIVE_EXECUTION": LIVE_EXECUTION_MODE,
+            "HOLDOUT": HOLDOUT_STATUS,
+            "live_collection_enabled": LIVE_COLLECTION_ENABLED,
         },
     }
