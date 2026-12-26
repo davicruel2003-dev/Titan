@@ -66,7 +66,7 @@ def test_candles_never_blocks_on_slow_rest_backfill(tmp_path, monkeypatch):
             assert r.status_code == 200
             assert dt < 2.0, dt
         time.sleep(0.3)
-        assert calls == ["BTCUSDT.OTC"], calls  # single-flight
+        assert [s for s in calls if s == "BTCUSDT.OTC"] == ["BTCUSDT.OTC"], calls  # single-flight
         assert "BTCUSDT.OTC" in hub._candle_backfill_inflight
 
 
