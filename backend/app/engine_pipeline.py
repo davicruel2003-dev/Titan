@@ -621,6 +621,7 @@ def evaluate_smart_abstention(
     prob_down: float | None = None,
     direction: str | None = None,
     require_calibration: bool = False,
+    regime_uncertain: bool = False,
 ) -> dict[str, Any]:
     """Avalia os 7 bloqueios inteligentes dos Ciclos 17 e 20 (fail-closed -> AGUARDAR, sem exceções)."""
     triggers: list[str] = []
@@ -746,9 +747,13 @@ def evaluate_smart_abstention(
     # 6. UNFAVORABLE_REGIME
     reg_raw = regime_label if regime_label is not None else pipe_map.get("regime")
     reg = str(reg_raw or "").strip().upper()
+    if regime_uncertain is not False:
+        if regime_uncertain is not True:
+            invalid_inputs.append("INVALID_REGIME_UNCERTAIN")
+        _add_trigger("UNFAVORABLE_REGIME")
     if (
         pipe_reason in ("VOLATILITY_SPIKE_BLOCK", "TIMEFRAME_GUARD_BLOCK", "TIMEFRAME_GUARD_VETO")
-        or reg in ("EXTREME_VOL", "UNFAVORABLE", "SIDEWAYS_NO_EDGE", "HIGH_VOL_CHOP")
+        or reg in ("EXTREME_VOL", "UNFAVORABLE", "SIDEWAYS_NO_EDGE", "HIGH_VOL_CHOP", "TRANSICAO_DE_REGIME")
     ):
         _add_trigger("UNFAVORABLE_REGIME")
 

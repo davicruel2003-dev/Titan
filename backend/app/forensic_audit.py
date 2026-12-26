@@ -668,19 +668,94 @@ def autopsy_prediction_error(
     else:
         primary = "UNCLASSIFIED"
 
+    # Separação obrigatória em 4 níveis (Ciclo 35 / Seção 10):
+    # fato_comprovado, hipotese, causa_provavel, causa_desconhecida (sem inventar causalidade)
+    causa_provavel: list[dict[str, Any]] = []
+    causa_desconhecida: list[dict[str, Any]] = []
+    if eng_cats:
+        for cat in eng_cats:
+            causa_provavel.append({
+                "category": cat,
+                "detail": f"Defeito objetivo de engenharia observado ({cat}) contribuiu potencialmente para o erro.",
+                "evidence_type": "PROBABLE_CAUSE",
+                "causality_proven": False,
+            })
+    elif len(hypotheses) >= 2:
+        causa_provavel.append({
+            "category": hypotheses[0]["category"],
+            "detail": f"Confluência de {len(hypotheses)} hipóteses de mercado/calibração sem defeito de engenharia.",
+            "evidence_type": "PROBABLE_CAUSE",
+            "causality_proven": False,
+        })
+    elif recorded_result == "LOSS" or recomputed == "LOSS":
+        causa_desconhecida.append({
+            "category": "CAUSA_DESCONHECIDA",
+            "detail": "Nenhuma falha objetiva de engenharia ou padrão estrutural suficiente foi identificado; ruído estocástico não descartável.",
+            "evidence_type": "UNKNOWN_CAUSE",
+            "causality_proven": False,
+        })
+
     return {
         "id": record.get("id"),
         "symbol": record.get("symbol"),
         "timeframe": record.get("timeframe"),
+        "horizon": _safe_int(record.get("horizon")),
+        "regime": regime or None,
+        "model": record.get("model"),
         "direction": direction,
         "recorded_result": recorded_result,
         "recomputed_result": recomputed,
         "categories": matched_categories,
         "proven_facts": proven_facts,
         "hypotheses": hypotheses,
+        "fato_comprovado": proven_facts,
+        "hipotese": hypotheses,
+        "causa_provavel": causa_provavel,
+        "causa_desconhecida": causa_desconhecida,
         "engineering_fixable_categories": eng_cats,
         "predictive_limitation_categories": pred_cats,
         "primary_classification": primary,
+        "causality_proven": False,
+        "is_real_execution": False,
+    }
+
+
+def summarize_loss_autopsies_by_dimensions(
+    autopsies: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Agrupa autópsias individuais de LOSS por ativo, timeframe, horizonte, regime e modelo."""
+    dims = ("symbol", "timeframe", "horizon", "regime", "model")
+    by_dim: dict[str, dict[str, dict[str, Any]]] = {d: {} for d in dims}
+    total_facts = 0
+    total_hyp = 0
+    total_prob = 0
+    total_unk = 0
+
+    for item in autopsies:
+        total_facts += len(item.get("fato_comprovado") or item.get("proven_facts") or [])
+        total_hyp += len(item.get("hipotese") or item.get("hypotheses") or [])
+        total_prob += len(item.get("causa_provavel") or [])
+        total_unk += len(item.get("causa_desconhecida") or [])
+        cats = list(item.get("categories") or [])
+        prim = str(item.get("primary_classification") or "UNCLASSIFIED")
+        for d in dims:
+            val = item.get(d)
+            key = str(val) if val is not None and str(val).strip() != "" else "UNKNOWN"
+            bucket = by_dim[d].setdefault(key, {"count": 0, "primary": {}, "categories": {}})
+            bucket["count"] += 1
+            bucket["primary"][prim] = bucket["primary"].get(prim, 0) + 1
+            for c in cats:
+                bucket["categories"][c] = bucket["categories"].get(c, 0) + 1
+
+    return {
+        "total_autopsies": len(autopsies),
+        "evidence_totals": {
+            "fato_comprovado": total_facts,
+            "hipotese": total_hyp,
+            "causa_provavel": total_prob,
+            "causa_desconhecida": total_unk,
+        },
+        "by_dimension": by_dim,
         "causality_proven": False,
         "is_real_execution": False,
     }
