@@ -79,7 +79,63 @@ def record_filter_observation(
     )
 
 
-def settle_due_filter_observations(
+def _validate_m1_live_ws_candle(
+    candle: Any,
+    symbol: str,
+) -> tuple[bool, str | None, int | None, float | None]:
+    """Valida as 7 invariantes obrigatórias da Seção 10 para candle M1 LIVE_WS."""
+    if getattr(candle, "symbol", None) != symbol:
+        return False, "SYMBOL_MISMATCH", None, None
+    if getattr(candle, "interval", None) != "1m":
+        return False, "INTERVAL_NOT_1M", None, None
+    if str(getattr(candle, "source", "")).strip().upper() != "LIVE_WS":
+        return False, "SOURCE_NOT_LIVE_WS", None, None
+    if not getattr(candle, "complete", False):
+        return False, "CANDLE_INCOMPLETE", None, None
+    if not getattr(candle, "integrity_ok", False):
+        return False, "INTEGRITY_INVALID", None, None
+
+    raw_close = getattr(candle, "close", None)
+    raw_open_time = getattr(candle, "open_time_ms", None)
+    raw_received_at = getattr(candle, "received_at_ms", None)
+    if (
+        isinstance(raw_close, bool)
+        or isinstance(raw_open_time, bool)
+        or isinstance(raw_received_at, bool)
+    ):
+        return False, "BOOLEAN_NUMERIC_FIELD", None, None
+    try:
+        close_at_ms = int(raw_open_time) + 60_000
+        received_lag_ms = int(raw_received_at) - close_at_ms
+        close_value = float(raw_close)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False, "TIMESTAMP_OR_PRICE_PARSE_ERROR", None, None
+
+    if not math.isfinite(close_value) or close_value <= 0:
+        return False, "NON_FINITE_OR_NON_POSITIVE_PRICE", None, None
+    if not -5_000 <= received_lag_ms <= 120_000:
+        return False, "RECEIVED_LAG_OUT_OF_RANGE", None, None
+
+    # Quando OHLC completo está presente no objeto candle, valida consistência geométrica.
+    raw_open = getattr(candle, "open", None)
+    raw_high = getattr(candle, "high", None)
+    raw_low = getattr(candle, "low", None)
+    if raw_open is not None and raw_high is not None and raw_low is not None:
+        if any(isinstance(v, bool) for v in (raw_open, raw_high, raw_low)):
+            return False, "BOOLEAN_OHLC_FIELD", None, None
+        try:
+            o_val, h_val, l_val = float(raw_open), float(raw_high), float(raw_low)
+        except (TypeError, ValueError, OverflowError):
+            return False, "OHLC_PARSE_ERROR", None, None
+        if not all(math.isfinite(v) and v > 0 for v in (o_val, h_val, l_val)):
+            return False, "NON_FINITE_OR_NON_POSITIVE_OHLC", None, None
+        if h_val < max(o_val, close_value) or l_val > min(o_val, close_value) or h_val < l_val:
+            return False, "INTEGRITY_OHLC_BOUNDS_INVALID", None, None
+
+    return True, None, close_at_ms, close_value
+
+
+def settle_due_filter_observations_detailed(
     store,
     *,
     symbol: str,
@@ -87,49 +143,47 @@ def settle_due_filter_observations(
     now_ms: int,
     timeframe: str | None = None,
     payout_rate: float = ASSUMED_PAYOUT_RATE,
-) -> int:
-    """Liquida somente no candle M1 LIVE_WS íntegro que fecha no vencimento exato."""
-    if not exit_candles:
-        return 0
+) -> dict[str, Any]:
+    """Liquida somente no candle M1 LIVE_WS íntegro que fecha no vencimento exato.
+
+    Nunca utiliza candle posterior para preencher resultado ausente. Observações
+    sem evidência exata permanecem PENDING com motivo explícito.
+    """
     exact_closes: dict[int, float] = {}
     ambiguous_closes: set[int] = set()
-    for candle in exit_candles:
-        if (
-            getattr(candle, "symbol", None) != symbol
-            or getattr(candle, "interval", None) != "1m"
-            or str(getattr(candle, "source", "")).strip().upper() != "LIVE_WS"
-            or not getattr(candle, "complete", False)
-            or not getattr(candle, "integrity_ok", False)
-        ):
-            continue
-        try:
-            close_at_ms = int(candle.open_time_ms) + 60_000
-            received_lag_ms = int(candle.received_at_ms) - close_at_ms
-            close_value = float(candle.close)
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            continue
-        if (
-            not -5_000 <= received_lag_ms <= 120_000
-            or not math.isfinite(close_value)
-            or close_value <= 0
-        ):
+    rejected_candles: list[dict[str, Any]] = []
+
+    for candle in exit_candles or []:
+        ok, reason, close_at_ms, close_value = _validate_m1_live_ws_candle(candle, symbol)
+        if not ok or close_at_ms is None or close_value is None:
+            rejected_candles.append({"reason": reason or "INVALID_CANDLE"})
             continue
         if close_at_ms in exact_closes and exact_closes[close_at_ms] != close_value:
             # Duas fontes/cópias discordantes para o mesmo fechamento:
             # não escolher arbitrariamente um preço para pontuar a previsão.
             ambiguous_closes.add(close_at_ms)
             exact_closes.pop(close_at_ms, None)
+            rejected_candles.append({"reason": "CONFLICTING_TIMESTAMPS", "close_at_ms": close_at_ms})
             continue
         if close_at_ms not in ambiguous_closes:
             exact_closes[close_at_ms] = close_value
 
     pending = store.open_filter_observations(symbol=symbol)
     settled_count = 0
+    pending_reasons: dict[int, str] = {}
     for obs in pending:
         if timeframe and obs.get("timeframe") != timeframe:
             continue
+        obs_id = int(obs["id"])
         due_at_ms = int(obs["due_at_ms"])
-        if int(now_ms) < due_at_ms or due_at_ms not in exact_closes:
+        if int(now_ms) < due_at_ms:
+            pending_reasons[obs_id] = "NOT_YET_DUE"
+            continue
+        if due_at_ms in ambiguous_closes:
+            pending_reasons[obs_id] = "CONFLICTING_TIMESTAMPS"
+            continue
+        if due_at_ms not in exact_closes:
+            pending_reasons[obs_id] = "MISSING_EXACT_LIVE_WS_CANDLE"
             continue
         entry = float(obs["entry_close"])
         exit_val = exact_closes[due_at_ms]
@@ -143,7 +197,7 @@ def settle_due_filter_observations(
             result = "WIN" if won else "LOSS"
             pnl = FIXED_STAKE * float(payout_rate) if won else -FIXED_STAKE
         updated = store.settle_filter_observation(
-            int(obs["id"]),
+            obs_id,
             result=result,
             hypothetical_pnl=pnl,
             settled_at_ms=int(now_ms),
@@ -151,8 +205,38 @@ def settle_due_filter_observations(
         )
         if updated is not False:
             settled_count += 1
-    return settled_count
+        else:
+            pending_reasons[obs_id] = "ALREADY_SETTLED_CONCURRENTLY"
 
+    return {
+        "settled_count": settled_count,
+        "pending_count": len(pending_reasons),
+        "pending_reasons": pending_reasons,
+        "rejected_candles": rejected_candles,
+    }
+
+
+def settle_due_filter_observations(
+    store,
+    *,
+    symbol: str,
+    exit_candles: list,
+    now_ms: int,
+    timeframe: str | None = None,
+    payout_rate: float = ASSUMED_PAYOUT_RATE,
+) -> int:
+    """Liquida somente no candle M1 LIVE_WS íntegro que fecha no vencimento exato."""
+    if not exit_candles:
+        return 0
+    detail = settle_due_filter_observations_detailed(
+        store,
+        symbol=symbol,
+        exit_candles=exit_candles,
+        now_ms=now_ms,
+        timeframe=timeframe,
+        payout_rate=payout_rate,
+    )
+    return int(detail["settled_count"])
 
 def _metrics(rows: list[dict]) -> dict[str, Any]:
     settled = [r for r in rows if r.get("result") in ("WIN", "LOSS", "EMPATE")]
@@ -280,6 +364,17 @@ def build_filter_monitor_report(
         "after_filters": overall["after_filters"],
         "vetoed_shadow": overall["vetoed_shadow"],
         "observation_only": overall["observation_only"],
+        "observation_metrics": {
+            "is_real_execution": False,
+            "real_orders": 0,
+            "observation_only": overall["observation_only"],
+            "vetoed_shadow": overall["vetoed_shadow"],
+        },
+        "executed_trade_metrics": {
+            "is_real_execution": False,
+            "real_orders": 0,
+            "paper_entered": overall["after_filters"],
+        },
         "delta": overall["delta"],
         "verdict": overall["verdict"],
         "by_asset": by_asset,
