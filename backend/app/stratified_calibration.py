@@ -1,8 +1,10 @@
-"""Calibração estratificada de probabilidades sem vazamento (Ciclo 3).
+"""Calibracao estratificada de probabilidades sem vazamento com selecao por validacao (Ciclos 3 e 4).
 
-Ajusta calibração logística (Platt) exclusivamente no conjunto de treinamento de cada fold,
-estratificada por chave (ativo, timeframe, regime, sessão ou categoria), com encolhimento
-empírico (shrinkage) para o calibrador global quando o estrato tem poucos exemplos.
+Ajusta calibracao logistica (Platt) exclusivamente no conjunto de treinamento de cada fold,
+estratificada por chave (ativo, timeframe, regime, sessao ou categoria), com encolhimento
+empirico (shrinkage) para o calibrador global quando o estrato tem poucos exemplos.
+No Ciclo 4, `select_best_calibrator` prefere explicitamente o calibrador global mais simples
+sempre que a calibracao estratificada nao comprovar ganho de Brier/ECE na validacao interna.
 """
 
 from __future__ import annotations
@@ -23,9 +25,16 @@ def _safe_logit(p: np.ndarray) -> np.ndarray:
 class StratifiedPlattCalibrator:
     """Calibrador Platt estratificado com shrinkage para o calibrador global do fold."""
 
-    def __init__(self, *, min_stratum_samples: int = 120, shrinkage_n: float = 200.0) -> None:
+    def __init__(
+        self,
+        *,
+        min_stratum_samples: int = 120,
+        shrinkage_n: float = 200.0,
+        prior_strength: float | None = None,
+    ) -> None:
         self.min_stratum_samples = int(max(20, min_stratum_samples))
-        self.shrinkage_n = float(max(1.0, shrinkage_n))
+        eff_shrink = float(prior_strength) if prior_strength is not None else float(shrinkage_n)
+        self.shrinkage_n = float(max(1.0, eff_shrink))
         self._global_model: LogisticRegression | None = None
         self._stratum_models: dict[str, tuple[LogisticRegression, int]] = {}
         self._global_base_rate: float = 0.5
@@ -117,6 +126,69 @@ class StratifiedPlattCalibrator:
         return tuple(sorted(self._stratum_models.keys()))
 
 
+def select_best_calibrator(
+    raw_probs_train: np.ndarray,
+    y_train: np.ndarray,
+    strata_train: Sequence[str] | np.ndarray | None,
+    raw_probs_val: np.ndarray,
+    y_val: np.ndarray,
+    strata_val: Sequence[str] | np.ndarray | None,
+    *,
+    shrinkage_grid: Sequence[float] = (300.0, 600.0, 1200.0),
+    min_stratum_samples: int = 200,
+    min_brier_gain: float = 1e-4,
+    max_ece_regression: float = 0.002,
+) -> tuple[StratifiedPlattCalibrator, dict[str, Any]]:
+    """Seleciona entre Platt global e estratificado estritamente na validacao interna do fold.
+
+    Prefere o modelo global mais simples sempre que a calibracao estratificada nao comprovar
+    ganho de Brier >= min_brier_gain sem degradar ECE acima de max_ece_regression.
+    """
+    global_cal = StratifiedPlattCalibrator(min_stratum_samples=10**9, shrinkage_n=1e6)
+    global_cal.fit(raw_probs_train, y_train, strata=None)
+    g_val_probs = global_cal.predict(raw_probs_val, strata=None)
+    g_diag = calibration_diagnostics(y_val, g_val_probs, tau=0.51, n_bins=10)
+
+    best_cal = global_cal
+    best_mode = "global_platt"
+    best_shrink = None
+    best_brier = g_diag["brier"]
+    best_ece = g_diag["ece"]
+
+    if strata_train is not None and strata_val is not None and best_brier is not None and best_ece is not None:
+        g_brier = float(best_brier)
+        g_ece = float(best_ece)
+        for sh in shrinkage_grid:
+            cand = StratifiedPlattCalibrator(min_stratum_samples=min_stratum_samples, shrinkage_n=float(sh))
+            cand.fit(raw_probs_train, y_train, strata=strata_train)
+            if not cand.fitted_strata:
+                continue
+            c_probs = cand.predict(raw_probs_val, strata=strata_val)
+            c_diag = calibration_diagnostics(y_val, c_probs, tau=0.51, n_bins=10)
+            cb = c_diag["brier"]
+            ce = c_diag["ece"]
+            if cb is None or ce is None:
+                continue
+            brier_gain = g_brier - float(cb)
+            ece_delta = float(ce) - g_ece
+            if brier_gain >= float(min_brier_gain) and ece_delta <= float(max_ece_regression):
+                if float(cb) < float(best_brier):
+                    best_cal = cand
+                    best_mode = f"stratified_shrink_{int(sh)}"
+                    best_shrink = float(sh)
+                    best_brier = float(cb)
+                    best_ece = float(ce)
+
+    return best_cal, {
+        "selected_mode": best_mode,
+        "selected_shrinkage": best_shrink,
+        "global_val_brier": g_diag["brier"],
+        "global_val_ece": g_diag["ece"],
+        "selected_val_brier": best_brier,
+        "selected_val_ece": best_ece,
+    }
+
+
 def calibration_diagnostics(
     y_true: np.ndarray,
     probs: np.ndarray,
@@ -124,7 +196,7 @@ def calibration_diagnostics(
     tau: float = 0.55,
     n_bins: int = 10,
 ) -> dict[str, Any]:
-    """Calcula Brier, ECE, curva de calibração, precisão, recall e AUC em dados OOS."""
+    """Calcula Brier, ECE, curva de calibracao, precisao, recall e AUC em dados OOS."""
     y = np.asarray(y_true, dtype=float)
     p = np.asarray(probs, dtype=float)
     valid = np.isfinite(p) & ((y == 0.0) | (y == 1.0))
@@ -164,7 +236,7 @@ def calibration_diagnostics(
             "empirical_rate": round(er, 5),
         })
 
-    # Precisão e recall direcionais (UP >= tau, DOWN <= 1-tau)
+    # Precisao e recall direcionais (UP >= tau, DOWN <= 1-tau)
     pred_up = pv >= float(tau)
     pred_dn = pv <= (1.0 - float(tau))
     called = pred_up | pred_dn

@@ -1,10 +1,11 @@
-"""Meta-Labeling causal, Seletor Inteligente de 8 Estados e Schema Prospectivo (Ciclo 3).
+"""Meta-Labeling causal, Seletor Inteligente de 8 Estados e Schema Prospectivo (Ciclos 3 e 4).
 
-Garantias inegociáveis:
+Garantias inegociaveis:
 - Meta-modelo treinado exclusivamente no treino de cada fold.
-- Proibição explícita de usar resultado da operação como feature de entrada.
-- Classificação explícita em 8 estados operacionais; qualquer estado != OPORTUNIDADE_VALIDA retorna AGUARDAR.
-- Schema prospectivo `observation_only` com todos os 11 campos obrigatórios (sem habilitar produção).
+- Proibicao explicita de usar resultado da operacao, barreiras futuras ou expiracao como feature.
+- Classificacao explicita nos 8 estados operacionais (Ciclo 3) + tags granulares de qualidade (Ciclo 4).
+- Qualquer estado != OPORTUNIDADE_VALIDA retorna AGUARDAR (fail-closed).
+- Schema prospectivo `observation_only` com todos os campos obrigatorios (Ciclos 3 e 4), sem habilitar producao.
 """
 
 from __future__ import annotations
@@ -26,6 +27,21 @@ SIGNAL_STATES: tuple[str, ...] = (
     "DADOS_ATRASADOS",
 )
 
+OPPORTUNITY_TAGS: tuple[str, ...] = (
+    "SINAL_FORTE",
+    "SINAL_MODERADO",
+    "SINAL_FRACO",
+    "TENDENCIA_CONFIRMADA",
+    "REVERSAO_CONFIRMADA",
+    "MERCADO_LATERAL",
+    "RUIDO_EXCESSIVO",
+    "DIVERGENCIA_ENTRE_MOTORES",
+    "DADOS_INCOMPLETOS",
+    "CANDLE_ATRASADO",
+    "HORIZONTE_SEM_VANTAGEM",
+    "OPORTUNIDADE_SEM_EV_POSITIVO",
+)
+
 FORBIDDEN_OUTCOME_FEATURES: frozenset[str] = frozenset({
     "outcome",
     "win",
@@ -37,9 +53,21 @@ FORBIDDEN_OUTCOME_FEATURES: frozenset[str] = frozenset({
     "target",
     "next_close",
     "future_return",
+    "future_win",
+    "future_loss",
+    "future_high",
+    "future_low",
+    "future_close",
     "pnl",
     "settled_outcome",
     "result",
+    "triple_barrier_label",
+    "barrier_outcome",
+    "expiry_candle",
+    "expiry_close",
+    "vertical_outcome",
+    "horizon_outcome",
+    "touch_offset",
 })
 
 PROSPECTIVE_REQUIRED_FIELDS: tuple[str, ...] = (
@@ -56,9 +84,24 @@ PROSPECTIVE_REQUIRED_FIELDS: tuple[str, ...] = (
     "data_integrity_ok",
 )
 
+PROSPECTIVE_CYCLE4_FIELDS: tuple[str, ...] = (
+    "signal",
+    "symbol",
+    "timeframe",
+    "horizon",
+    "direction",
+    "probability",
+    "barriers",
+    "triggered_engines",
+    "decision_reason",
+    "observed_outcome",
+    "latency_ms",
+    "data_integrity_ok",
+)
+
 
 class CausalMetaLabeler:
-    """Meta-modelo linear regularizado para estimar P(sinal primário correto | contexto causal)."""
+    """Meta-modelo linear regularizado para estimar P(sinal primario correto | contexto causal)."""
 
     def __init__(self, *, c_reg: float = 0.5, min_samples: int = 80) -> None:
         self.c_reg = float(c_reg)
@@ -77,7 +120,7 @@ class CausalMetaLabeler:
         *,
         feature_names: Sequence[str] | None = None,
     ) -> "CausalMetaLabeler":
-        """Treina exclusivamente em dados do fold de treino, validando ausência de leakage."""
+        """Treina exclusivamente em dados do fold de treino, validando ausencia de leakage."""
         if feature_names is not None:
             for name in feature_names:
                 norm = str(name).strip().lower()
@@ -89,7 +132,7 @@ class CausalMetaLabeler:
         p = np.asarray(primary_probs, dtype=float)
         y = np.asarray(y_binary, dtype=float)
         if X.ndim != 2 or len(X) != len(p) or len(p) != len(y):
-            raise ValueError("Dimensões inconsistentes para CausalMetaLabeler.fit")
+            raise ValueError("Dimensoes inconsistentes para CausalMetaLabeler.fit")
 
         valid = np.isfinite(p) & ((y == 0.0) | (y == 1.0)) & (p != 0.5)
         self._model = None
@@ -101,13 +144,13 @@ class CausalMetaLabeler:
         Xv = X[valid]
         pv = p[valid]
         yv = y[valid]
-        # Rótulo meta: 1 se a direção prevista pelo modelo primário acertou, 0 caso contrário
+        # Rotulo meta: 1 se a direcao prevista pelo modelo primario acertou, 0 caso contrario
         y_meta = (((pv > 0.5) & (yv == 1.0)) | ((pv < 0.5) & (yv == 0.0))).astype(int)
         if len(np.unique(y_meta)) < 2:
             self._fitted = True
             return self
 
-        # Imputação e padronização calculadas EXCLUSIVAMENTE no treino
+        # Imputacao e padronizacao calculadas EXCLUSIVAMENTE no treino
         medians = np.nanmedian(Xv, axis=0)
         medians = np.where(np.isfinite(medians), medians, 0.0)
         X_imp = np.where(np.isfinite(Xv), Xv, medians[None, :])
@@ -124,7 +167,7 @@ class CausalMetaLabeler:
         return self
 
     def predict_correctness_prob(self, meta_features: np.ndarray) -> np.ndarray:
-        """Retorna P(sinal primário correto) em [0.001, 0.999]; NaN se não ajustado."""
+        """Retorna P(sinal primario correto) em [0.001, 0.999]; NaN se nao ajustado."""
         X = np.asarray(meta_features, dtype=float)
         if X.ndim == 1:
             X = X.reshape(1, -1)
@@ -132,7 +175,7 @@ class CausalMetaLabeler:
         if not self._fitted or self._model is None or self._medians is None or self._scales is None:
             return out
         if X.shape[1] != len(self._medians):
-            raise ValueError("Número de features incompatível no CausalMetaLabeler.predict")
+            raise ValueError("Numero de features incompativel no CausalMetaLabeler.predict")
         X_imp = np.where(np.isfinite(X), X, self._medians[None, :])
         X_std = np.clip((X_imp - self._medians[None, :]) / self._scales[None, :], -6.0, 6.0)
         probs = self._model.predict_proba(X_std)[:, 1]
@@ -163,9 +206,16 @@ def classify_signal_state(
     min_meta_score: float = 0.52,
     timeframe_guard_allow: bool = True,
     timeframe_guard_reason: str | None = None,
+    horizon: int = 1,
+    horizon_has_edge: bool | None = None,
+    expected_value: float | None = None,
+    excessive_noise: bool = False,
+    trend_confirmed: bool = False,
+    reversal_confirmed: bool = False,
 ) -> dict[str, Any]:
-    """Classifica candidato a sinal em um dos 8 estados explícitos (fail-closed -> AGUARDAR)."""
+    """Classifica candidato a sinal nos 8 estados explicitos + tags de qualidade (fail-closed -> AGUARDAR)."""
     reasons: list[str] = []
+    tags: list[str] = []
 
     if not candle_complete:
         return {
@@ -174,6 +224,8 @@ def classify_signal_state(
             "allow": False,
             "direction": None,
             "reasons": ["CANDLE_INCOMPLETO"],
+            "quality_tags": ["DADOS_INCOMPLETOS"],
+            "horizon": int(horizon),
         }
 
     if int(feed_delay_ms) > int(max_delay_ms):
@@ -183,6 +235,8 @@ def classify_signal_state(
             "allow": False,
             "direction": None,
             "reasons": [f"FEED_DELAY_MS={int(feed_delay_ms)}>{int(max_delay_ms)}"],
+            "quality_tags": ["CANDLE_ATRASADO"],
+            "horizon": int(horizon),
         }
 
     if (
@@ -199,6 +253,8 @@ def classify_signal_state(
             "allow": False,
             "direction": None,
             "reasons": ["DADOS_INSUFICIENTES_OU_PROB_INVALIDA"],
+            "quality_tags": ["DADOS_INCOMPLETOS"],
+            "horizon": int(horizon),
         }
 
     prob = float(prob_up)
@@ -212,9 +268,11 @@ def classify_signal_state(
             "allow": False,
             "direction": direction,
             "reasons": [f"REGIME={regime_label}"],
+            "quality_tags": ["MERCADO_LATERAL"],
+            "horizon": int(horizon),
         }
 
-    # Contradições explícitas (falso rompimento ou divergência forte MTF / Cross-Asset)
+    # Contradicoes explicitas (falso rompimento ou divergencia forte MTF / Cross-Asset)
     if direction == "COMPRA" and false_breakout_up == 1.0:
         reasons.append("FALSE_BREAKOUT_UP")
     if direction == "VENDA" and false_breakout_down == 1.0:
@@ -233,9 +291,14 @@ def classify_signal_state(
             "allow": False,
             "direction": direction,
             "reasons": reasons,
+            "quality_tags": ["DIVERGENCIA_ENTRE_MOTORES"],
+            "horizon": int(horizon),
         }
 
-    # Falta de confirmação (meta-label, peer confirmation ou timeframe guard)
+    # Falta de confirmacao ou ruido excessivo
+    if excessive_noise:
+        reasons.append("EXCESSIVE_NOISE")
+        tags.append("RUIDO_EXCESSIVO")
     if meta_label_score is not None and math.isfinite(float(meta_label_score)) and float(meta_label_score) < float(min_meta_score):
         reasons.append(f"META_LABEL_BELOW_{min_meta_score:.2f}")
     if cross_asset_confirmation is not None and math.isfinite(float(cross_asset_confirmation)) and float(cross_asset_confirmation) < -0.5:
@@ -243,12 +306,39 @@ def classify_signal_state(
     if not timeframe_guard_allow:
         reasons.append(timeframe_guard_reason or "TIMEFRAME_GUARD_BLOCK")
     if reasons:
+        if not tags:
+            tags.append("SINAL_FRACO")
         return {
             "state": "MOVIMENTO_SEM_CONFIRMACAO",
             "decision": "AGUARDAR",
             "allow": False,
             "direction": direction,
             "reasons": reasons,
+            "quality_tags": tags,
+            "horizon": int(horizon),
+        }
+
+    # Horizonte sem vantagem ou EV nao positivo (Ciclo 4)
+    if horizon_has_edge is False:
+        return {
+            "state": "OPORTUNIDADE_FRACA",
+            "decision": "AGUARDAR",
+            "allow": False,
+            "direction": direction,
+            "reasons": [f"HORIZON_H{int(horizon)}_NO_EDGE"],
+            "quality_tags": ["HORIZONTE_SEM_VANTAGEM", "SINAL_FRACO"],
+            "horizon": int(horizon),
+        }
+
+    if expected_value is not None and not isinstance(expected_value, bool) and math.isfinite(float(expected_value)) and float(expected_value) <= 0.0:
+        return {
+            "state": "OPORTUNIDADE_FRACA",
+            "decision": "AGUARDAR",
+            "allow": False,
+            "direction": direction,
+            "reasons": [f"EV={float(expected_value):.4f}<=0"],
+            "quality_tags": ["OPORTUNIDADE_SEM_EV_POSITIVO", "SINAL_FRACO"],
+            "horizon": int(horizon),
         }
 
     if edge < float(min_prob_edge) or direction is None:
@@ -258,7 +348,19 @@ def classify_signal_state(
             "allow": False,
             "direction": direction,
             "reasons": [f"EDGE={edge:.4f}<{float(min_prob_edge):.4f}"],
+            "quality_tags": ["SINAL_FRACO"],
+            "horizon": int(horizon),
         }
+
+    # Oportunidade valida: classifica forca e contexto
+    if edge >= max(0.08, float(min_prob_edge) * 1.4):
+        tags.append("SINAL_FORTE")
+    else:
+        tags.append("SINAL_MODERADO")
+    if trend_confirmed or regime_label in ("TREND_LOW_VOL", "TREND_HIGH_VOL"):
+        tags.append("TENDENCIA_CONFIRMADA")
+    if reversal_confirmed:
+        tags.append("REVERSAO_CONFIRMADA")
 
     return {
         "state": "OPORTUNIDADE_VALIDA",
@@ -266,6 +368,8 @@ def classify_signal_state(
         "allow": True,
         "direction": direction,
         "reasons": ["ALL_CAUSAL_CHECKS_PASSED"],
+        "quality_tags": tags,
+        "horizon": int(horizon),
     }
 
 
@@ -283,8 +387,11 @@ def build_prospective_observation_record(
     latency_ms: float | None = None,
     data_integrity_ok: bool = True,
     signal_state: str = "OPORTUNIDADE_FRACA",
+    horizon: int = 1,
+    barriers: Mapping[str, Any] | None = None,
+    decision: str | None = None,
 ) -> dict[str, Any]:
-    """Constrói registro prospectivo `observation_only` com todos os 11 campos obrigatórios (Seção 11)."""
+    """Constroi registro prospectivo `observation_only` (Ciclos 3 e 4 — sem ativar producao)."""
     prob_clean = (
         round(float(calibrated_probability), 6)
         if calibrated_probability is not None and not isinstance(calibrated_probability, bool) and math.isfinite(float(calibrated_probability))
@@ -303,21 +410,34 @@ def build_prospective_observation_record(
         "close": float(reference_candle.get("close", 0.0)),
         "complete": bool(reference_candle.get("complete", False)),
     }
+    reasons_list = [str(r) for r in decision_reasons]
+    state_clean = signal_state if signal_state in SIGNAL_STATES else "DADOS_INSUFICIENTES"
+    sig_val = str(decision) if decision is not None else (
+        str(predicted_direction) if state_clean == "OPORTUNIDADE_VALIDA" else "AGUARDAR"
+    )
     record: dict[str, Any] = {
         "mode": "observation_only",
         "real_order_executed": False,
         "live_collection_enabled": False,
-        "signal_state": signal_state if signal_state in SIGNAL_STATES else "DADOS_INSUFICIENTES",
+        "signal_state": state_clean,
         "timestamp_ms": int(timestamp_ms),
         "symbol": str(symbol),
         "timeframe": str(timeframe),
         "predicted_direction": str(predicted_direction),
         "calibrated_probability": prob_clean,
         "triggered_engines": [str(e) for e in triggered_engines],
-        "decision_reasons": [str(r) for r in decision_reasons],
+        "decision_reasons": reasons_list,
         "reference_candle": candle_snap,
         "horizon_outcome": None if horizon_outcome is None else str(horizon_outcome),
         "latency_ms": lat_clean,
         "data_integrity_ok": bool(data_integrity_ok),
+        # Campos Ciclo 4 (Secao 16)
+        "signal": sig_val,
+        "horizon": int(horizon),
+        "direction": str(predicted_direction),
+        "probability": prob_clean,
+        "barriers": dict(barriers) if barriers is not None else None,
+        "decision_reason": reasons_list[0] if reasons_list else state_clean,
+        "observed_outcome": None if horizon_outcome is None else str(horizon_outcome),
     }
     return record
