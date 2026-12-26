@@ -25,6 +25,7 @@ on:
       - dev/cycle36-50-assertiveness-certification-2026-12-26
       - dev/cycle51-60-runtime-integration-prospective-2026-12-26
       - dev/cycle61-70-engine-evolution-edge-discovery-2026-12-26
+      - dev/cycle71-80-economic-edge-regime-certification-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -45,6 +46,7 @@ on:
       - dev/cycle36-42-market-data-feasibility-2026-12-26
       - dev/cycle36-50-assertiveness-certification-2026-12-26
       - dev/cycle51-60-runtime-integration-prospective-2026-12-26
+      - dev/cycle61-70-engine-evolution-edge-discovery-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
