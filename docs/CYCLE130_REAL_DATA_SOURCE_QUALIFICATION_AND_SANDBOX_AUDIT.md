@@ -158,8 +158,19 @@ As fixtures usadas para exercitar os detectores são rotuladas `CONTRACT_FIXTURE
 
 ## 7. Resumo de verificação
 
-Os números finais de testes, CI e SHA-256 estão registrados na seção 8 após a execução completa.
+| Verificação | Resultado |
+|---|---|
+| Pytest local (`pytest -q backend/tests`) | `780 passed, 0 failed` (+42 novos testes) |
+| CI remoto (`ffb8786`) | `776 passed, 4 skipped` (testes locais que leem `union_obs.json`/artefatos locais) |
+| CI push | [run 51966797089](https://github.com/davicruel2003-dev/Titan/actions/runs/51966797089) — `completed / success` |
+| CI pull_request | [run 51966802208](https://github.com/davicruel2003-dev/Titan/actions/runs/51966802208) — `completed / success` |
+| `node --check frontend/app.js` / `frontend/sw.js` | OK |
+| Anti-leakage | `max_diff == 0.0` (M1/M5/M15) |
+| `backend/app/http_auth.py` | `12274c81d812adb60d12c1eed9070679cb1d33fcd29fab9913098e085d35591e` (inalterado) |
+| `render.yaml` | `f066ab8731ecebcdb509eac0dfcc18c7944263423e08318d5ca7263e91635e46` (inalterado) |
+| `backend/requirements.txt` | `be5eb2c8280a95f7124949426e053e8af4b0c522109a70f21dceed0b8d01778e` (inalterado) |
+| `2026-12-19-holdout-freeze.json` | `feaa47ec47ae708205ce804cb0535390d04e97e9f7e48a9bf40004e5f67375af` (inalterado) |
+| `union_obs.json` | `0e4ac7c90ebc76db748f890911ce3e0488315d87af48410a8f8d1eb6adeb4551` (inalterado) |
+| Gate / decisão | `BLOCKED_AGUARDAR` / **`AGUARDAR`** |
 
-## 8. Registro de execução
-
-(preenchido após commit, suíte completa e CI)
+Auditoria offline reproduzível: `/workspace/gb94-cycles121-130/audit_cycles121_130.py` → `/workspace/gb94-cycles121-130/audit_cycles121_130.json`.
