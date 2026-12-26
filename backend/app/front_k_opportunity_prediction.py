@@ -392,7 +392,7 @@ def evaluate_temporal_validity_and_half_life(
     horizon: int = 1,
     regime_out: Mapping[str, Any] | None = None,
     delay_bars: Sequence[int] = DELAY_BARS_DEFAULT,
-    cost_bps: float = 10.0,
+    cost_bps: float | None = None,
 ) -> dict[str, Any]:
     """Measure observed feed latency vs simulated delay decay, half-life & condition degradation."""
     quality = bars.get("quality", {}) if isinstance(bars.get("quality"), Mapping) else {}
@@ -434,22 +434,42 @@ def evaluate_temporal_validity_and_half_life(
         e_c = c[entry_idx[valid]]
         x_c = c[exit_idx[valid]]
         raw_ret_bps = 10_000.0 * (x_c - e_c) / np.maximum(e_c, EPS)
-        signed_bps = pred_dir[valid] * raw_ret_bps
+        # Front L-D2 fix: exclude exact ties (x_c == e_c) consistently with Front B/H/J targets
+        nz_mask = raw_ret_bps != 0.0
+        n_ties_excluded = int(np.sum(~nz_mask))
+        if int(np.sum(nz_mask)) < 20:
+            delay_rows.append({
+                "delay_bars": d_int,
+                "measurement_type": "SIMULATED_EXECUTION_DELAY_NOT_OBSERVED_FILL",
+                "n_oos": int(np.sum(nz_mask)),
+                "n_ties_excluded": n_ties_excluded,
+                "status": STATUS_INSUFFICIENT_EVIDENCE,
+            })
+            continue
+        signed_bps = pred_dir[valid][nz_mask] * raw_ret_bps[nz_mask]
         wr = float(np.mean(signed_bps > 0.0))
         gross = float(np.mean(signed_bps))
-        net = float(gross - cost_bps)
+        # Front L-D1 fix: never substitute unknown costs (cost_bps is None) with zero
+        cost_known = cost_bps is not None and np.isfinite(cost_bps)
+        net = float(gross - float(cost_bps)) if cost_known else None
         if base_wr is None:
             base_wr = wr
             base_gross = gross
         delay_rows.append({
             "delay_bars": d_int,
             "measurement_type": "SIMULATED_EXECUTION_DELAY_NOT_OBSERVED_FILL",
-            "n_oos": int(np.sum(valid)),
+            "n_oos": int(np.sum(nz_mask)),
+            "n_ties_excluded": n_ties_excluded,
             "win_rate": round(wr, 6),
             "delta_wr_vs_d0": round(wr - base_wr, 6),
             "gross_mean_bps": round(gross, 4),
             "delta_gross_bps_vs_d0": round(gross - float(base_gross or 0.0), 4),
-            "net_mean_bps": round(net, 4),
+            "net_mean_bps": round(net, 4) if net is not None else None,
+            "cost_status": (
+                "DOCUMENTED_FEE_AND_OBSERVED_SPREAD_FLOOR"
+                if cost_known
+                else FEASIBILITY_INCONCLUSIVE_UNKNOWN_COSTS
+            ),
         })
 
     # Estimate predictive half-life in bars (where excess WR above 0.50 drops by >= 50%)
@@ -1383,6 +1403,7 @@ def _eval_directional_subset(
     active_mask: np.ndarray,
     cost_bps: float | None,
     horizon: int,
+    cost_bps_series: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute exact directional + economic + calibration metrics on active OOS subset."""
     n_total = int(len(oos_idx))
@@ -1437,7 +1458,16 @@ def _eval_directional_subset(
             "feasibility_status": FEASIBILITY_INCONCLUSIVE_UNKNOWN_COSTS,
         }
 
-    net_arr = signed_bps - float(cost_bps)
+    # Front L-D3 fix: prefer causal per-bar cost series when available (avoiding full-series spread mean)
+    if cost_bps_series is not None:
+        bar_costs = np.asarray(cost_bps_series, dtype=np.float64)[idx_act]
+        valid_c = np.isfinite(bar_costs)
+        eff_cost = np.where(valid_c, bar_costs, float(cost_bps))
+        net_arr = signed_bps - eff_cost
+        mean_cost_reported = float(np.mean(eff_cost))
+    else:
+        net_arr = signed_bps - float(cost_bps)
+        mean_cost_reported = float(cost_bps)
     net_mean = float(np.mean(net_arr))
     block_sz = max(20, 2 * int(horizon))
     lcb95 = _block_bootstrap_mean_lcb95(net_arr, block_size=block_sz)[0]
@@ -1454,7 +1484,7 @@ def _eval_directional_subset(
         "coverage": round(coverage, 6),
         "win_rate": round(wr, 6),
         "gross_ev_bps": round(gross, 4),
-        "cost_bps": round(float(cost_bps), 4),
+        "cost_bps": round(mean_cost_reported, 4),
         "net_ev_bps": round(net_mean, 4),
         "ev_lcb_95_bps": round(float(lcb95), 4),
         "p_value_net_gt_0": round(pval, 8),
@@ -1534,6 +1564,12 @@ def evaluate_dataset_front_k(
         else None
     )
     total_known_cost_bps = float(fee_bps + obs_spread_bps) if (fee_bps is not None and obs_spread_bps is not None) else None
+    # Front L-D3 fix: build causal per-bar cost floor series (fee_bps + spread_bps[t]) when book exists
+    causal_cost_bps_series: np.ndarray | None = (
+        float(fee_bps) + np.asarray(tf_bars["spread_bps"], dtype=np.float64)
+        if (has_book and fee_bps is not None and "spread_bps" in tf_bars)
+        else None
+    )
     # Reference cost for target thresholding (when spread is DATA_BLOCKED, use documented fee only for magnitude target, while marking exchange cost INCONCLUSIVE)
     ref_cost_bps = total_known_cost_bps if total_known_cost_bps is not None else (fee_bps if fee_bps is not None else 10.0)
 
@@ -1634,7 +1670,12 @@ def evaluate_dataset_front_k(
                         mask[k] = False
                     else:
                         se_k = float(mov_arr["pred_std"][mp]) / math.sqrt(max(len(wf_idx) / 5.0, 1.0))
-                        net_lcb_k = float(mov_arr["pred_abs"][mp]) - total_known_cost_bps - 1.96 * se_k
+                        bar_cost_k = (
+                            float(causal_cost_bps_series[int(b)])
+                            if (causal_cost_bps_series is not None and np.isfinite(causal_cost_bps_series[int(b)]))
+                            else float(total_known_cost_bps)
+                        )
+                        net_lcb_k = float(mov_arr["pred_abs"][mp]) - bar_cost_k - 1.96 * se_k
                         conv_k = max(float(wf_p[k]), 1.0 - float(wf_p[k]))
                         mask[k] = bool(opp_mask[mp] and net_lcb_k > 0.0 and conv_k >= 0.55)
             return mask
@@ -1652,6 +1693,7 @@ def evaluate_dataset_front_k(
             active_mask=np.ones(len(wf_m1["oos_idx"]), dtype=bool),
             cost_bps=total_known_cost_bps,
             horizon=h_int,
+            cost_bps_series=causal_cost_bps_series,
         )
 
         # M2: H5 isolated
@@ -1667,6 +1709,7 @@ def evaluate_dataset_front_k(
                 active_mask=np.ones(len(wf_m2["oos_idx"]), dtype=bool),
                 cost_bps=total_known_cost_bps,
                 horizon=h_int,
+                cost_bps_series=causal_cost_bps_series,
             )
             wf_for_decay = wf_m2
         else:
@@ -1685,6 +1728,7 @@ def evaluate_dataset_front_k(
             active_mask=m3_mask,
             cost_bps=total_known_cost_bps,
             horizon=h_int,
+            cost_bps_series=causal_cost_bps_series,
         )
 
         # M4: Opportunity detection gating baseline direction
@@ -1699,6 +1743,7 @@ def evaluate_dataset_front_k(
             active_mask=m4_mask,
             cost_bps=total_known_cost_bps,
             horizon=h_int,
+            cost_bps_series=causal_cost_bps_series,
         )
         m4_eval["opportunity_precision"] = opp_res["precision"]
         m4_eval["opportunity_recall"] = opp_res["recall"]
@@ -1717,6 +1762,7 @@ def evaluate_dataset_front_k(
             active_mask=np.ones(len(wf_m5["oos_idx"]), dtype=bool),
             cost_bps=total_known_cost_bps,
             horizon=h_int,
+            cost_bps_series=causal_cost_bps_series,
         )
 
         # M6: Magnitude + context + microstructure
@@ -1732,6 +1778,7 @@ def evaluate_dataset_front_k(
                 active_mask=np.ones(len(wf_m6["oos_idx"]), dtype=bool),
                 cost_bps=total_known_cost_bps,
                 horizon=h_int,
+                cost_bps_series=causal_cost_bps_series,
             )
             wf_m7_src = wf_m6
         else:
@@ -1750,6 +1797,7 @@ def evaluate_dataset_front_k(
             active_mask=m7_mask,
             cost_bps=total_known_cost_bps,
             horizon=h_int,
+            cost_bps_series=causal_cost_bps_series,
         )
         n_comp = int(np.sum(m7_mask & (wf_m7_src["oos_p"] >= 0.5)))
         n_vend = int(np.sum(m7_mask & (wf_m7_src["oos_p"] < 0.5)))
@@ -1786,6 +1834,7 @@ def evaluate_dataset_front_k(
                     active_mask=rmask,
                     cost_bps=total_known_cost_bps,
                     horizon=h_int,
+                    cost_bps_series=causal_cost_bps_series,
                 )
 
         # Temporal validity & half-life (on h=1, 2, 5 to keep JSON compact)
@@ -1796,7 +1845,7 @@ def evaluate_dataset_front_k(
                 oos_p=wf_for_decay["oos_p"],
                 horizon=h_int,
                 regime_out=regime_out,
-                cost_bps=ref_cost_bps,
+                cost_bps=total_known_cost_bps,
             )
             if h_int in (1, 2, 5)
             else None
