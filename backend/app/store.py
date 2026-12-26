@@ -1601,6 +1601,8 @@ class Store:
                     if current is None or any(current[key] != expected_account.get(key) for key in keys):
                         raise RuntimeError("conta PAPER mudou durante a preparação da abertura")
                 decision_id = trade.get("decision_id")
+                if isinstance(decision_id, bool):
+                    raise ValueError("decision_id inválido (booleano)")
                 if decision_id is not None:
                     dup_row = self._conn.execute(
                         "SELECT id FROM paper_trades WHERE decision_id=? LIMIT 1",

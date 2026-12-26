@@ -111,6 +111,30 @@ def evaluate_integrated_engines(
             "signal_state": "DADOS_INSUFICIENTES",
             "trace": trace,
         }
+    if isinstance(meta_label_score, bool):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INVALID_META_LABEL_SCORE",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    if len(open_time_ms) == 0:
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INSUFFICIENT_CANDLES",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    if len(open_time_ms) > 1 and bool(np.any(np.diff(open_time_ms) <= 0)):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "OUT_OF_ORDER_CANDLES",
+            "signal_state": "DADOS_FORA_DE_SEQUENCIA",
+            "trace": trace,
+        }
 
     bars = [
         {

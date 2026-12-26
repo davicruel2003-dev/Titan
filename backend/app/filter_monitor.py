@@ -105,22 +105,27 @@ def _validate_m1_live_ws_candle(
     ):
         return False, "BOOLEAN_NUMERIC_FIELD", None, None
     try:
-        close_at_ms = int(raw_open_time) + 60_000
+        open_time_val = int(raw_open_time)
+        close_at_ms = open_time_val + 60_000
         received_lag_ms = int(raw_received_at) - close_at_ms
         close_value = float(raw_close)
     except (AttributeError, TypeError, ValueError, OverflowError):
         return False, "TIMESTAMP_OR_PRICE_PARSE_ERROR", None, None
 
+    if open_time_val < 0:
+        return False, "NEGATIVE_TIMESTAMP", None, None
     if not math.isfinite(close_value) or close_value <= 0:
         return False, "NON_FINITE_OR_NON_POSITIVE_PRICE", None, None
     if not -5_000 <= received_lag_ms <= 120_000:
         return False, "RECEIVED_LAG_OUT_OF_RANGE", None, None
 
-    # Quando OHLC completo está presente no objeto candle, valida consistência geométrica.
+    # Quando qualquer campo OHLC está presente, exige trio completo e geometria válida.
     raw_open = getattr(candle, "open", None)
     raw_high = getattr(candle, "high", None)
     raw_low = getattr(candle, "low", None)
-    if raw_open is not None and raw_high is not None and raw_low is not None:
+    if any(v is not None for v in (raw_open, raw_high, raw_low)):
+        if any(v is None for v in (raw_open, raw_high, raw_low)):
+            return False, "PARTIAL_OHLC_FIELDS", None, None
         if any(isinstance(v, bool) for v in (raw_open, raw_high, raw_low)):
             return False, "BOOLEAN_OHLC_FIELD", None, None
         try:
@@ -185,7 +190,22 @@ def settle_due_filter_observations_detailed(
         if due_at_ms not in exact_closes:
             pending_reasons[obs_id] = "MISSING_EXACT_LIVE_WS_CANDLE"
             continue
-        entry = float(obs["entry_close"])
+        direction = str(obs.get("direction") or "").upper()
+        if direction not in ("COMPRA", "VENDA"):
+            pending_reasons[obs_id] = "INVALID_DIRECTION"
+            continue
+        raw_entry = obs.get("entry_close")
+        if isinstance(raw_entry, bool) or raw_entry is None:
+            pending_reasons[obs_id] = "INVALID_ENTRY_CLOSE"
+            continue
+        try:
+            entry = float(raw_entry)
+        except (TypeError, ValueError, OverflowError):
+            pending_reasons[obs_id] = "INVALID_ENTRY_CLOSE"
+            continue
+        if not math.isfinite(entry) or entry <= 0:
+            pending_reasons[obs_id] = "INVALID_ENTRY_CLOSE"
+            continue
         exit_val = exact_closes[due_at_ms]
         if exit_val == entry:
             result = "EMPATE"
