@@ -899,3 +899,492 @@ def verify_minimal_frozen_baseline_profile() -> dict[str, Any]:
         "legacy_profile_opt_in": legacy["experimental_profile"],
         "legacy_includes_removed": legacy_includes_removed,
     }
+
+
+
+# =====================================================================
+# CICLOS 124-126 — PIPELINE DE EVIDENCIAS E DIVERGENCIAS INDIVIDUAIS
+# =====================================================================
+# Extensao aditiva: nenhuma funcao dos Ciclos 111-120 foi alterada.
+
+from datetime import datetime, timezone  # noqa: E402
+
+DIVERGENCE_DIMENSIONS: tuple[str, ...] = (
+    "signal_timestamp",
+    "entry_timestamp",
+    "reference_price",
+    "expiration_timestamp",
+    "settlement_timestamp",
+    "financial_result",
+)
+
+DIM_CONSISTENT = "CONSISTENT"
+DIM_DIVERGENT = "DIVERGENT"
+DIM_MISSING_BROKER = "BROKER_FIELD_MISSING"
+DIM_MISSING_INTERNAL = "INTERNAL_FIELD_MISSING"
+DIM_NO_RECEIPT = "BROKER_RECEIPT_MISSING"
+
+EVIDENCE_VALID = "VALID_EVIDENCE"
+EVIDENCE_REJECTED = "REJECTED_INCOMPLETE_OR_UNVERIFIED"
+
+REASON_EV_NO_RECEIPT = "BROKER_RECEIPT_MISSING"
+REASON_EV_MISSING_FIELD = "REQUIRED_FIELD_MISSING"
+REASON_EV_PROVENANCE = "SHA256_PROVENANCE_MISSING_OR_INVALID"
+REASON_EV_SYNTHETIC = "SYNTHETIC_OR_MOCK_FLAG"
+REASON_EV_DIVERGENCE = "DIVERGENCE_PRESENT"
+REASON_EV_NOT_RECONCILED = "NOT_RECONCILED_BY_SETTLEMENT_RECONCILER"
+REASON_EV_NO_BROKER_OP_ID = "BROKER_OPERATION_ID_MISSING"
+
+
+def _iso_to_ms(value: Any) -> int | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return None
+    return int(round(dt.astimezone(timezone.utc).timestamp() * 1000))
+
+
+def _sha256_of_raw(raw: Any) -> str | None:
+    if isinstance(raw, bytes):
+        return hashlib.sha256(raw).hexdigest()
+    if isinstance(raw, str):
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    if isinstance(raw, Mapping):
+        return hashlib.sha256(json.dumps(dict(raw), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+    return None
+
+
+def _norm_outcome(v: Any) -> str | None:
+    if v is None:
+        return None
+    s = str(v).strip().upper()
+    if s in ("WIN", "WON", "GANHO", "VITORIA"):
+        return "WIN"
+    if s in ("LOSS", "LOST", "PERDA", "LOSE"):
+        return "LOSS"
+    if s in ("DRAW", "TIE", "EMPATE", "REFUND"):
+        return "DRAW"
+    return s or None
+
+
+@dataclass(frozen=True)
+class IndividualDivergenceRecord:
+    """Divergencias de um registro nas 6 dimensoes exigidas."""
+
+    record_id: str
+    operation_key: str
+    symbol: str | None
+    timeframe: str | None
+    broker_receipt_present: bool
+    broker_receipt_sha256: str | None
+    dimensions: Mapping[str, Mapping[str, Any]]
+    divergent_dimensions: tuple[str, ...]
+    unverifiable_dimensions: tuple[str, ...]
+    missing_required_fields: tuple[str, ...]
+    synthetic_or_mock: bool
+    reconciliation_status: str | None
+    evidence_status: str
+    evidence_rejection_reasons: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["dimensions"] = {k: dict(v) for k, v in self.dimensions.items()}
+        for k in ("divergent_dimensions", "unverifiable_dimensions", "missing_required_fields", "evidence_rejection_reasons"):
+            d[k] = list(d[k])
+        return d
+
+
+@dataclass(frozen=True)
+class DivergenceAuditReport:
+    n_records: int
+    n_broker_receipts_matched: int
+    valid_evidence_count: int
+    rejected_evidence_count: int
+    dimension_status_counts: Mapping[str, Mapping[str, int]]
+    records_with_any_divergence: int
+    records_with_unverifiable_dimension: int
+    records: tuple[IndividualDivergenceRecord, ...]
+    provenance_ledger: tuple[Mapping[str, Any], ...] = ()
+    status: str = STATUS_BLOCKED_AGUARDAR
+    decision: str = "AGUARDAR"
+    mode: str = EVIDENCE_MODE
+    real_orders: int = REAL_ORDERS
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "n_records": self.n_records,
+            "n_broker_receipts_matched": self.n_broker_receipts_matched,
+            "valid_evidence_count": self.valid_evidence_count,
+            "rejected_evidence_count": self.rejected_evidence_count,
+            "valid_evidence_fraction": f"{self.valid_evidence_count}/{self.n_records}",
+            "dimension_status_counts": {k: dict(v) for k, v in self.dimension_status_counts.items()},
+            "records_with_any_divergence": self.records_with_any_divergence,
+            "records_with_unverifiable_dimension": self.records_with_unverifiable_dimension,
+            "records": [r.to_dict() for r in self.records],
+            "provenance_ledger": [dict(p) for p in self.provenance_ledger],
+            "status": self.status,
+            "decision": self.decision,
+            "mode": self.mode,
+            "real_orders": self.real_orders,
+            "guardrails": _guardrails_snapshot(),
+        }
+
+
+def _dim(internal: Any, broker: Any, status: str, detail: str | None = None, delta: Any = None) -> dict[str, Any]:
+    return {"internal": internal, "broker": broker, "status": status, "delta": delta, "detail": detail}
+
+
+def _compare_ts(internal: Any, broker: Any, tol_ms: int, receipt_present: bool, label: str) -> dict[str, Any]:
+    if not receipt_present:
+        return _dim(internal, None, DIM_NO_RECEIPT, f"{label}: sem recibo oficial da corretora")
+    if not _is_strict_int(internal):
+        return _dim(internal, broker, DIM_MISSING_INTERNAL, f"{label}: campo interno ausente")
+    if not _is_strict_int(broker):
+        return _dim(internal, broker, DIM_MISSING_BROKER, f"{label}: recibo nao informa este horario")
+    delta = int(internal) - int(broker)
+    ok = abs(delta) <= tol_ms
+    return _dim(internal, broker, DIM_CONSISTENT if ok else DIM_DIVERGENT, None, delta)
+
+
+def build_individual_divergence_record(
+    rec: Mapping[str, Any],
+    receipt: Mapping[str, Any] | None,
+    *,
+    index: int = 0,
+    reconciliation_status: str | None = None,
+    time_tol_ms: int = 2_000,
+    price_tol_bps: float = 2.0,
+    pnl_tol: float = 1e-6,
+    batch_provenance_valid: bool = True,
+    synthetic_or_mock: bool = False,
+) -> IndividualDivergenceRecord:
+    rec_id = str(rec.get("id", rec.get("operation_id", f"row_{index}")))
+    op_key = str(rec.get("operation_id") or rec.get("trade_id") or rec_id).strip()
+    present = receipt is not None
+    rc = dict(receipt) if receipt is not None else {}
+
+    signal_ts = rec.get("signal_ts_ms", rec.get("decided_at_ms"))
+    entry_ts = rec.get("entry_ts_ms", rec.get("decided_at_ms"))
+    ref_price = rec.get("reference_price", rec.get("entry_close"))
+    expiration_ts = rec.get("expiration_ts_ms", rec.get("due_at_ms"))
+    settlement_ts = rec.get("settlement_ts_ms", rec.get("settled_at_ms"))
+
+    dims: dict[str, dict[str, Any]] = {}
+    # 1. Horario do sinal: o recibo so pode confirmar se trouxer signal_ts_ms / signal_time_utc.
+    broker_signal = rc.get("signal_ts_ms") if rc.get("signal_ts_ms") is not None else _iso_to_ms(rc.get("signal_time_utc"))
+    dims["signal_timestamp"] = _compare_ts(signal_ts, broker_signal, time_tol_ms, present, "signal_timestamp")
+    # 2. Horario da entrada vs execucao oficial.
+    broker_entry = rc.get("entry_ts_ms") if rc.get("entry_ts_ms") is not None else _iso_to_ms(rc.get("execution_time_utc"))
+    dims["entry_timestamp"] = _compare_ts(entry_ts, broker_entry, time_tol_ms, present, "entry_timestamp")
+    # 3. Preco de referencia vs preco de execucao da corretora.
+    broker_price = rc.get("execution_price")
+    if not present:
+        dims["reference_price"] = _dim(ref_price, None, DIM_NO_RECEIPT, "reference_price: sem recibo oficial")
+    elif not _is_finite_number(ref_price) or float(ref_price) <= 0:
+        dims["reference_price"] = _dim(ref_price, broker_price, DIM_MISSING_INTERNAL, "reference_price interno ausente")
+    elif not _is_finite_number(broker_price) or float(broker_price) <= 0:
+        dims["reference_price"] = _dim(ref_price, broker_price, DIM_MISSING_BROKER, "execution_price do recibo ausente")
+    else:
+        bps = (float(ref_price) - float(broker_price)) / float(broker_price) * 10_000.0
+        dims["reference_price"] = _dim(ref_price, broker_price, DIM_CONSISTENT if abs(bps) <= price_tol_bps else DIM_DIVERGENT, None, round(bps, 6))
+    # 4. Horario de expiracao.
+    broker_exp = rc.get("expiration_ts_ms") if rc.get("expiration_ts_ms") is not None else _iso_to_ms(rc.get("expiration_time_utc"))
+    dims["expiration_timestamp"] = _compare_ts(expiration_ts, broker_exp, time_tol_ms, present, "expiration_timestamp")
+    # 5. Horario de liquidacao.
+    broker_settle = rc.get("settlement_ts_ms") if rc.get("settlement_ts_ms") is not None else _iso_to_ms(rc.get("settlement_time_utc"))
+    dims["settlement_timestamp"] = _compare_ts(settlement_ts, broker_settle, time_tol_ms, present, "settlement_timestamp")
+    # 6. Resultado financeiro: resultado (WIN/LOSS/DRAW) e, quando ambos existem, PnL.
+    int_outcome = _norm_outcome(rec.get("result", rec.get("recorded_outcome")))
+    broker_outcome = _norm_outcome(rc.get("official_outcome"))
+    int_pnl = rec.get("financial_result", rec.get("realized_pnl"))
+    broker_pnl = rc.get("financial_result", rc.get("settled_pnl"))
+    if not present:
+        dims["financial_result"] = _dim(int_outcome, None, DIM_NO_RECEIPT, "financial_result: sem recibo oficial")
+    elif int_outcome is None:
+        dims["financial_result"] = _dim(int_outcome, broker_outcome, DIM_MISSING_INTERNAL, "resultado interno ausente")
+    elif broker_outcome is None:
+        dims["financial_result"] = _dim(int_outcome, broker_outcome, DIM_MISSING_BROKER, "official_outcome do recibo ausente")
+    else:
+        mismatch = int_outcome != broker_outcome
+        detail = None
+        if _is_finite_number(int_pnl) and _is_finite_number(broker_pnl) and abs(float(int_pnl) - float(broker_pnl)) > pnl_tol:
+            mismatch = True
+            detail = "PNL_MISMATCH"
+        dims["financial_result"] = _dim(
+            {"outcome": int_outcome, "pnl": int_pnl},
+            {"outcome": broker_outcome, "pnl": broker_pnl},
+            DIM_DIVERGENT if mismatch else DIM_CONSISTENT,
+            detail,
+        )
+
+    divergent = tuple(k for k in DIVERGENCE_DIMENSIONS if dims[k]["status"] == DIM_DIVERGENT)
+    unverifiable = tuple(k for k in DIVERGENCE_DIMENSIONS if dims[k]["status"] in (DIM_MISSING_BROKER, DIM_MISSING_INTERNAL, DIM_NO_RECEIPT))
+
+    missing_fields: list[str] = []
+    for name, val in (
+        ("signal_ts_ms", signal_ts),
+        ("entry_ts_ms", entry_ts),
+        ("reference_price", ref_price),
+        ("expiration_ts_ms", expiration_ts),
+        ("settlement_ts_ms", settlement_ts),
+        ("result", int_outcome),
+    ):
+        if val is None:
+            missing_fields.append(name)
+
+    receipt_sha = rc.get("content_sha256") if present else None
+    synth = bool(synthetic_or_mock) or bool(rec.get("synthetic") or rec.get("is_mock") or rec.get("synthetic_or_mock")) or bool(
+        rc.get("synthetic") or rc.get("is_mock") or rc.get("synthetic_or_mock")
+    )
+
+    rej: list[str] = []
+    if not present:
+        rej.append(REASON_EV_NO_RECEIPT)
+    if rec.get("trade_id") is None and rec.get("operation_id") is None and rec.get("broker_operation_id") is None:
+        rej.append(REASON_EV_NO_BROKER_OP_ID)
+    if missing_fields:
+        rej.append(REASON_EV_MISSING_FIELD)
+    if not present or not is_valid_sha256(receipt_sha) or not batch_provenance_valid:
+        rej.append(REASON_EV_PROVENANCE)
+    if synth:
+        rej.append(REASON_EV_SYNTHETIC)
+    if divergent:
+        rej.append(REASON_EV_DIVERGENCE)
+    if unverifiable and present:
+        rej.append("DIMENSION_UNVERIFIABLE")
+    if present and reconciliation_status is not None and reconciliation_status != "RECONCILED":
+        rej.append(REASON_EV_NOT_RECONCILED)
+    rej = list(dict.fromkeys(rej))
+
+    return IndividualDivergenceRecord(
+        record_id=rec_id,
+        operation_key=op_key,
+        symbol=rec.get("symbol"),
+        timeframe=rec.get("timeframe"),
+        broker_receipt_present=present,
+        broker_receipt_sha256=receipt_sha if isinstance(receipt_sha, str) else None,
+        dimensions=dims,
+        divergent_dimensions=divergent,
+        unverifiable_dimensions=unverifiable,
+        missing_required_fields=tuple(missing_fields),
+        synthetic_or_mock=synth,
+        reconciliation_status=reconciliation_status,
+        evidence_status=EVIDENCE_VALID if not rej else EVIDENCE_REJECTED,
+        evidence_rejection_reasons=tuple(rej),
+    )
+
+
+def _receipt_to_mapping(r: Any) -> dict[str, Any]:
+    """Converte recibo em mapping, preservando campos extras do payload bruto original
+    (ex.: signal_ts_ms, expiration_ts_ms, financial_result) sem alterar o recibo."""
+    if hasattr(r, "to_dict"):
+        d = dict(r.to_dict())
+        raw = getattr(r, "raw_payload_json", None)
+    else:
+        d = dict(r)
+        raw = d.get("raw_payload_json")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, Mapping):
+            for k, v in payload.items():
+                d.setdefault(k, v)
+    return d
+
+
+def generate_individual_divergence_report(
+    internal_records: Sequence[Mapping[str, Any]],
+    receipts: Sequence[Any] = (),
+    *,
+    reconciliation_report: Mapping[str, Any] | None = None,
+    provenance_ledger: Sequence[Mapping[str, Any]] = (),
+    batch_provenance_valid: bool = True,
+    synthetic_or_mock: bool = False,
+    time_tol_ms: int = 2_000,
+    price_tol_bps: float = 2.0,
+) -> DivergenceAuditReport:
+    """Relatorio individual (por registro) das 6 dimensoes. Estritamente read-only."""
+    receipt_map: dict[str, dict[str, Any]] = {}
+    for r in receipts:
+        rd = _receipt_to_mapping(r)
+        op = str(rd.get("operation_id") or "").strip()
+        if op and op not in receipt_map:
+            receipt_map[op] = rd
+    recon_status: dict[str, str] = {}
+    if reconciliation_report is not None:
+        for d in reconciliation_report.get("records", []) or []:
+            recon_status[str(d.get("record_id"))] = str(d.get("status"))
+
+    out: list[IndividualDivergenceRecord] = []
+    matched = 0
+    counts: dict[str, dict[str, int]] = {k: {} for k in DIVERGENCE_DIMENSIONS}
+    for i, rec in enumerate(internal_records):
+        rec_id = str(rec.get("id", rec.get("operation_id", f"row_{i}")))
+        op_key = str(rec.get("operation_id") or rec.get("trade_id") or rec_id).strip()
+        receipt = receipt_map.get(op_key)
+        if receipt is not None:
+            matched += 1
+        item = build_individual_divergence_record(
+            rec,
+            receipt,
+            index=i,
+            reconciliation_status=recon_status.get(rec_id),
+            time_tol_ms=time_tol_ms,
+            price_tol_bps=price_tol_bps,
+            batch_provenance_valid=batch_provenance_valid,
+            synthetic_or_mock=synthetic_or_mock,
+        )
+        for k in DIVERGENCE_DIMENSIONS:
+            st = item.dimensions[k]["status"]
+            counts[k][st] = counts[k].get(st, 0) + 1
+        out.append(item)
+
+    valid = sum(1 for r in out if r.evidence_status == EVIDENCE_VALID)
+    n = len(out)
+    return DivergenceAuditReport(
+        n_records=n,
+        n_broker_receipts_matched=matched,
+        valid_evidence_count=valid,
+        rejected_evidence_count=n - valid,
+        dimension_status_counts=counts,
+        records_with_any_divergence=sum(1 for r in out if r.divergent_dimensions),
+        records_with_unverifiable_dimension=sum(1 for r in out if r.unverifiable_dimensions),
+        records=tuple(out),
+        provenance_ledger=tuple(dict(p) for p in provenance_ledger),
+        status=STATUS_ELIGIBLE_OFFLINE_ONLY if (n > 0 and valid >= MIN_RECONCILED_RECEIPTS and valid == n) else STATUS_BLOCKED_AGUARDAR,
+    )
+
+
+class EvidencePipelineRunner:
+    """Pipeline offline de importacao + conciliacao + divergencias individuais.
+
+    Preserva proveniencia: SHA-256 de cada documento e de cada recibo submetido,
+    e SHA-256 do lote. Nunca inventa recibos; lote vazio => 0 evidencias validas.
+    """
+
+    def __init__(self, *, source_origin: str, time_tol_ms: int = 2_000, price_tol_bps: float = 2.0) -> None:
+        self.source_origin = source_origin
+        self.time_tol_ms = time_tol_ms
+        self.price_tol_bps = price_tol_bps
+
+    def run(
+        self,
+        internal_records: Sequence[Mapping[str, Any]],
+        raw_receipts: Sequence[Mapping[str, Any] | str | bytes] = (),
+        *,
+        documents: Sequence[Mapping[str, Any]] = (),
+        synthetic_or_mock: bool = False,
+        manifest_context: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ledger: list[dict[str, Any]] = []
+        provenance_ok = True
+        for j, doc in enumerate(documents):
+            content = doc.get("content")
+            actual = _sha256_of_raw(content)
+            declared = doc.get("sha256")
+            match = actual is not None and (declared is None or (is_valid_sha256(declared) and str(declared).lower() == actual))
+            if not match:
+                provenance_ok = False
+            ledger.append({
+                "kind": "document",
+                "index": j,
+                "name": doc.get("name"),
+                "sha256": actual,
+                "declared_sha256": declared,
+                "provenance_valid": bool(match),
+            })
+
+        importer = BrokerReceiptImporter()
+        statuses: dict[str, int] = {}
+        batch_hashes: list[str] = []
+        for j, raw in enumerate(raw_receipts):
+            h = _sha256_of_raw(raw)
+            if h is not None:
+                batch_hashes.append(h)
+            res = importer.import_receipt(raw, source_origin=self.source_origin)
+            st = str(res.get("status"))
+            statuses[st] = statuses.get(st, 0) + 1
+            ledger.append({
+                "kind": "receipt",
+                "index": j,
+                "submitted_sha256": h,
+                "import_status": st,
+                "accepted": st == "ACCEPTED",
+            })
+        batch_sha = hashlib.sha256("".join(batch_hashes).encode("ascii")).hexdigest()
+        ledger.append({"kind": "receipt_batch", "submitted": len(raw_receipts), "batch_sha256": batch_sha})
+
+        snapshot = [dict(r) for r in internal_records]
+        report = SettlementReconciler().reconcile(
+            snapshot, receipts=list(importer.records), time_tol_ms=self.time_tol_ms, price_tol_bps=self.price_tol_bps
+        )
+        batch = build_receipt_batch_evidence(importer, report, synthetic_or_mock=synthetic_or_mock)
+        divergence = generate_individual_divergence_report(
+            snapshot,
+            list(importer.records),
+            reconciliation_report=report,
+            provenance_ledger=ledger,
+            batch_provenance_valid=provenance_ok,
+            synthetic_or_mock=synthetic_or_mock,
+            time_tol_ms=self.time_tol_ms,
+            price_tol_bps=self.price_tol_bps,
+        )
+        gate = evaluate_from_reconciliation_report(report, source_name=self.source_origin)
+        manifest_eval = None
+        if manifest_context is not None:
+            manifest_eval = evaluate_manifest_with_reopening_gate(manifest_context, report)
+        valid = divergence.valid_evidence_count
+        core = {
+            "mode": EVIDENCE_MODE,
+            "source_origin": self.source_origin,
+            "import_summary": {
+                "submitted": len(raw_receipts),
+                "accepted": len(importer.records),
+                "status_counts": statuses,
+                "receipt_batch_sha256": batch_sha,
+            },
+            "provenance_ledger": ledger,
+            "provenance_valid": provenance_ok,
+            "receipt_batch_evidence": asdict(batch),
+            "reconciliation": {k: report[k] for k in ("total_records", "reconciled_count", "partially_reconciled_count", "conflicting_count", "unverified_count", "issue_counts", "original_data_mutated")},
+            "divergence_report": divergence.to_dict(),
+            "valid_evidence_count": valid,
+            "reopening_gate_status": gate["status"],
+            "reopening_gate_audit_sha256": gate.get("audit_sha256"),
+            "manifest_evaluation": None if manifest_eval is None else {k: manifest_eval[k] for k in ("status", "decision", "can_reopen_directional_research")},
+            "status": STATUS_BLOCKED_AGUARDAR if (valid < MIN_RECONCILED_RECEIPTS or gate["status"] == STATUS_BLOCKED_AGUARDAR or not provenance_ok) else STATUS_ELIGIBLE_OFFLINE_ONLY,
+            "decision": "AGUARDAR",
+            "live_execution_authorized": False,
+            "real_orders": REAL_ORDERS,
+            "guardrails": _guardrails_snapshot(),
+        }
+        if core["status"] != STATUS_BLOCKED_AGUARDAR:
+            core["decision"] = "AGUARDAR"  # pipeline nunca decide operar; elegibilidade e apenas para revisao offline
+        return {**core, "pipeline_sha256": _canonical_sha256(core)}
+
+
+def run_evidence_reconciliation_pipeline(
+    internal_records: Sequence[Mapping[str, Any]],
+    raw_receipts: Sequence[Mapping[str, Any] | str | bytes] = (),
+    *,
+    source_origin: str,
+    documents: Sequence[Mapping[str, Any]] = (),
+    synthetic_or_mock: bool = False,
+    manifest_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    return EvidencePipelineRunner(source_origin=source_origin).run(
+        internal_records,
+        raw_receipts,
+        documents=documents,
+        synthetic_or_mock=synthetic_or_mock,
+        manifest_context=manifest_context,
+    )
