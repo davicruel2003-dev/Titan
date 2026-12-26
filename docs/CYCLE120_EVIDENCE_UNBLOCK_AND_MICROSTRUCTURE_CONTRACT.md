@@ -225,7 +225,8 @@ Somente se todos os gates forem satisfeitos um resultado pode ser levado a **rev
 
 | Verificação | Resultado |
 |---|---|
-| `pytest -q backend/tests` (local) | ver seção final do relatório de entrega / CI |
+| `pytest -q backend/tests` (local) | `738 passed, 0 failed` (680 anteriores + 58 novos) |
+| CI remoto (push + pull_request, commit `43bcfb2`) | `735 passed, 3 skipped` (os 3 skips dependem de `union_obs.json`, ausente no runner) |
 | `node --check frontend/app.js` / `frontend/sw.js` | OK |
 | Anti-leakage `dev < 43.586` (+25%, últimas 100 barras) | M1 `max_diff == 0.0` (43.586 barras alinhadas); M5 `0.0` (8.717); M15 `0.0` (2.905) |
 | `MINIMAL_FROZEN_BASELINE` | pula todos os removidos por padrão |
