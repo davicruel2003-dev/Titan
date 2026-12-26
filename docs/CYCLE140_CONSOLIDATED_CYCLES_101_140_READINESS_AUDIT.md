@@ -107,3 +107,20 @@ Auditoria offline: `/workspace/gb95-cycles131-140/audit_cycles131_140.py` → `a
 ## 9. Decisão Final
 
 **`AGUARDAR`** — baseline `MINIMAL_FROZEN_BASELINE` e todas as travas intactos.
+
+## 10. Testes e CI
+
+- Pytest local: `829 passed, 0 failed` (+49 testes novos em `backend/tests/test_cycle131_140_evidence_acquisition_readiness.py`).
+- CI remoto (`cc6cdd1`): `824 passed, 5 skipped` (testes locais que leem `union_obs.json` e artefatos fora do runner).
+- `node --check frontend/app.js` e `node --check frontend/sw.js`: OK.
+- CI push: https://github.com/davicruel2003-dev/Titan/actions/runs/51968247997 (`completed / success`).
+- CI pull_request: https://github.com/davicruel2003-dev/Titan/actions/runs/51968250585 (`completed / success`).
+- PR DRAFT: https://github.com/davicruel2003-dev/Titan/pull/70.
+
+### SHA-256 dos arquivos protegidos (inalterados antes e depois)
+
+- `backend/app/http_auth.py`: `12274c81d812adb60d12c1eed9070679cb1d33fcd29fab9913098e085d35591e`
+- `render.yaml`: `f066ab8731ecebcdb509eac0dfcc18c7944263423e08318d5ca7263e91635e46`
+- `backend/requirements.txt`: `be5eb2c8280a95f7124949426e053e8af4b0c522109a70f21dceed0b8d01778e`
+- `/workspace/titan-archive/studies/2026-12-19-holdout-freeze.json`: `feaa47ec47ae708205ce804cb0535390d04e97e9f7e48a9bf40004e5f67375af`
+- `/workspace/gb70-audit/union_obs.json`: `0e4ac7c90ebc76db748f890911ce3e0488315d87af48410a8f8d1eb6adeb4551`
