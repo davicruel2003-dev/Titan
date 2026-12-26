@@ -18,6 +18,7 @@ from .hmm import classify_regime_label, forward_regime_matrix
 from .microstructure import MICROSTRUCTURE_NAMES, microstructure_matrix
 from .mtf_confluence import MTF_CONFLUENCE_NAMES, mtf_confluence_matrix
 from .signal_selector import classify_signal_state
+from .settlement_sync_audit import CandleSyncGuard, TIMEFRAME_INTERVAL_MS
 from .stratified_calibration import StratifiedPlattCalibrator
 from .timeframe_guards import evaluate_timeframe_guard, volatility_context
 
@@ -235,6 +236,9 @@ def evaluate_integrated_engines(
     barriers: Mapping[str, Any] | None = None,
     horizon_has_edge: bool | None = None,
     expected_value: float | None = None,
+    sync_guard_result: Mapping[str, Any] | None = None,
+    decided_at_ms: int | None = None,
+    due_at_ms: int | None = None,
 ) -> dict[str, Any]:
     """Executa avaliação integrada dos 14 motores com trilha explícita e fail-closed."""
     ok_horizon, horizon_int = _parse_strict_int(horizon)
@@ -254,6 +258,46 @@ def evaluate_integrated_engines(
             "signal_state": "DADOS_INSUFICIENTES",
             "trace": trace,
         }
+
+    # Ciclo 53: integração fail-closed do CandleSyncGuard no pipeline de motores
+    if sync_guard_result is not None:
+        sync_dict = dict(sync_guard_result)
+        trace["stages"]["candle_sync_guard"] = sync_dict
+        sync_ok = (sync_dict.get("valid", True) is True) and (sync_dict.get("accepted", True) is True)
+        if not sync_ok:
+            s_reason = str(sync_dict.get("reason") or "SYNC_BLOCKED")
+            return {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": f"SYNC_GUARD_{s_reason}",
+                "signal_state": "CANDLE_INCOMPLETO" if "INCOMPLETE" in s_reason else "DADOS_ATRASADOS",
+                "trace": trace,
+            }
+    elif decided_at_ms is not None and len(open_time_ms) > 0:
+        tf_norm = str(timeframe or "").strip().lower()
+        tf_key = {"m1": "1m", "m5": "5m", "m15": "15m"}.get(tf_norm, tf_norm)
+        if tf_key in TIMEFRAME_INTERVAL_MS:
+            iv_ms = TIMEFRAME_INTERVAL_MS[tf_key]
+            c_open = int(open_time_ms[-1])
+            exp_due = int(due_at_ms) if due_at_ms is not None else (c_open + iv_ms + horizon_int * iv_ms)
+            sg_check = CandleSyncGuard().validate_entry_and_expiry(
+                timeframe=tf_key,
+                candle_open_ms=c_open,
+                decided_at_ms=int(decided_at_ms),
+                due_at_ms=exp_due,
+                horizon=horizon_int,
+                candle_closed=bool(candle_complete),
+            )
+            trace["stages"]["candle_sync_guard"] = sg_check
+            if not sg_check.get("valid", False):
+                s_reason = str(sg_check.get("reason") or "SYNC_BLOCKED")
+                return {
+                    "decision": "AGUARDAR",
+                    "allow": False,
+                    "reason": f"SYNC_GUARD_{s_reason}",
+                    "signal_state": "CANDLE_INCOMPLETO" if "INCOMPLETE" in s_reason else "DADOS_ATRASADOS",
+                    "trace": trace,
+                }
 
     # Fail-closed em candle incompleto, atraso negativo/inválido/severo ou probabilidade inválida
     if candle_complete is not True:
@@ -525,6 +569,14 @@ def evaluate_integrated_engines(
     if ca_div is not None and ca_div >= 2.5:
         return {"decision": "AGUARDAR", "allow": False, "reason": "CROSS_ASSET_DIVERGENCE_VETO", "signal_state": "SINAL_CONTRADITORIO", "trace": trace}
 
+    trace["stages"]["12_risk_filter"] = {
+        "passed": True,
+        "false_breakout_up": last_micro.get("false_breakout_up"),
+        "false_breakout_down": last_micro.get("false_breakout_down"),
+        "mtf_confluence_score": mtf_conf,
+        "ca_divergence_score": ca_div,
+    }
+
     # 14. Timeframe Guard (M1 / M5 / M15)
     now_ms = (int(open_time_ms[-1]) + int(bar_ms) + int(feed_delay_ms)) if len(open_time_ms) else None
     guard = evaluate_timeframe_guard(
@@ -629,6 +681,7 @@ def evaluate_smart_abstention(
     volatility_instability: bool = False,
     coverage_ratio: float | None = None,
     min_coverage_ratio: float = 0.02,
+    sync_guard_result: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Avalia os 7 bloqueios inteligentes dos Ciclos 17 e 20 (fail-closed -> AGUARDAR, sem exceções)."""
     triggers: list[str] = []
@@ -804,6 +857,17 @@ def evaluate_smart_abstention(
             _add_trigger("ENGINE_DIVERGENCE")
         elif div_val > dmax_val:
             _add_trigger("ENGINE_DIVERGENCE")
+
+    # 2b. CANDLE_SYNC_GUARD (Ciclo 53: bloqueio fail-closed consistente em todas as rotas)
+    if sync_guard_result is not None:
+        sg_valid = (sync_guard_result.get("valid", True) is True) and (sync_guard_result.get("accepted", True) is True)
+        if not sg_valid:
+            sg_reason = str(sync_guard_result.get("reason") or "SYNC_BLOCKED")
+            invalid_inputs.append(f"SYNC_GUARD_{sg_reason}")
+            if "INCOMPLETE" in sg_reason or "DUPLICATE" in sg_reason or "OUT_OF_ORDER" in sg_reason or "WARMUP" in sg_reason:
+                _add_trigger("INSUFFICIENT_DATA")
+            else:
+                _add_trigger("DELAYED_FEED")
 
     # 6b. VOLATILITY_INSTABILITY (Ciclo 45/46: previsão de volatilidade como guarda, sem confundir com direção)
     if volatility_instability is not False:

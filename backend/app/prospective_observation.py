@@ -9,6 +9,8 @@ Módulo puro, sem efeitos colaterais em produção:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -420,6 +422,27 @@ class ProspectiveEvaluationWindow:
         self.authorization_reference = str(authorization_reference).strip() if authorization_reference else None
         self.records: list[dict[str, Any]] = []
 
+    @staticmethod
+    def _compute_record_hash(entry: Mapping[str, Any], prev_hash: str) -> str:
+        payload = {
+            "seq": entry["seq"],
+            "window_id": entry["window_id"],
+            "model_version_hash": entry["model_version_hash"],
+            "symbol": entry["symbol"],
+            "timeframe": entry["timeframe"],
+            "decided_at_ms": entry["decided_at_ms"],
+            "theoretical_entry_ms": entry["theoretical_entry_ms"],
+            "expected_expiry_ms": entry["expected_expiry_ms"],
+            "decision": entry["decision"],
+            "probability_up": entry["probability_up"],
+            "abstention_reasons": entry["abstention_reasons"],
+            "source_id": entry["source_id"],
+            "real_orders": entry["real_orders"],
+            "prev_record_sha256": prev_hash,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
     def record_decision(
         self,
         *,
@@ -430,28 +453,78 @@ class ProspectiveEvaluationWindow:
         decision: str,
         probability_up: float | None,
         abstention_reasons: list[str] | None = None,
+        theoretical_entry_ms: int | None = None,
+        expected_expiry_ms: int | None = None,
+        source_id: str = "XGLOBAL_EXPERIMENTAL_ISOLATED",
     ) -> dict[str, Any]:
         if str(model_version_hash).strip() != self.frozen_model_hash:
             raise ValueError("MODEL_MUTATION_FORBIDDEN_DURING_EVAL_WINDOW")
         dec = str(decision or "").strip().upper()
         if dec not in ("COMPRA", "VENDA", "AGUARDAR"):
             raise ValueError("INVALID_DECISION")
+        dec_ms = int(decided_at_ms)
+        if self.records and dec_ms < int(self.records[-1]["decided_at_ms"]):
+            raise ValueError("NON_CHRONOLOGICAL_PROSPECTIVE_RECORD")
+        if probability_up is not None:
+            if isinstance(probability_up, bool) or not math.isfinite(float(probability_up)) or not (0.0 <= float(probability_up) <= 1.0):
+                raise ValueError("INVALID_PROBABILITY_UP")
+        t_entry = int(theoretical_entry_ms) if theoretical_entry_ms is not None else dec_ms
+        t_exp = int(expected_expiry_ms) if expected_expiry_ms is not None else None
+        if t_exp is not None and t_exp <= t_entry:
+            raise ValueError("INVALID_EXPIRY_TIMESTAMP")
+        prev_hash = self.records[-1]["record_sha256"] if self.records else ("0" * 64)
         entry = {
             "seq": len(self.records) + 1,
             "window_id": self.window_id,
             "model_version_hash": self.frozen_model_hash,
             "symbol": str(symbol),
             "timeframe": str(timeframe),
-            "decided_at_ms": int(decided_at_ms),
+            "decided_at_ms": dec_ms,
+            "theoretical_entry_ms": t_entry,
+            "expected_expiry_ms": t_exp,
             "decision": dec,
             "probability_up": float(probability_up) if probability_up is not None else None,
             "abstention_reasons": list(abstention_reasons or []),
+            "source_id": str(source_id or "XGLOBAL_EXPERIMENTAL_ISOLATED").strip(),
             "outcome": "PENDING",
             "settled_at_ms": None,
             "real_orders": REAL_ORDERS_LIMIT,
+            "live_execution": LIVE_EXECUTION_MODE,
+            "live_collection_enabled": LIVE_COLLECTION_ENABLED,
+            "prev_record_sha256": prev_hash,
         }
+        entry["record_sha256"] = self._compute_record_hash(entry, prev_hash)
         self.records.append(entry)
         return entry
+
+    def verify_integrity(self) -> dict[str, Any]:
+        """Verifica integridade criptográfica SHA-256, ordem cronológica e congelamento do modelo (Ciclo 59)."""
+        errors: list[str] = []
+        prev_hash = "0" * 64
+        prev_ts: int | None = None
+        for idx, rec in enumerate(self.records):
+            if rec.get("seq") != idx + 1:
+                errors.append(f"SEQ_MISMATCH_AT_{idx}")
+            if rec.get("model_version_hash") != self.frozen_model_hash:
+                errors.append(f"MODEL_HASH_MISMATCH_AT_{idx}")
+            if rec.get("real_orders") != 0 or rec.get("live_collection_enabled") is not False:
+                errors.append(f"GUARDRAIL_VIOLATION_AT_{idx}")
+            ts = int(rec.get("decided_at_ms", -1))
+            if prev_ts is not None and ts < prev_ts:
+                errors.append(f"CHRONOLOGY_VIOLATION_AT_{idx}")
+            prev_ts = ts
+            if rec.get("prev_record_sha256") != prev_hash:
+                errors.append(f"CHAIN_LINK_BROKEN_AT_{idx}")
+            expected_h = self._compute_record_hash(rec, prev_hash)
+            if rec.get("record_sha256") != expected_h:
+                errors.append(f"HASH_TAMPERED_AT_{idx}")
+            prev_hash = expected_h
+        return {
+            "intact": len(errors) == 0,
+            "total_records": len(self.records),
+            "head_sha256": prev_hash,
+            "errors": errors,
+        }
 
     def settle_decision(self, seq: int, *, outcome: str, settled_at_ms: int) -> dict[str, Any]:
         out = str(outcome or "").strip().upper()

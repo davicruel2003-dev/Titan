@@ -38,6 +38,7 @@ from .prospective_observation import (
     separate_signal_and_execution_buckets,
 )
 from .xglobal import XGlobalSocket, fetch_candles, fetch_symbols_metadata
+from .settlement_sync_audit import CandleSyncGuard, TIMEFRAME_INTERVAL_MS
 from .volume_diagnostics import VolumeDiagnostics
 
 SCAN_FAST_S = 3
@@ -137,6 +138,8 @@ class Hub:
         self.auto = AutoPaper(store)
         self.interval = "1m"
         self._prob_cache = {}
+        self.sync_guard = CandleSyncGuard()
+        self._sync_guard_blocks: dict[str, dict] = {}
         self._frame_cache: dict[tuple, list] = {}
         self._live_p: dict[tuple, float] = {}
         self._live_p_at: dict[tuple, int] = {}
@@ -337,6 +340,7 @@ class Hub:
         decision_id: int | str | None = None,
         decided_at_ms: int | None = None,
         enforce_abstention: bool = True,
+        sync_guard_result: dict | None = None,
     ) -> dict:
         """Ciclo 14 + 17 + 18 + 19 + 20: integra os 14 motores, abstenção efetiva e registro prospectivo."""
         bar_ms = INTERVAL_MS.get(interval, 60_000)
@@ -371,6 +375,49 @@ class Hub:
             except Exception:
                 m1_context = None
 
+        # Ciclo 53: validação obrigatória de sincronização via CandleSyncGuard
+        sg_res = dict(sync_guard_result) if isinstance(sync_guard_result, dict) else None
+        if sg_res is None and frames:
+            guard = getattr(self, "sync_guard", None)
+            if guard is None:
+                guard = CandleSyncGuard()
+                self.sync_guard = guard
+            tf_key = interval if interval in TIMEFRAME_INTERVAL_MS else None
+            if tf_key is not None:
+                last_c = frames[-1]
+                c_open = int(last_c.open_time_ms)
+                c_close = c_open + bar_ms
+                eff_dec_ms = int(decided_at_ms) if decided_at_ms is not None else c_close
+                h_val = max(1, int(decision.get("horizon") or 1))
+                eff_due_ms = int(decision.get("due_at_ms")) if decision.get("due_at_ms") is not None else (c_close + h_val * bar_ms)
+                sg_res = guard.validate_entry_and_expiry(
+                    timeframe=tf_key,
+                    candle_open_ms=c_open,
+                    decided_at_ms=eff_dec_ms,
+                    due_at_ms=eff_due_ms,
+                    horizon=h_val,
+                    candle_closed=bool(getattr(last_c, "complete", True)),
+                )
+        if sg_res is not None:
+            sg_ok = (sg_res.get("valid", True) is True) and (sg_res.get("accepted", True) is True)
+            decision["sync_guard_audit"] = {**sg_res, "valid": sg_ok}
+            blocks_map = getattr(self, "_sync_guard_blocks", None)
+            if blocks_map is None:
+                self._sync_guard_blocks = {}
+                blocks_map = self._sync_guard_blocks
+            if not sg_ok:
+                blocks_map[symbol] = {
+                    "symbol": symbol,
+                    "interval": interval,
+                    "reason": sg_res.get("reason"),
+                    "decided_at_ms": decided_at_ms,
+                    "candle_source": candle_source,
+                }
+            else:
+                blocks_map.pop(symbol, None)
+        else:
+            decision["sync_guard_audit"] = {"valid": True, "reason": "OK"}
+
         if candles_valid:
             pipe = evaluate_integrated_engines(
                 timeframe=interval.upper() if interval.startswith(("1m", "5m", "15m")) is False else ("M" + interval[:-1]),
@@ -387,6 +434,7 @@ class Hub:
                 feed_delay_ms=feed_delay_ms,
                 horizon=int(decision.get("horizon") or 1),
                 expected_value=ev80,
+                sync_guard_result=decision.get("sync_guard_audit"),
             )
         else:
             pipe = {
@@ -416,6 +464,7 @@ class Hub:
             regime_label=pipe.get("regime") or decision.get("regime"),
             expected_value=ev80 if prob_info["valid"] else None,
             horizon_has_edge=(bool(prob_info["valid"]) and ev80 > 0.0),
+            sync_guard_result=decision.get("sync_guard_audit"),
         )
 
         deps = (pipe.get("trace") or {}).get("dependencies") or {}
@@ -514,6 +563,49 @@ class Hub:
         resolve_due_decisions(self.store, candle)
         self._settle_due(candle)
         self._touch_experimental(candle)
+        guard = getattr(self, "sync_guard", None)
+        if guard is None:
+            guard = CandleSyncGuard()
+            self.sync_guard = guard
+        m1_sync = guard.ingest_candle(
+            symbol=candle.symbol,
+            timeframe="1m",
+            open_time_ms=int(candle.open_time_ms),
+            o=float(candle.open),
+            h=float(candle.high),
+            l=float(candle.low),
+            c=float(candle.close),
+            is_closed=bool(getattr(candle, "complete", True)),
+            received_at_ms=int(candle.received_at_ms),
+        )
+        if not m1_sync.get("accepted", False):
+            blocks_map = getattr(self, "_sync_guard_blocks", None)
+            if blocks_map is None:
+                self._sync_guard_blocks = {}
+                blocks_map = self._sync_guard_blocks
+            blocks_map[candle.symbol] = {
+                "symbol": candle.symbol,
+                "interval": "1m",
+                "reason": m1_sync.get("reason"),
+                "open_time_ms": int(candle.open_time_ms),
+                "received_at_ms": int(candle.received_at_ms),
+                "route": "_on_closed_m1",
+            }
+            self.decisions[candle.symbol] = {
+                "symbol": candle.symbol,
+                "signal": "AGUARDAR",
+                "approved": False,
+                "confidence": 0.0,
+                "p_up": 0.5,
+                "p_down": 0.5,
+                "block_reason": f"SYNC_GUARD_{m1_sync.get('reason')}",
+                "abstention_reason": f"SYNC_GUARD_{m1_sync.get('reason')}",
+                "sync_guard_audit": {**m1_sync, "valid": False},
+                "abstention_enforced": True,
+                "real_orders": 0,
+                "live_execution": False,
+            }
+            return
         decision = {"signal": "AGUARDAR", "approved": False}
         _quality_now, fresh = self._quality(candle.symbol)
         spec = (self.artifact.get("assets") or {}).get(candle.symbol) or {}
@@ -1094,7 +1186,9 @@ class Hub:
         opportunities = [
             {"symbol": s, "signal": d["signal"], "confidence": d["confidence"]}
             for s, d in self.decisions.items()
-            if d.get("approved") and d.get("signal") in ("COMPRA", "VENDA")
+            if d.get("approved")
+            and d.get("signal") in ("COMPRA", "VENDA")
+            and (d.get("sync_guard_audit") or {}).get("valid", True) is True
         ]
         opportunities.sort(key=lambda item: item["confidence"], reverse=True)
         return {
@@ -1112,6 +1206,11 @@ class Hub:
             "opportunities": opportunities,
             "best": opportunities[0] if opportunities else None,
             "fresh_symbols": fresh,
+            "sync_guard": {
+                "enabled": True,
+                "blocked_symbols": sorted(list((getattr(self, "_sync_guard_blocks", None) or {}).keys())),
+                "active_blocks": dict(getattr(self, "_sync_guard_blocks", None) or {}),
+            },
         }
 
     def state(self) -> dict:
@@ -1238,7 +1337,11 @@ class Hub:
                 allow_unlocked_paper=True,
                 market_closed=symbol in (getattr(self, "market_closed_symbols", None) or set()),
             )
-            dec["decided_at_ms"] = now_ms
+            bar_ms = INTERVAL_MS.get(interval, 300_000)
+            decision_close_at_ms = int(frames[-1].open_time_ms) + bar_ms
+            last_rx_ms = int(getattr(frames[-1], "received_at_ms", decision_close_at_ms) or decision_close_at_ms)
+            live_delay_ms = last_rx_ms - decision_close_at_ms
+            dec["decided_at_ms"] = decision_close_at_ms
             dec["interval"] = interval
             dec["close_at_decision"] = float(frames[-1].close)
             dec["provenance"] = "LIVE_UNLOCKED_PAPER"
@@ -1248,9 +1351,9 @@ class Hub:
                 frames=frames,
                 decision=dec,
                 spec=spec,
-                feed_delay_ms=0,
+                feed_delay_ms=int(live_delay_ms),
                 candle_source=str(getattr(frames[-1], "source", "LIVE_WS") or "LIVE_WS"),
-                decided_at_ms=now_ms,
+                decided_at_ms=decision_close_at_ms,
                 enforce_abstention=True,
             )
             self.decisions[symbol] = dec
