@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from starlette.background import BackgroundTask
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -23,6 +23,13 @@ from .http_auth import PasswordGate
 from .probability import monte_carlo
 from .analysis import build_analysis
 from .safety import ASSETS, UNKNOWN_ASSET_MESSAGE, safety_snapshot
+from .front_n_operational_domain_contract import (
+    build_runtime_decision_contract,
+    evaluate_execution_attempt,
+    get_domain_authorization_matrix,
+    get_front_n_guardrails,
+    validate_and_finalize_decision_payload,
+)
 from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
@@ -199,9 +206,28 @@ def build_app(
             app.state.hub.ensure_recent_candles(symbol, 120)
         if day:
             frames = [c for c in frames if session_day(c.open_time_ms) == day]
+        now_ms = int(time.time() * 1000)
+        last_src = str(frames[-1].source) if frames else "XGLOBAL_OBSERVATION"
+        candle_contract = build_runtime_decision_contract(
+            symbol=symbol,
+            timeframe=interval,
+            horizon=1,
+            data_source=last_src,
+            source_timestamp=int(frames[-1].open_time_ms) if frames else now_ms,
+            available_timestamp=now_ms,
+            decision_timestamp=now_ms,
+            requested_decision="AGUARDAR",
+            now_ms=now_ms,
+        )
         return {
             "symbol": symbol,
             "interval": interval,
+            "market_domain": candle_contract["market_domain"],
+            "contract_type": candle_contract["contract_type"],
+            "cost_status": candle_contract["cost_status"],
+            "market_validation_status": candle_contract["market_validation_status"],
+            "data_source": candle_contract["data_source"],
+            "market_label": candle_contract["market_label"],
             "source_note": "Candles da XGlobal. Histórico REST não é marcado como ao vivo.",
             "candles": [c.to_dict() for c in frames],
             "forming": app.state.hub.builders[symbol].snapshot_forming() if interval == "1m" else None,
@@ -298,22 +324,58 @@ def build_app(
             raise HTTPException(status_code=400, detail="horizonte inválido")
         panel = app.state.hub.probability_panel(body.interval)
         row = next((item for item in panel["rows"] if item.get("symbol") == body.symbol), {})
-        if not body.manual and row.get("suggestion") != body.direction:
-            return {"opened": False, "reason": row.get("reason") or "AGUARDAR"}
-        frames = app.state.hub._frames(body.symbol, body.interval)
-        if not frames:
-            return {"opened": False, "reason": "sem preço real da XGlobal para registrar"}
-        payout = app.state.hub.store.account().get("hypothetical_payout")
-        return app.state.hub.experimental.try_open(
-            symbol=body.symbol,
-            direction=body.direction,
-            now_ms=int(__import__("time").time() * 1000),
-            horizon=body.horizon,
-            entry_close=frames[-1].close,
-            interval=body.interval,
-            payout_profit_fraction=payout,
-            manual=body.manual,
+        now_ms = int(time.time() * 1000)
+        attempt = evaluate_execution_attempt(
+            {
+                "market_domain": row.get("market_domain") or "XGLOBAL_OTC",
+                "contract_type": row.get("contract_type") or "OTC_BINARY_OPTION",
+                "symbol": body.symbol,
+                "timeframe": body.interval,
+                "horizon": body.horizon,
+                "data_source": row.get("data_source") or "XGLOBAL_OBSERVATION",
+                "source_timestamp": row.get("source_timestamp") or now_ms,
+                "available_timestamp": row.get("available_timestamp") or now_ms,
+                "decision_timestamp": now_ms,
+                "cost_status": row.get("cost_status") or "DATA_BLOCKED",
+                "decision": body.direction,
+                "trace_id": row.get("trace_id") or f"exp-open-{body.symbol}-{now_ms}",
+                "execute": True,
+            },
+            action="EXPERIMENTAL_OPEN",
+            now_ms=now_ms,
         )
+        return {
+            "opened": False,
+            "authorized": False,
+            "decision": attempt["decision"],
+            "reason": attempt["decision_reason"],
+            "decision_reason": attempt["decision_reason"],
+            "block_reasons": attempt["block_reasons"],
+            "market_domain": attempt["market_domain"],
+            "contract_type": attempt["contract_type"],
+            "cost_status": attempt["cost_status"],
+            "market_validation_status": attempt["market_validation_status"],
+            "trace_id": attempt["trace_id"],
+            "real_orders": attempt["real_orders"],
+            "live_execution": attempt["live_execution"],
+            "contract": attempt["contract"],
+        }
+
+    @app.get("/api/domain-contract")
+    def domain_contract():
+        return {
+            "guardrails": get_front_n_guardrails(),
+            "domain_authorization_matrix": get_domain_authorization_matrix(),
+        }
+
+    @app.post("/api/decisions/validate")
+    def validate_decision_endpoint(body: dict):
+        return validate_and_finalize_decision_payload(body)
+
+    @app.post("/api/domain-contract/guard")
+    def validate_execution_endpoint(body: dict):
+        result = evaluate_execution_attempt(body, action=str(body.get("action") or "EXECUTE_ORDER"))
+        return JSONResponse(status_code=result["http_status"], content=result)
 
     @app.get("/api/montecarlo")
     def simulation(hit_rate: float | None = None, payout: float | None = None, seed: int = 0, symbol: str = "BTCUSDT.OTC", interval: str = "1m"):

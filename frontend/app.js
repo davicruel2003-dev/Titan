@@ -114,15 +114,112 @@ function rowFor(symbol) {
     p_up: Number(decision.p_up),
     p_down: Number.isFinite(Number(decision.p_down)) ? Number(decision.p_down) : 1 - Number(decision.p_up),
     suggestion: decision.signal || "AGUARDAR",
-    reason: decision.justification || decision.reason || "Decisão calculada no fechamento mais recente.",
+    decision: decision.decision || decision.signal || "AGUARDAR",
+    decision_reason: decision.decision_reason || decision.justification || decision.reason || row.decision_reason || "AGUARDAR — decisão operacional bloqueada pelo contrato de domínio.",
+    reason: decision.decision_reason || decision.justification || decision.reason || "Decisão calculada no fechamento mais recente.",
+    market_domain: decision.market_domain || row.market_domain || "UNKNOWN",
+    contract_type: decision.contract_type || row.contract_type || "UNKNOWN_CONTRACT",
+    cost_status: decision.cost_status || row.cost_status || "DATA_BLOCKED",
+    market_validation_status: decision.market_validation_status || row.market_validation_status || "DATA_BLOCKED",
+    execution_simulation_status: decision.execution_simulation_status || row.execution_simulation_status || "DATA_BLOCKED",
+    evidence_status: decision.evidence_status || row.evidence_status || "DATA_BLOCKED",
+    data_source: decision.data_source || row.data_source || "UNKNOWN",
+    source_timestamp: decision.source_timestamp ?? row.source_timestamp ?? null,
+    available_timestamp: decision.available_timestamp ?? row.available_timestamp ?? null,
+    decision_timestamp: decision.decision_timestamp ?? row.decision_timestamp ?? decidedAt,
+    horizon: decision.horizon ?? row.horizon ?? 1,
+    timeframe: decision.timeframe || decision.interval || row.timeframe || state.interval,
+    trace_id: decision.trace_id || row.trace_id || "",
+    market_label: decision.market_label || row.market_label || formatMarketLabel(symbol, decision.market_domain || row.market_domain),
     live_probability: true,
     probability_source: "DECISAO_AO_VIVO",
     probability_as_of_ms: decidedAt,
   };
 }
 
+const VALID_VALIDATION_STATUSES = new Set(["VALIDATED", "RESEARCH_ONLY", "INSUFFICIENT_EVIDENCE", "DATA_BLOCKED"]);
+const VALID_COST_STATUSES = new Set(["KNOWN", "PARTIALLY_KNOWN", "UNKNOWN", "DATA_BLOCKED"]);
+
+function formatMarketLabel(symbol, marketDomain, contractType) {
+  const sym = String(symbol || "").trim() || "UNKNOWN_SYMBOL";
+  const dom = String(marketDomain || "").trim().toUpperCase() || "DATA_BLOCKED";
+  if (contractType) {
+    return `${sym} — ${dom} (${String(contractType).trim().toUpperCase()})`;
+  }
+  return `${sym} — ${dom}`;
+}
+
+function resolveBackendDecision(row) {
+  const safeRow = row && typeof row === "object" ? row : {};
+  const domain = String(safeRow.market_domain || "").trim().toUpperCase();
+  const contractType = String(safeRow.contract_type || "").trim().toUpperCase();
+  const validationStatus = String(safeRow.market_validation_status || "DATA_BLOCKED").trim().toUpperCase();
+  const costStatus = String(safeRow.cost_status || "DATA_BLOCKED").trim().toUpperCase();
+  const backendDecision = String(safeRow.decision || safeRow.suggestion || "AGUARDAR").trim().toUpperCase();
+  const explicitReason = String(safeRow.decision_reason || safeRow.reason || "").trim();
+
+  if (!domain || domain === "UNKNOWN") {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || "AGUARDAR — domínio de mercado ausente ou ambíguo (DATA_BLOCKED).",
+      market_domain: domain || "UNKNOWN",
+      contract_type: contractType || "UNKNOWN_CONTRACT",
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED",
+    };
+  }
+  if (!contractType || contractType === "UNKNOWN_CONTRACT") {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || "AGUARDAR — tipo de contrato ausente (DATA_BLOCKED).",
+      market_domain: domain,
+      contract_type: "UNKNOWN_CONTRACT",
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED",
+    };
+  }
+  if (backendDecision === "AGUARDAR" || validationStatus !== "VALIDATED" || costStatus !== "KNOWN") {
+    const fallbackReason = explicitReason || (
+      `AGUARDAR — domínio ${domain} em ${validationStatus} · custos ${costStatus} (sem autorização operacional).`
+    );
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: fallbackReason,
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: VALID_VALIDATION_STATUSES.has(validationStatus) ? validationStatus : "DATA_BLOCKED",
+      cost_status: VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED",
+    };
+  }
+  return {
+    locked: false,
+    decision: backendDecision,
+    reason: explicitReason || "AGUARDAR",
+    market_domain: domain,
+    contract_type: contractType,
+    market_validation_status: validationStatus,
+    cost_status: costStatus,
+  };
+}
+
 function localSuggestion(row) {
   const threshold = MODES[state.mode];
+  const backendGuard = resolveBackendDecision(row);
+  if (backendGuard.locked) {
+    return {
+      suggestion: "AGUARDAR",
+      reason: backendGuard.reason,
+      threshold,
+      pSide: null,
+      market_domain: backendGuard.market_domain,
+      contract_type: backendGuard.contract_type,
+      market_validation_status: backendGuard.market_validation_status,
+      cost_status: backendGuard.cost_status,
+    };
+  }
   if (row.live_probability !== true) {
     return {
       suggestion: "AGUARDAR",
@@ -174,7 +271,7 @@ function bancaText() {
 }
 
 function shortAsset(symbol) {
-  return symbol.replace(".OTC", "").replace("USDT", "");
+  return String(symbol || "").trim();
 }
 
 function axisTime(openMs) {
@@ -1188,7 +1285,8 @@ function operarTemplate() {
     <div id="rsi-wrap" class="subchart ${chartTools().rsi ? "" : "hidden"}"><div id="rsi-chart"></div></div>
     <div id="macd-wrap" class="subchart ${chartTools().macd ? "" : "hidden"}"><div id="macd-chart"></div></div>
     <section class="card" id="signal-card">
-      <div class="muted">SINAL · <b id="signal-symbol">${state.symbol}</b></div>
+      <div class="muted">CONTRATO · <b id="signal-symbol">${state.symbol}</b></div>
+      <div class="muted" id="signal-contract">Domínio: DATA_BLOCKED · Custos: DATA_BLOCKED</div>
       <div class="signal-word wait" id="signal-word">AGUARDAR</div>
       <p id="signal-probs"></p>
       <p class="seal" id="signal-seal"></p>
@@ -1248,7 +1346,15 @@ function patchOperar() {
   set("paper-read-2", money(auto.account.balance));
   set("banca-read", bancaText());
   set("auto-status", auto.enabled ? "LIGADO (ON)" : "DESLIGADO (OFF)");
-  set("signal-symbol", state.symbol);
+  const contractDomain = row.market_domain || guess.market_domain || "UNKNOWN";
+  const contractType = row.contract_type || guess.contract_type || "UNKNOWN_CONTRACT";
+  const valStatus = row.market_validation_status || guess.market_validation_status || "DATA_BLOCKED";
+  const costStatus = row.cost_status || guess.cost_status || "DATA_BLOCKED";
+  set("signal-symbol", formatMarketLabel(state.symbol, contractDomain));
+  set(
+    "signal-contract",
+    `Contrato: ${contractType} · Timeframe: ${row.timeframe || state.interval} · Validação: ${valStatus} · Custos: ${costStatus}${row.trace_id ? ` · Trace: ${row.trace_id}` : ""}`
+  );
   set("signal-word", guess.suggestion);
   const liveDec = state.payload?.decisions?.[state.symbol];
   const isLiveProbability = row.live_probability === true;
@@ -1450,7 +1556,7 @@ function renderRadar() {
     const x = 50 + Math.cos(angle) * 38;
     const y = 50 + Math.sin(angle) * 38;
     const found = state.radar.find((item) => item.symbol === symbol);
-    return `<div class="blip" style="left:${x}%;top:${y}%">${symbol.replace("USDT.OTC","").replace(".OTC","")}${found ? `<em>${found.suggestion === "AGUARDAR" ? "aguardar" : found.suggestion}</em>` : ""}</div>`;
+    return `<div class="blip" style="left:${x}%;top:${y}%">${shortAsset(symbol)}${found ? `<em>${(found.decision || found.suggestion) === "AGUARDAR" ? "AGUARDAR" : (found.decision || found.suggestion)}</em>` : ""}</div>`;
   }).join("");
   const allWait = state.radar.length && state.radar.every((item) => item.suggestion === "AGUARDAR");
   $("view-radar").innerHTML = `
@@ -1541,16 +1647,16 @@ function renderEstudo() {
 }
 
 const WHEEL_ASSETS = [
-  ["BTCUSDT.OTC", "BT", "BTC"],
-  ["ETHUSDT.OTC", "ET", "ETH"],
-  ["SOLUSDT.OTC", "SO", "SOL"],
-  ["XRPUSDT.OTC", "XR", "XRP"],
-  ["ADAUSDT.OTC", "AD", "ADA"],
-  ["EURUSD.OTC", "EU", "EUR"],
-  ["GBPUSD.OTC", "GB", "GBP"],
-  ["EURGBP.OTC", "EG", "EG"],
-  ["USDJPY.OTC", "UJ", "JPY"],
-  ["GOOGLUSDT.OTC", "GO", "GOOG"],
+  ["BTCUSDT.OTC", "BT", "BTCUSDT.OTC"],
+  ["ETHUSDT.OTC", "ET", "ETHUSDT.OTC"],
+  ["SOLUSDT.OTC", "SO", "SOLUSDT.OTC"],
+  ["XRPUSDT.OTC", "XR", "XRPUSDT.OTC"],
+  ["ADAUSDT.OTC", "AD", "ADAUSDT.OTC"],
+  ["EURUSD.OTC", "EU", "EURUSD.OTC"],
+  ["GBPUSD.OTC", "GB", "GBPUSD.OTC"],
+  ["EURGBP.OTC", "EG", "EURGBP.OTC"],
+  ["USDJPY.OTC", "UJ", "USDJPY.OTC"],
+  ["GOOGLUSDT.OTC", "GO", "GOOGLUSDT.OTC"],
 ];
 const WHEEL_AGENTS = ["Tendência", "S/R", "Anatomia", "Padrões", "Momentum", "Volatilidade", "Regime", "Expectativa", "Risco", "Rede"];
 const WHEEL_GLYPHS = ["↗", "≡", "▭", "✶", "M", "~", "R", "E", "!", "N"];
@@ -2772,7 +2878,11 @@ async function loadCandles() {
 
 function openAssets() {
   $("sheet-title").textContent = "Trocar ativo";
-  $("sheet-body").innerHTML = ASSETS.map((symbol) => `<button type="button" class="tool" data-symbol="${symbol}">${symbol}</button>`).join("");
+  $("sheet-body").innerHTML = ASSETS.map((symbol) => {
+    const r = rowFor(symbol);
+    const label = formatMarketLabel(symbol, r?.market_domain || "XGLOBAL_OTC");
+    return `<button type="button" class="tool" data-symbol="${symbol}">${label}</button>`;
+  }).join("");
   $("sheet").classList.remove("hidden");
   $("sheet-body").querySelectorAll("[data-symbol]").forEach((button) => {
     button.onclick = async () => {

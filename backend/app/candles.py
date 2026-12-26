@@ -62,10 +62,31 @@ class Candle:
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(raw).hexdigest()
 
+    def domain_metadata(self) -> dict[str, str]:
+        """Resolve explicit domain/contract provenance without inferring a valid domain from symbol alone."""
+        sym = str(self.symbol or "").strip().upper()
+        src = str(self.source or "").strip().upper()
+        xglobal_sources = ("LIVE_WS", "REST_HISTORY", "XGLOBAL_WS", "XGLOBAL_REST", "XGLOBAL_OTC", "XGLOBAL_OBSERVATION")
+        if sym.endswith(".OTC") and any(tok in src for tok in xglobal_sources):
+            return {
+                "market_domain": "XGLOBAL_OTC",
+                "contract_type": "OTC_BINARY_OPTION",
+                "data_source": src or "XGLOBAL_OBSERVATION",
+            }
+        return {
+            "market_domain": "UNKNOWN",
+            "contract_type": "UNKNOWN_CONTRACT",
+            "data_source": src or "UNKNOWN",
+        }
+
     def to_dict(self) -> dict:
         data = asdict(self)
         data["issues"] = list(self.issues)
         data["sha256"] = self.content_sha256()
+        meta = self.domain_metadata()
+        data["market_domain"] = meta["market_domain"]
+        data["contract_type"] = meta["contract_type"]
+        data["data_source"] = meta["data_source"]
         return data
 
 

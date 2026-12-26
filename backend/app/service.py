@@ -21,6 +21,11 @@ from .paper import PaperEngine
 from .protocol import INTERVAL_MS
 from .probability import MIN_LIVE_CALIBRATION_BARS, latest_probability, with_suggestion
 from .safety import ASSETS, safety_snapshot
+from .front_n_operational_domain_contract import (
+    build_runtime_decision_contract,
+    get_domain_authorization_matrix,
+    get_front_n_guardrails,
+)
 from .evolution import Evolution
 from .scanner import Scanner
 from .engine_pipeline import (
@@ -890,6 +895,37 @@ class Hub:
                 del buf[:-500]
         except Exception:
             decision["prospective_observation"] = None
+
+        src_ts_ms = int(frames[-1].open_time_ms) if frames else int(ts_ms)
+        rx_raw = int(getattr(frames[-1], "received_at_ms", ts_ms) or ts_ms) if frames else int(ts_ms)
+        avail_ts_ms = max(src_ts_ms, rx_raw)
+        dec_ts_ms = max(avail_ts_ms, int(ts_ms))
+        contract = build_runtime_decision_contract(
+            symbol=symbol,
+            timeframe=interval,
+            horizon=horizon,
+            data_source=str(candle_source or "LIVE_WS").upper(),
+            source_timestamp=src_ts_ms,
+            available_timestamp=avail_ts_ms,
+            decision_timestamp=dec_ts_ms,
+            requested_decision=final_dir,
+            now_ms=max(int(time.time() * 1000), dec_ts_ms),
+        )
+        for _field, _val in contract["operational_contract"].items():
+            decision[_field] = _val
+        decision["market_domain"] = contract["market_domain"]
+        decision["contract_type"] = contract["contract_type"]
+        decision["cost_status"] = contract["cost_status"]
+        decision["market_label"] = contract["market_label"]
+        decision["operational_contract"] = contract["operational_contract"]
+        decision["contract_valid"] = contract["contract_valid"]
+        decision["validation_errors"] = contract["validation_errors"]
+        decision["contract_block_reasons"] = contract["block_reasons"]
+        decision["signal"] = contract["decision"]
+        decision["approved"] = False
+        decision["real_orders"] = 0
+        decision["live_execution"] = False
+        decision["live_execution_status"] = "DISABLED"
         return decision
 
     def get_filter_monitor_report(self) -> dict:
@@ -1592,6 +1628,8 @@ class Hub:
             "traces": self.store.recent_traces(20),
             "session": self.store.current_session(),
             "interval": self.interval,
+            "domain_authorization_matrix": get_domain_authorization_matrix(),
+            "operational_guardrails": get_front_n_guardrails(),
             "limit": None
             if self.limit is None
             else {
@@ -1614,7 +1652,7 @@ class Hub:
         for symbol in ASSETS:
             row = dict((assets.get(symbol) or {}).get(interval) or {})
             if not row:
-                rows.append({
+                empty_row = {
                     "symbol": symbol,
                     "interval": interval,
                     "suggestion": "AGUARDAR",
@@ -1626,7 +1664,24 @@ class Hub:
                     "p_up": None,
                     "p_down": None,
                     "certified_signal": "AGUARDAR",
-                })
+                }
+                empty_contract = build_runtime_decision_contract(
+                    symbol=symbol,
+                    timeframe=interval,
+                    horizon=1,
+                    data_source="INDISPONIVEL",
+                    source_timestamp=now_ms,
+                    available_timestamp=now_ms,
+                    decision_timestamp=now_ms,
+                    requested_decision="AGUARDAR",
+                    now_ms=now_ms,
+                )
+                for _k, _v in empty_contract["operational_contract"].items():
+                    empty_row[_k] = _v
+                empty_row["market_label"] = empty_contract["market_label"]
+                empty_row["operational_contract"] = empty_contract["operational_contract"]
+                empty_row["reason"] = empty_contract["decision_reason"]
+                rows.append(empty_row)
                 continue
             key = (symbol, interval)
             live = self._live_p.get(key)
@@ -1663,6 +1718,28 @@ class Hub:
                 view["certified_signal"] = "AGUARDAR"
                 view["reason"] = "LIMITE DE ACERTIVIDADE COMPLETO — nenhum candidato sobreviveu ao holdout corrigido"
                 view["limit_verdict"] = self.limit.get("verdict")
+            row_ts = int(view.get("probability_as_of_ms") or now_ms)
+            if row_ts > now_ms:
+                row_ts = now_ms
+            row_contract = build_runtime_decision_contract(
+                symbol=symbol,
+                timeframe=interval,
+                horizon=1,
+                data_source=str(view.get("probability_source") or "HISTORICA"),
+                source_timestamp=row_ts,
+                available_timestamp=row_ts,
+                decision_timestamp=now_ms,
+                requested_decision=str(view.get("suggestion") or "AGUARDAR"),
+                now_ms=now_ms,
+            )
+            for _k, _v in row_contract["operational_contract"].items():
+                view[_k] = _v
+            view["market_label"] = row_contract["market_label"]
+            view["operational_contract"] = row_contract["operational_contract"]
+            view["suggestion"] = row_contract["decision"]
+            view["certified_signal"] = row_contract["decision"]
+            if not view.get("reason"):
+                view["reason"] = row_contract["decision_reason"]
             rows.append(view)
         result = {"interval": interval, "version": self.probabilities.get("version"), "rows": rows}
         self._prob_cache[cache_key] = (time.time(), result)
@@ -1728,6 +1805,25 @@ class Hub:
                 row["approved"] = False
                 row["block_reason"] = audit.get("primary_trigger")
                 row["abstention_reason"] = audit.get("primary_trigger")
+            st_ts = int(row.get("decided_at_ms") or now_ms)
+            st_ref = max(now_ms, st_ts)
+            st_contract = build_runtime_decision_contract(
+                symbol=str(row.get("symbol") or ""),
+                timeframe=str(row.get("interval") or row.get("timeframe") or "1m"),
+                horizon=int(row.get("horizon") or 1),
+                data_source=str(row.get("data_source") or row.get("provenance") or "XGLOBAL_OBSERVATION"),
+                source_timestamp=st_ts,
+                available_timestamp=st_ts,
+                decision_timestamp=st_ts,
+                requested_decision=str(row.get("signal") or "AGUARDAR"),
+                now_ms=st_ref,
+            )
+            for _k, _v in st_contract["operational_contract"].items():
+                row[_k] = _v
+            row["market_label"] = st_contract["market_label"]
+            row["operational_contract"] = st_contract["operational_contract"]
+            row["signal"] = st_contract["decision"]
+            row["approved"] = False
             row["real_orders"] = 0
             row["live_execution"] = False
             safe_stored.append(row)
