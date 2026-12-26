@@ -29,6 +29,8 @@ from .engine_pipeline import (
     evaluate_smart_abstention,
 )
 from .filter_monitor import build_filter_monitor_report, settle_due_filter_observations
+from .loss_analyzer import build_ex_ante_loss_risk_context
+from .meta_labeling import evaluate_meta_label
 from .prospective_observation import (
     HOLDOUT_STATUS,
     LIVE_COLLECTION_ENABLED,
@@ -419,15 +421,59 @@ class Hub:
             decision["sync_guard_audit"] = {"valid": True, "reason": "OK"}
 
         if candles_valid:
+            close_arr = np.array([float(c.close) for c in frames], dtype=float)
+            eff_as_of_ms = int(decided_at_ms) if decided_at_ms is not None else (int(frames[-1].open_time_ms) + bar_ms)
+            exp_hmm = None
+            exp_meta_score = None
+            exp_loss_ctx = None
+            try:
+                exp_hmm = compute_experimental_hmm_params(close_arr)
+            except Exception:
+                exp_hmm = None
+            try:
+                frames_by_tf = {interval: list(frames)}
+                for _tf in ("1m", "5m", "15m"):
+                    if _tf not in frames_by_tf and hasattr(self, "_frames"):
+                        _f = self._frames(symbol, _tf)
+                        if _f:
+                            frames_by_tf[_tf] = list(_f)
+                cand_dir = "CALL" if original_signal == "COMPRA" else ("PUT" if original_signal == "VENDA" else None)
+                meta_out = evaluate_meta_label(
+                    symbol=symbol,
+                    direction=cand_dir,
+                    frames_by_tf=frames_by_tf,
+                    primary_interval=interval,
+                    settled_trades=(),
+                    now_ms=eff_as_of_ms,
+                    primary_prob=prob_up,
+                    forming=None,
+                )
+                if isinstance(meta_out, dict) and meta_out.get("meta_label_score") is not None:
+                    exp_meta_score = float(meta_out["meta_label_score"])
+            except Exception:
+                exp_meta_score = None
+            try:
+                prior_obs = list(getattr(self, "_prospective_observations", None) or [])
+                exp_loss_ctx = build_ex_ante_loss_risk_context(
+                    prior_obs,
+                    symbol=symbol,
+                    timeframe=interval,
+                    now_ms=eff_as_of_ms,
+                )
+            except Exception:
+                exp_loss_ctx = None
+
             pipe = evaluate_integrated_engines(
                 timeframe=interval.upper() if interval.startswith(("1m", "5m", "15m")) is False else ("M" + interval[:-1]),
                 open_time_ms=np.array([int(c.open_time_ms) for c in frames], dtype=np.int64),
                 open_=np.array([float(c.open) for c in frames], dtype=float),
                 high=np.array([float(c.high) for c in frames], dtype=float),
                 low=np.array([float(c.low) for c in frames], dtype=float),
-                close=np.array([float(c.close) for c in frames], dtype=float),
+                close=close_arr,
                 ai_prob_up=prob_up,
                 min_prob_edge=0.0556,
+                hmm_params=exp_hmm,
+                meta_label_score=exp_meta_score,
                 m1_context=m1_context,
                 bar_ms=bar_ms,
                 candle_complete=True,
@@ -435,6 +481,8 @@ class Hub:
                 horizon=int(decision.get("horizon") or 1),
                 expected_value=ev80,
                 sync_guard_result=decision.get("sync_guard_audit"),
+                experimental_engines_enabled=True,
+                loss_risk_context=exp_loss_ctx,
             )
         else:
             pipe = {

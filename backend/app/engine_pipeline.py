@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from .hmm import classify_regime_label, forward_regime_matrix
+from .hmm import classify_regime_label, fit_hmm, forward_regime_matrix
 from .microstructure import MICROSTRUCTURE_NAMES, microstructure_matrix
 from .mtf_confluence import MTF_CONFLUENCE_NAMES, mtf_confluence_matrix
 from .signal_selector import classify_signal_state
@@ -237,6 +237,8 @@ def evaluate_integrated_engines(
     horizon_has_edge: bool | None = None,
     expected_value: float | None = None,
     sync_guard_result: Mapping[str, Any] | None = None,
+    experimental_engines_enabled: bool = False,
+    loss_risk_context: Mapping[str, Any] | None = None,
     decided_at_ms: int | None = None,
     due_at_ms: int | None = None,
 ) -> dict[str, Any]:
@@ -479,20 +481,81 @@ def evaluate_integrated_engines(
     } if len(micro) else {}
     trace["stages"]["4_price_action_microstructure"] = last_micro
 
-    # 7. Regime de mercado (HMM forward-only)
+    # 7. Regime de mercado (HMM forward-only, causal em candles fechados)
     regime_label = "UNKNOWN"
-    regime_info: dict[str, Any] = {"regime_label": regime_label}
-    if hmm_params is not None and len(close) >= 2:
-        reg = forward_regime_matrix(open_time_ms, close, hmm_params, bar_ms=bar_ms)
-        hv_p = float(reg[-1, 0]) if np.isfinite(reg[-1, 0]) else float("nan")
-        eff = float(reg[-1, 2]) if np.isfinite(reg[-1, 2]) else float("nan")
-        regime_label = classify_regime_label(hv_p, eff)
-        regime_info = {
-            "hmm_high_vol_prob": None if not math.isfinite(hv_p) else round(hv_p, 4),
-            "regime_trend_efficiency": None if not math.isfinite(eff) else round(eff, 4),
-            "regime_label": regime_label,
-        }
+    eff_hmm_params = hmm_params
+    hmm_experimental = False
+    if eff_hmm_params is None and experimental_engines_enabled and len(close) >= 31:
+        eff_hmm_params = compute_experimental_hmm_params(close)
+        hmm_experimental = eff_hmm_params is not None
+    regime_info: dict[str, Any] = {
+        "regime_label": regime_label,
+        "experimental": hmm_experimental,
+        "auto_approved": False,
+    }
+    if eff_hmm_params is not None and len(close) >= 2:
+        try:
+            reg = forward_regime_matrix(open_time_ms, close, eff_hmm_params, bar_ms=bar_ms)
+            hv_p = float(reg[-1, 0]) if np.isfinite(reg[-1, 0]) else float("nan")
+            eff = float(reg[-1, 2]) if np.isfinite(reg[-1, 2]) else float("nan")
+            regime_label = classify_regime_label(hv_p, eff)
+            regime_info = {
+                "hmm_high_vol_prob": None if not math.isfinite(hv_p) else round(hv_p, 4),
+                "regime_trend_efficiency": None if not math.isfinite(eff) else round(eff, 4),
+                "regime_label": regime_label,
+                "experimental": hmm_experimental,
+                "auto_approved": False,
+            }
+        except Exception:
+            trace["stages"]["7_market_regime_hmm"] = {
+                "regime_label": "UNKNOWN",
+                "error": "HMM_RUNTIME_FAIL_CLOSED",
+                "experimental": True,
+                "auto_approved": False,
+            }
+            return {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": "HMM_ENGINE_ERROR",
+                "signal_state": "DADOS_INSUFICIENTES",
+                "trace": trace,
+            }
     trace["stages"]["7_market_regime_hmm"] = regime_info
+
+    # 13. Contexto causal ex-ante de perdas (Ciclo 62/67 — somente observações já liquidadas)
+    if loss_risk_context is not None:
+        if not isinstance(loss_risk_context, Mapping) or loss_risk_context.get("causal_ex_ante") is False:
+            trace["stages"]["13_loss_analyzer"] = {
+                "valid": False,
+                "reason": "NON_CAUSAL_OR_INVALID_LOSS_CONTEXT",
+                "experimental": True,
+                "auto_approved": False,
+            }
+            return {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": "LOSS_RISK_CONTEXT_INVALID",
+                "signal_state": "DADOS_INSUFICIENTES",
+                "trace": trace,
+            }
+        trace["stages"]["13_loss_analyzer"] = {
+            "causal_ex_ante": True,
+            "experimental": True,
+            "auto_approved": False,
+            "prior_settled_count": int(loss_risk_context.get("prior_settled_count") or 0),
+            "recent_loss_rate": loss_risk_context.get("recent_loss_rate"),
+            "dominant_loss_category": loss_risk_context.get("dominant_loss_category"),
+            "block": bool(loss_risk_context.get("block", False)),
+            "reason": str(loss_risk_context.get("reason") or "OK"),
+        }
+        if bool(loss_risk_context.get("block", False)):
+            return {
+                "decision": "AGUARDAR",
+                "allow": False,
+                "reason": str(loss_risk_context.get("reason") or "EX_ANTE_LOSS_CLUSTER_VETO"),
+                "signal_state": "REGIME_DESFAVORAVEL",
+                "trace": trace,
+            }
 
     # 10. Calibração estratificada (opcional, ajustada exclusivamente no treino)
     prob = raw_prob
@@ -682,6 +745,8 @@ def evaluate_smart_abstention(
     coverage_ratio: float | None = None,
     min_coverage_ratio: float = 0.02,
     sync_guard_result: Mapping[str, Any] | None = None,
+    experimental_engines_enabled: bool = False,
+    loss_risk_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Avalia os 7 bloqueios inteligentes dos Ciclos 17 e 20 (fail-closed -> AGUARDAR, sem exceções)."""
     triggers: list[str] = []
@@ -937,3 +1002,56 @@ def diagnose_abstention_coverage(
         "coverage_collapse": collapse,
         "warning": "COVERAGE_COLLAPSE_ARTIFICIAL_WR_RISK" if collapse else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Ciclos 61–62 — Auditoria do Grafo dos 14 Motores e Integração Experimental
+# ---------------------------------------------------------------------------
+
+ENGINE_RUNTIME_MAP: dict[str, dict[str, Any]] = {
+    "1_trend": {"module": "backend/app/engine.py", "runtime_status": "CONNECTED_UPSTREAM", "causal": True, "influences_decision": True},
+    "2_momentum": {"module": "backend/app/engine.py", "runtime_status": "CONNECTED_UPSTREAM", "causal": True, "influences_decision": True},
+    "3_volatility_context": {"module": "backend/app/timeframe_guards.py", "runtime_status": "CONNECTED_PIPELINE", "causal": True, "influences_decision": True},
+    "4_price_action_microstructure": {"module": "backend/app/microstructure.py", "runtime_status": "CONNECTED_PIPELINE", "causal": True, "influences_decision": True},
+    "5_support_resistance": {"module": "backend/app/engine.py", "runtime_status": "CONNECTED_UPSTREAM", "causal": True, "influences_decision": True},
+    "6_pattern_recognition": {"module": "backend/app/market_pattern_engine.py", "runtime_status": "CONNECTED_BUNDLED_AND_EXPERIMENTAL", "causal": True, "influences_decision": True},
+    "7_market_regime_hmm": {"module": "backend/app/hmm.py", "runtime_status": "EXPERIMENTAL_RUNTIME_WIRED_C62", "causal": True, "influences_decision": True},
+    "8_ai_prediction": {"module": "backend/app/engine.py", "runtime_status": "CONNECTED_UPSTREAM", "causal": True, "influences_decision": True},
+    "9_meta_label": {"module": "backend/app/meta_labeling.py", "runtime_status": "EXPERIMENTAL_RUNTIME_WIRED_C62", "causal": True, "influences_decision": True},
+    "10_probability_calibration": {"module": "backend/app/stratified_calibration.py", "runtime_status": "CONNECTED_PIPELINE", "causal": True, "influences_decision": True},
+    "11_consensus_mtf": {"module": "backend/app/mtf_confluence.py", "runtime_status": "CONNECTED_PIPELINE", "causal": True, "influences_decision": True},
+    "12_risk_filter": {"module": "backend/app/engine_pipeline.py", "runtime_status": "CONNECTED_PIPELINE", "causal": True, "influences_decision": True},
+    "13_loss_analyzer": {"module": "backend/app/loss_analyzer.py", "runtime_status": "EX_POST_AND_EX_ANTE_EXPERIMENTAL_C62", "causal": True, "influences_decision": True},
+    "14_timeframe_guard": {"module": "backend/app/timeframe_guards.py", "runtime_status": "CONNECTED_PIPELINE", "causal": True, "influences_decision": True},
+}
+
+
+def audit_14_engine_graph() -> dict[str, Any]:
+    """Retorna o mapa completo de dependências e status runtime dos 14 motores (Ciclo 61)."""
+    connected = [k for k, v in ENGINE_RUNTIME_MAP.items() if "CONNECTED" in v["runtime_status"]]
+    experimental = [k for k, v in ENGINE_RUNTIME_MAP.items() if "EXPERIMENTAL" in v["runtime_status"]]
+    return {
+        "total_engines": len(ENGINE_DEPENDENCY_GRAPH),
+        "connected_core_count": len(connected),
+        "experimental_wired_count": len(experimental),
+        "dependencies": {k: list(v) for k, v in ENGINE_DEPENDENCY_GRAPH.items()},
+        "runtime_map": ENGINE_RUNTIME_MAP,
+    }
+
+
+def compute_experimental_hmm_params(close: np.ndarray, *, min_bars: int = 30) -> dict[str, Any] | None:
+    """Ajusta HMM causal estritamente sobre candles fechados anteriores close[:-1] (Ciclo 62).
+
+    Retorna None em caso de dados insuficientes ou erro (fail-closed).
+    """
+    try:
+        c = np.asarray(close, dtype=float)
+        if len(c) <= min_bars or not np.all(np.isfinite(c)):
+            return None
+        hist = c[:-1]
+        rets = np.diff(hist) / np.maximum(hist[:-1], 1e-12)
+        if len(rets) < min_bars - 1 or not np.all(np.isfinite(rets)):
+            return None
+        return fit_hmm(rets, n_iter=10, seed=0)
+    except Exception:
+        return None
