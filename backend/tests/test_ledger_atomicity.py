@@ -112,7 +112,7 @@ def test_experimental_settlement_rolls_back_trade_and_account_when_audit_fails(t
 
 
 def test_experimental_due_requires_exact_complete_integrity_checked_m1_close():
-    trade = {"opened_at_ms": 1_700_000_040_000, "horizon": 1, "interval": "5m"}
+    trade = {"symbol": "BTCUSDT.OTC", "opened_at_ms": 1_700_000_040_000, "horizon": 1, "interval": "5m"}
     due_open = trade["opened_at_ms"] + 300_000 - 60_000
     valid = Candle("BTCUSDT.OTC", "1m", due_open, 100, 101, 99, 101, 1, "LIVE_WS", due_open + 60_000)
     assert is_exact_due_candle(trade, valid) is True

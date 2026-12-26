@@ -31,7 +31,7 @@ def brier_score(prob: np.ndarray, y: np.ndarray) -> float | None:
         y = np.asarray(y, dtype=float)
     except (TypeError, ValueError, OverflowError):
         return None
-    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
+    if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape or len(prob) == 0:
         return None
     mask = (
         np.isfinite(prob)
@@ -40,9 +40,9 @@ def brier_score(prob: np.ndarray, y: np.ndarray) -> float | None:
         & np.isfinite(y)
         & np.isin(y, (0.0, 1.0))
     )
-    if not mask.any():
+    if not mask.all():
         return None
-    return float(np.mean((prob[mask] - y[mask]) ** 2))
+    return float(np.mean((prob - y) ** 2))
 
 
 def break_even(payout_profit_fraction: float) -> float:
@@ -236,10 +236,10 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
     x_cal, y_cal = x_cal[cal_valid], y_cal[cal_valid]
     if len(x_train) < 40 or len(np.unique(y_train)) < 2:
         return None
-    base = LogisticRegression(max_iter=400, C=2.0)
+    base = LogisticRegression(max_iter=400, alpha=0.5)
     try:
         base.fit(x_train, y_train.astype(int))
-        raw_cal = base.predict_proba(x_cal)[:, 1]
+        raw_cal = base.predict_proba(x_cal)[:, 1] if len(x_cal) > 0 else np.empty((0,), dtype=float)
     except (ValueError, TypeError, FloatingPointError, ArithmeticError):
         return None
 
@@ -273,7 +273,7 @@ def _fit_pair(x_train, y_train, x_cal, y_cal, method: str):
     if len(np.unique(y_cal)) < 2 or len(y_cal) < 20:
         return apply_raw
     try:
-        platt = LogisticRegression(max_iter=200, C=1.0)
+        platt = LogisticRegression(max_iter=200, alpha=1.0)
         platt.fit(raw_cal.reshape(-1, 1), y_cal.astype(int))
 
         def apply_platt(x):
@@ -375,6 +375,8 @@ def reliability(prob: np.ndarray, y: np.ndarray) -> list[dict]:
         return []
     if prob.ndim != 1 or y.ndim != 1 or prob.shape != y.shape:
         return []
+    if len(y) > 0 and np.any(np.isfinite(y) & ~np.isin(y, (0.0, 1.0))):
+        return []
     valid = (
         np.isfinite(prob)
         & (prob >= 0.0)
@@ -421,6 +423,14 @@ def suggestion_record(prob: np.ndarray, y: np.ndarray, tau: float) -> dict:
     valid = np.isfinite(prob) & (prob >= 0.0) & (prob <= 1.0)
     valid &= np.isfinite(y) & np.isin(y, (0.0, 1.0))
     valid &= np.isfinite(tau) and 0.5 < tau <= 1.0
+    if len(prob) > 0 and not valid.all():
+        return {
+            "n": 0,
+            "hits": 0,
+            "hit_rate": None,
+            "wilson95": None,
+            "threshold": tau if np.isfinite(tau) and 0.5 < tau <= 1.0 else None,
+        }
     side_up = prob >= tau
     side_down = prob <= (1.0 - tau)
     acted = valid & (side_up | side_down)
@@ -643,7 +653,7 @@ def latest_probability(times, open_, high, low, close, volume, method: str = "pl
     if len(close) < 80:
         return 0.5
     matrix = causal_matrix(times, open_, high, low, close, volume, bar_ms=bar_ms)
-    X = matrix[:, list(FEATURE_INDEX)]
+    X = matrix[:, list(FEATURE_INDEX)] if matrix.ndim == 2 and matrix.shape[1] > max(FEATURE_INDEX) else matrix
     y = _labels_on_contiguous_bars(times, close, HORIZON, bar_ms)
     return calibrated_at(X, y, len(close) - 1, method)
 

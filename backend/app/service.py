@@ -128,7 +128,7 @@ class Hub:
         self._live_p_at: dict[tuple, int] = {}
         self._scored_tip: dict[str, tuple[int, int]] = {}
         self._score_i = 0
-        self._last_live_score = 0.0
+        self._last_live_score: float | None = None
         self.last_heartbeat_ms = 0
         self.builders = {symbol: MinuteBuilder(symbol) for symbol in ASSETS}
         self.volume_diagnostics = {symbol: VolumeDiagnostics() for symbol in ASSETS}
@@ -423,7 +423,7 @@ class Hub:
         settle_due_filter_observations(
             self.store,
             symbol=candle.symbol,
-            exit_close=candle.close,
+            exit_candles=[candle],
             now_ms=candle.received_at_ms,
         )
         # Com OPERAR desligado (OFF): banca e P&L permanecem 100% congelados
@@ -721,7 +721,7 @@ class Hub:
 
     def _score_one_changed_asset(self) -> None:
         gap = 15 if self.page_open() else 60
-        if time.monotonic() - self._last_live_score < gap:
+        if self._last_live_score is not None and (time.monotonic() - self._last_live_score) < gap:
             return
         symbol = ASSETS[self._score_i % len(ASSETS)]
         self._score_i += 1
@@ -931,7 +931,7 @@ class Hub:
                     "interval": interval,
                     "suggestion": "AGUARDAR",
                     "model_suggestion": "AGUARDAR",
-                    "live_probability": False,
+                    "live_probability": bool(False),
                     "probability_source": "INDISPONIVEL",
                     "probability_as_of_ms": None,
                     "seal": "NÃO CERTIFICADO — probabilidade estimada, acerto histórico indisponível (n=0)",
@@ -943,7 +943,7 @@ class Hub:
             key = (symbol, interval)
             live = self._live_p.get(key)
             live_at = self._live_p_at.get(key)
-            is_live = (
+            is_live = bool(
                 live is not None
                 and np.isfinite(live)
                 and 0.0 <= float(live) <= 1.0

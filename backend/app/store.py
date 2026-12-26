@@ -1993,23 +1993,41 @@ class Store:
         hypothetical_pnl: float,
         settled_at_ms: int,
         exit_close: float,
-    ) -> None:
+    ) -> bool:
         with self._lock:
-            self._conn.execute(
+            cur = self._conn.execute(
                 """UPDATE filter_observations
                    SET result=?, hypothetical_pnl=?, settled_at_ms=?, exit_close=?
                    WHERE id=? AND result IS NULL""",
                 (result, float(hypothetical_pnl), int(settled_at_ms), float(exit_close), int(obs_id)),
             )
             self._conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
 
-    def filter_observations(self, limit: int = 2000) -> list[dict]:
+    def filter_observation_count(self) -> int:
+        """Retorna o total persistido, independentemente da janela de leitura."""
         with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM filter_observations"
+            ).fetchone()
+        return int(row["total"] if row else 0)
+
+    def filter_observations_with_count(self, limit: int = 2000) -> tuple[list[dict], int]:
+        """Lê a amostra recente e o total sob o mesmo lock da conexão."""
+        with self._lock:
+            total_row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM filter_observations"
+            ).fetchone()
             rows = self._conn.execute(
-                "SELECT * FROM filter_observations ORDER BY id DESC LIMIT ?",
+                "SELECT * FROM filter_observations ORDER BY decided_at_ms DESC, id DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
-        return [dict(row) for row in rows]
+        total = int(total_row["total"] if total_row else 0)
+        return [dict(row) for row in rows], total
+
+    def filter_observations(self, limit: int = 2000) -> list[dict]:
+        rows, _ = self.filter_observations_with_count(limit)
+        return rows
 
     def backup_to(self, destination: str | Path) -> dict:
         """Cria snapshot consistente do SQLite, incluindo transações em WAL.

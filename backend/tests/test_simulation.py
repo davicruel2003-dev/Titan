@@ -46,12 +46,13 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
         fresh=True,
         source="LIVE_WS",
         entry_close=100.0,
-        now_ms=1_700_000_000_000,
+        now_ms=1_700_000_040_000,
         interval="1m",
         horizon=1,
         complete=True,
         has_live_probability=True,
         integrity_ok=True,
+        candle_open_time_ms=1_699_999_980_000,
     )
     auto.on_candle(
         symbol="BTCUSDT.OTC",
@@ -61,10 +62,10 @@ def test_settled_auto_trade_replay_uses_the_real_close(tmp_path):
         fresh=True,
         source="LIVE_WS",
         entry_close=110.0,
-        now_ms=1_700_000_060_000,
+        now_ms=1_700_000_100_000,
         has_live_probability=True,
         integrity_ok=True,
-        candle_open_time_ms=(1_700_000_000_000 // 60_000) * 60_000,
+        candle_open_time_ms=1_700_000_040_000,
     )
     report = build_simulation(store, 0.80, {"assets": {}})
     book = report["auto"]

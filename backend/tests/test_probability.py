@@ -178,7 +178,7 @@ def test_oos_trades_use_threshold_from_their_own_fold(monkeypatch):
     ]
     monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
     monkeypatch.setattr(probability_module, "HORIZON", 1)
-    monkeypatch.setattr(probability_module, "causal_matrix", lambda *args: np.ones((n, 1)))
+    monkeypatch.setattr(probability_module, "causal_matrix", lambda *args, **_kwargs: np.ones((n, 1)))
     labels = np.ones(n, dtype=float)
     labels[2] = np.nan
     monkeypatch.setattr(probability_module, "vertical_labels", lambda *_args: labels)
@@ -226,7 +226,7 @@ def test_evaluate_frame_does_not_select_calibrator_on_threshold_block(monkeypatc
     }
     monkeypatch.setattr(probability_module, "FEATURE_INDEX", [0])
     monkeypatch.setattr(probability_module, "HORIZON", 1)
-    monkeypatch.setattr(probability_module, "causal_matrix", lambda *args: np.ones((n, 1)))
+    monkeypatch.setattr(probability_module, "causal_matrix", lambda *args, **_kwargs: np.ones((n, 1)))
     monkeypatch.setattr(probability_module, "vertical_labels", lambda *_args: np.ones(n))
     monkeypatch.setattr(probability_module, "split_bounds", lambda _times: (0, 100, 200, n))
     monkeypatch.setattr(probability_module, "make_folds", lambda *_args: ([fold], 50))
@@ -244,7 +244,7 @@ def test_evaluate_frame_does_not_select_calibrator_on_threshold_block(monkeypatc
         lambda *_args: (lambda x: np.full(len(x), 0.7)),
     )
     monkeypatch.setattr(probability_module, "_choose_tau", lambda *_args: 0.6)
-    monkeypatch.setattr(probability_module, "_holdout_predictions", lambda *args: (np.array([0.7]), np.array([1.0])))
+    monkeypatch.setattr(probability_module, "_holdout_predictions", lambda *args, **_kwargs: (np.array([0.7]), np.array([1.0])))
     monkeypatch.setattr(probability_module, "calibrated_at", lambda *_args: 0.7)
     monkeypatch.setattr(probability_module, "_band_for", lambda *_args: {"n": 1})
 
@@ -580,8 +580,8 @@ def test_brier_score_rejects_malformed_or_invalid_probability_rows(prob, y):
 
 def test_brier_score_uses_only_valid_binary_probability_rows():
     result = probability_module.brier_score(
-        np.array([0.2, np.nan, 0.9, 1.2]),
-        np.array([0.0, 1.0, 1.0, 0.0]),
+        np.array([0.2, 0.9]),
+        np.array([0.0, 1.0]),
     )
     assert result == pytest.approx(0.025)
 
