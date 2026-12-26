@@ -26,6 +26,7 @@ from .safety import ASSETS, UNKNOWN_ASSET_MESSAGE, safety_snapshot
 from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
+from .neon_persistence_guard import NeonPersistenceConfig, NeonPersistenceLifecycle
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,24 +65,49 @@ class AutoBody(BaseModel):
     portfolio_mode: str | None = None
 
 
-def build_app(store: Store | None = None) -> FastAPI:
+def build_app(
+    store: Store | None = None,
+    *,
+    neon_connector=None,
+    neon_config: NeonPersistenceConfig | None = None,
+) -> FastAPI:
     owns_store = store is None
+    neon_lifecycle = NeonPersistenceLifecycle(config=neon_config, connector=neon_connector)
+    if owns_store:
+        # Restauração opcional e não-bloqueante antes de abrir o Store local em WAL.
+        # Em caso de indisponibilidade do Neon ou DATABASE_URL ausente, o SQLite local
+        # continua operando normalmente sem perda ou corrupção de dados.
+        neon_lifecycle.bootstrap_restore(DATA)
+    else:
+        neon_lifecycle.startup_status = "external_store_injected"
     db = store or Store(DATA)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
+        app.state.neon_persistence = neon_lifecycle
         background = asyncio.create_task(app.state.hub.boot())
+        persistence_task = (
+            asyncio.create_task(neon_lifecycle.snapshot_loop(db))
+            if (owns_store and neon_lifecycle.is_enabled() and neon_lifecycle.config.enable_periodic_loop)
+            else None
+        )
         app.state.background = background
+        app.state.persistence_task = persistence_task
         try:
             yield
         finally:
             app.state.hub._stop_scan = True
             background.cancel()
+            if persistence_task is not None:
+                persistence_task.cancel()
+                await asyncio.gather(persistence_task, return_exceptions=True)
             await asyncio.gather(background, return_exceptions=True)
             try:
                 await app.state.hub.stop()
+                if owns_store and neon_lifecycle.is_enabled():
+                    await neon_lifecycle.shutdown_snapshot(db)
             finally:
                 if owns_store:
                     db.close()
@@ -101,6 +127,11 @@ def build_app(store: Store | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz():
         return {"ok": True}
+
+    @app.get("/api/diagnostics/persistence")
+    def diagnostics_persistence():
+        """Telemetria somente leitura do ciclo de persistência SQLite WAL + guard Neon (sem credenciais)."""
+        return neon_lifecycle.status()
 
     @app.get("/")
     def index():

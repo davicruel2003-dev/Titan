@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .auto_paper import AutoPaper
+from .candle_quality_gate import evaluate_candle_quality_gate
 from .candles import Candle, MinuteBuilder, aggregate, check_integrity, has_contiguous_tail, has_live_contiguous_tail, session_day
 from .engine import decide
 from .experimental import ExperimentalLedger, is_exact_due_candle
@@ -46,8 +47,303 @@ from .volume_diagnostics import VolumeDiagnostics
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
 KEEPALIVE_S = 600
-CANDLE_BACKFILL_TIMEOUT_S = 8.0
+CANDLE_BACKFILL_TIMEOUT_S = 20.0
 CANDLE_BACKFILL_COOLDOWN_S = 30.0
+CANDLE_BACKFILL_WINDOW_MS = 6 * 3_600_000
+CANDLE_BACKFILL_MAX_BARS_PER_WINDOW = 360
+CANDLE_BACKFILL_MAX_WINDOWS = 64
+
+_INTERVAL_ALIASES: dict[str, str] = {
+    "1m": "1m",
+    "m1": "1m",
+    "5m": "5m",
+    "m5": "5m",
+    "15m": "15m",
+    "m15": "15m",
+    "30m": "30m",
+    "m30": "30m",
+    "1h": "1h",
+    "h1": "1h",
+}
+
+
+def normalize_candle_interval(interval: str) -> str:
+    """Normaliza timeframes suportados (M1/M5/M15/M30/H1 e 1m/5m/15m/30m/1h)."""
+    key = str(interval or "").strip().lower()
+    canonical = _INTERVAL_ALIASES.get(key)
+    if canonical is None or canonical not in INTERVAL_MS:
+        raise ValueError(f"intervalo inválido para candles: {interval!r}")
+    return canonical
+
+
+def _is_valid_candle_ohlc(candle: Any) -> bool:
+    """Valida integridade OHLCV finita e consistência estrutural sem fabricar substituições."""
+    try:
+        o = float(candle.open)
+        h = float(candle.high)
+        lo = float(candle.low)
+        c = float(candle.close)
+        v = float(getattr(candle, "volume", 0.0))
+    except (AttributeError, TypeError, ValueError):
+        return False
+    vals = (o, h, lo, c, v)
+    if any(not np.isfinite(x) for x in vals):
+        return False
+    if min(o, h, lo, c) <= 0.0 or v < 0.0:
+        return False
+    if lo > min(o, c) or h < max(o, c) or lo > h:
+        return False
+    if isinstance(candle, Candle):
+        checked = check_integrity(candle, now_ms=candle.received_at_ms if candle.complete else None)
+        if not checked.integrity_ok:
+            return False
+    return True
+
+
+async def fetch_candles_windowed(
+    client,
+    symbol: str,
+    interval: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    window_bars: int = CANDLE_BACKFILL_MAX_BARS_PER_WINDOW,
+    max_windows: int = CANDLE_BACKFILL_MAX_WINDOWS,
+    window_timeout_s: float | None = CANDLE_BACKFILL_TIMEOUT_S,
+    strict_ohlc: bool = True,
+) -> list[Candle]:
+    """Busca histórico em janelas semiabertas abaixo do limite usual de 500 candles da API.
+
+    Portado seletivamente da PR #38 com validações de timeframes M1–H1, limite de janelas,
+    timeout limitado por janela, deduplicação determinística e rejeição de OHLC inválido
+    sem nunca preencher lacunas com dados sintéticos (SYNTHETIC_DATA=PROHIBITED).
+    """
+    canonical = normalize_candle_interval(interval)
+    bar_ms = INTERVAL_MS[canonical]
+    end = int(end_ms)
+    start = ((int(start_ms) + bar_ms - 1) // bar_ms) * bar_ms
+    if end <= start:
+        return []
+
+    bars_per_window = max(1, int(window_bars))
+    window_span_ms = bars_per_window * bar_ms
+    window_limit = max(1, int(max_windows))
+    planned_windows = (end - start + window_span_ms - 1) // window_span_ms
+    if planned_windows > window_limit:
+        raise ValueError(
+            f"janela de paginação excede o limite seguro ({planned_windows} > {window_limit})"
+        )
+
+    collected: dict[int, Candle] = {}
+    cursor = start
+    while cursor < end:
+        window_end = min(cursor + window_span_ms, end)
+        coro = fetch_candles(client, symbol, canonical, cursor, window_end)
+        batch = (
+            await asyncio.wait_for(coro, timeout=float(window_timeout_s))
+            if window_timeout_s is not None
+            else await coro
+        )
+        if not batch:
+            cursor = window_end
+            continue
+        for candle in batch:
+            opened = int(candle.open_time_ms)
+            if not (cursor <= opened < window_end):
+                continue
+            if (opened - start) % bar_ms != 0:
+                continue
+            if strict_ohlc and not _is_valid_candle_ohlc(candle):
+                continue
+            # Deduplicação determinística (idempotente): mantém primeiro candle completo/válido
+            existing = collected.get(opened)
+            if existing is None:
+                collected[opened] = candle
+            elif (not getattr(existing, "complete", True)) and getattr(candle, "complete", False):
+                collected[opened] = candle
+        cursor = window_end
+    return [collected[key] for key in sorted(collected)]
+
+
+def candle_window_coverage(
+    candles,
+    interval: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    min_bars: int | None = None,
+) -> dict:
+    """Quantifica a cobertura real do backfill sem preencher lacunas artificialmente.
+
+    Qualquer insuficiência, lacuna, OHLC inválido ou candle incompleto resulta em
+    coverage_complete=False e decision='AGUARDAR' (fail-closed).
+    """
+    canonical = normalize_candle_interval(interval)
+    bar_ms = INTERVAL_MS[canonical]
+    start = int(start_ms)
+    end = int(end_ms)
+    first_expected = ((start + bar_ms - 1) // bar_ms) * bar_ms
+    last_expected = (end // bar_ms) * bar_ms - bar_ms
+    expected_count = max(0, (last_expected - first_expected) // bar_ms + 1)
+
+    seen_ts: set[int] = set()
+    valid_ts: set[int] = set()
+    duplicate_count = 0
+    out_of_order_count = 0
+    invalid_ohlc_count = 0
+    incomplete_count = 0
+    prev_raw_ts: int | None = None
+
+    for candle in candles:
+        opened = int(candle.open_time_ms)
+        if not (first_expected <= opened <= last_expected):
+            continue
+        if (opened - first_expected) % bar_ms != 0:
+            continue
+        if prev_raw_ts is not None and opened < prev_raw_ts:
+            out_of_order_count += 1
+        prev_raw_ts = opened
+
+        if opened in seen_ts:
+            duplicate_count += 1
+        seen_ts.add(opened)
+
+        if not _is_valid_candle_ohlc(candle):
+            invalid_ohlc_count += 1
+            continue
+        if not getattr(candle, "complete", True) or not getattr(candle, "integrity_ok", True):
+            incomplete_count += 1
+            continue
+        valid_ts.add(opened)
+
+    timestamps = sorted(valid_ts)
+    covered_count = len(timestamps)
+    missing_count = max(0, expected_count - covered_count)
+    leading_missing = (
+        (timestamps[0] - first_expected) // bar_ms if timestamps else expected_count
+    )
+    trailing_missing = (
+        (last_expected - timestamps[-1]) // bar_ms if timestamps else 0
+    )
+    interior_missing = max(0, missing_count - leading_missing - trailing_missing)
+
+    gap_ranges: list[dict[str, int]] = []
+    if expected_count > 0:
+        if not timestamps:
+            gap_ranges.append(
+                {
+                    "start_ms": first_expected,
+                    "end_ms": last_expected,
+                    "missing_bars": expected_count,
+                }
+            )
+        else:
+            if leading_missing > 0:
+                gap_ranges.append(
+                    {
+                        "start_ms": first_expected,
+                        "end_ms": timestamps[0] - bar_ms,
+                        "missing_bars": leading_missing,
+                    }
+                )
+            for previous, current in zip(timestamps, timestamps[1:]):
+                gap_bars = (current - previous) // bar_ms - 1
+                if gap_bars > 0:
+                    gap_ranges.append(
+                        {
+                            "start_ms": previous + bar_ms,
+                            "end_ms": current - bar_ms,
+                            "missing_bars": gap_bars,
+                        }
+                    )
+            if trailing_missing > 0:
+                gap_ranges.append(
+                    {
+                        "start_ms": timestamps[-1] + bar_ms,
+                        "end_ms": last_expected,
+                        "missing_bars": trailing_missing,
+                    }
+                )
+
+    missing_runs = [g["missing_bars"] for g in gap_ranges]
+    tail_contiguous = bool(expected_count > 0 and timestamps and timestamps[-1] == last_expected)
+
+    gate_reasons: list[str] = []
+    if expected_count == 0:
+        gate_reasons.append("EMPTY_WINDOW")
+    if missing_count > 0:
+        gate_reasons.append("INCOMPLETE_COVERAGE")
+    if interior_missing > 0:
+        gate_reasons.append("TEMPORAL_GAP")
+    if invalid_ohlc_count > 0:
+        gate_reasons.append("INVALID_OHLC")
+    if incomplete_count > 0:
+        gate_reasons.append("INCOMPLETE_CANDLE")
+    if min_bars is not None and covered_count < int(min_bars):
+        gate_reasons.append("INSUFFICIENT_CANDLES")
+    if expected_count > 0 and not tail_contiguous:
+        gate_reasons.append("TAIL_NOT_CONTIGUOUS")
+
+    coverage_complete = len(gate_reasons) == 0
+    return {
+        "interval": canonical,
+        "expected_count": expected_count,
+        "covered_count": covered_count,
+        "missing_count": missing_count,
+        "coverage_percent": round(100.0 * covered_count / expected_count, 2) if expected_count else 0.0,
+        "leading_missing_count": leading_missing,
+        "interior_missing_count": interior_missing,
+        "trailing_missing_count": trailing_missing,
+        "max_missing_run": max(missing_runs, default=0),
+        "tail_contiguous": tail_contiguous,
+        "first_expected_open_ms": first_expected if expected_count else None,
+        "last_expected_open_ms": last_expected if expected_count else None,
+        "first_fetched_open_ms": timestamps[0] if timestamps else None,
+        "last_fetched_open_ms": timestamps[-1] if timestamps else None,
+        "invalid_ohlc_count": invalid_ohlc_count,
+        "incomplete_count": incomplete_count,
+        "duplicate_count": duplicate_count,
+        "out_of_order_count": out_of_order_count,
+        "gap_ranges": gap_ranges,
+        "coverage_complete": coverage_complete,
+        "decision": "OK" if coverage_complete else "AGUARDAR",
+        "gate_reasons": tuple(gate_reasons),
+    }
+
+
+def evaluate_windowed_candle_coverage(
+    candles,
+    *,
+    symbol: str,
+    interval: str,
+    start_ms: int,
+    end_ms: int,
+    min_bars: int = 1,
+    now_ms: int | None = None,
+    check_mtf: bool = False,
+) -> dict:
+    """Combina candle_window_coverage com evaluate_candle_quality_gate em modo fail-closed (AGUARDAR)."""
+    canonical = normalize_candle_interval(interval)
+    coverage = candle_window_coverage(candles, canonical, start_ms, end_ms, min_bars=min_bars)
+    quality = evaluate_candle_quality_gate(
+        candles,
+        symbol=symbol,
+        interval=canonical,
+        min_bars=min_bars,
+        now_ms=now_ms,
+        check_mtf=check_mtf,
+    )
+    allowed = bool(coverage["coverage_complete"] and quality.allowed)
+    reasons = tuple(dict.fromkeys([*coverage["gate_reasons"], *quality.reasons]))
+    return {
+        "symbol": symbol,
+        "interval": canonical,
+        "allowed": allowed,
+        "decision": "OK" if allowed else "AGUARDAR",
+        "reasons": reasons,
+        "coverage": coverage,
+        "quality_gate": quality.to_dict(),
+    }
 
 
 def is_valid_paper_settlement_candle(candle: Candle) -> bool:
@@ -918,17 +1214,26 @@ class Hub:
         async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
             for symbol in ASSETS:
                 try:
-                    candles = await fetch_candles(client, symbol, "1m", start, now)
+                    candles = await fetch_candles_windowed(client, symbol, "1m", start, now)
                     inserted = await asyncio.to_thread(self._store_candles, candles)
                 except Exception as exc:
                     errors += 1
                     self._audit_safely("startup_backfill_error", {"symbol": symbol, "error": type(exc).__name__})
                     continue
+                coverage = candle_window_coverage(candles, "1m", start, now)
                 fetched_total += len(candles)
                 inserted_total += inserted
                 self._audit_safely(
                     "startup_backfill_symbol_completed",
-                    {"symbol": symbol, "fetched_count": len(candles), "inserted_count": inserted},
+                    {
+                        "symbol": symbol,
+                        "fetched_count": len(candles),
+                        "inserted_count": inserted,
+                        "coverage_percent": coverage["coverage_percent"],
+                        "missing_count": coverage["missing_count"],
+                        "coverage_complete": coverage["coverage_complete"],
+                        "decision": coverage["decision"],
+                    },
                 )
         self._audit_safely(
             "startup_backfill_completed",
@@ -1028,9 +1333,10 @@ class Hub:
                 timeout=CANDLE_BACKFILL_TIMEOUT_S,
             ) as client:
                 candles = await asyncio.wait_for(
-                    fetch_candles(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
+                    fetch_candles_windowed(client, symbol, "1m", start, now), timeout=CANDLE_BACKFILL_TIMEOUT_S
                 )
             fetched = len(candles)
+            coverage = candle_window_coverage(candles, "1m", start, now)
             inserted = await asyncio.to_thread(self._store_candles, candles)
             tail = self.store.recent_candles(symbol, "1m", 120)
             tail_contiguous = (
@@ -1054,6 +1360,10 @@ class Hub:
                     "tail_contiguous": tail_contiguous,
                     "tail_first_open_ms": int(tail[0]["open_time_ms"]) if tail else None,
                     "tail_last_open_ms": int(tail[-1]["open_time_ms"]) if tail else None,
+                    "coverage_percent": coverage["coverage_percent"],
+                    "missing_count": coverage["missing_count"],
+                    "coverage_complete": coverage["coverage_complete"],
+                    "decision": coverage["decision"],
                 },
             )
         except Exception as exc:
