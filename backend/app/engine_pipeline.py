@@ -1,21 +1,24 @@
-"""Pipeline integrado e rastreável dos 14 motores do TITAN VISION AI (Ciclo 2).
+"""Pipeline integrado e rastreável dos 14 motores do TITAN VISION AI (Ciclos 2 e 3).
 
 Constrói uma análise causal com dependências explícitas (sem votação artificial):
 - Volatilidade atua exclusivamente como contexto/filtro quando não fornece evidência direcional.
-- Cada estágio registra sua entrada, saída e motivo em `EngineTrace` auditável.
+- Integra Cross-Asset causal, Meta-Labeling, Calibração Estratificada e Seletor de 8 Estados.
+- Cada estágio registra sua entrada, saída e motivo em `trace` auditável.
 - Erros ou dados inválidos/incompletos nunca são convertidos em sinal positivo (fail-closed -> AGUARDAR).
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 
 from .hmm import classify_regime_label, forward_regime_matrix
 from .microstructure import MICROSTRUCTURE_NAMES, microstructure_matrix
 from .mtf_confluence import MTF_CONFLUENCE_NAMES, mtf_confluence_matrix
+from .signal_selector import classify_signal_state
+from .stratified_calibration import StratifiedPlattCalibrator
 from .timeframe_guards import evaluate_timeframe_guard, volatility_context
 
 ENGINE_DEPENDENCY_GRAPH: dict[str, tuple[str, ...]] = {
@@ -29,11 +32,11 @@ ENGINE_DEPENDENCY_GRAPH: dict[str, tuple[str, ...]] = {
     "8_ai_prediction": (
         "1_trend", "2_momentum", "3_volatility_context",
         "4_price_action_microstructure", "5_support_resistance",
-        "6_pattern_recognition", "7_market_regime_hmm",
+        "6_pattern_recognition", "7_market_regime_hmm", "cross_asset_context",
     ),
-    "9_meta_label": ("8_ai_prediction", "7_market_regime_hmm"),
-    "10_probability_calibration": ("8_ai_prediction",),
-    "11_consensus_mtf": ("1_trend", "10_probability_calibration"),
+    "9_meta_label": ("8_ai_prediction", "7_market_regime_hmm", "4_price_action_microstructure", "cross_asset_context"),
+    "10_probability_calibration": ("8_ai_prediction", "7_market_regime_hmm"),
+    "11_consensus_mtf": ("1_trend", "10_probability_calibration", "cross_asset_context"),
     "12_risk_filter": ("3_volatility_context", "7_market_regime_hmm", "9_meta_label", "11_consensus_mtf"),
     "13_loss_analyzer": ("recorded_observations",),
     "14_timeframe_guard": ("candles", "3_volatility_context", "12_risk_filter"),
@@ -56,22 +59,52 @@ def evaluate_integrated_engines(
     bar_ms: int = 60_000,
     candle_complete: bool = True,
     feed_delay_ms: int = 0,
+    cross_asset_info: Mapping[str, float | None] | None = None,
+    stratified_calibrator: StratifiedPlattCalibrator | None = None,
+    stratum_key: str | None = None,
+    max_delay_ms: int = 10_000,
 ) -> dict[str, Any]:
-    """Executa avaliação integrada dos motores com trilha explícita e fail-closed."""
+    """Executa avaliação integrada dos 14 motores com trilha explícita e fail-closed."""
     trace: dict[str, Any] = {
         "timeframe": timeframe,
         "dependencies": ENGINE_DEPENDENCY_GRAPH,
         "stages": {},
     }
 
-    # Fail-closed em probabilidade inválida ou candle incompleto
+    # Fail-closed em candle incompleto, atraso severo ou probabilidade inválida
     if not candle_complete:
-        return {"decision": "AGUARDAR", "allow": False, "reason": "CANDLE_INCOMPLETE", "trace": trace}
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "CANDLE_INCOMPLETE",
+            "signal_state": "CANDLE_INCOMPLETO",
+            "trace": trace,
+        }
+    if int(feed_delay_ms) > int(max_delay_ms):
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "FEED_DELAY_EXCEEDED",
+            "signal_state": "DADOS_ATRASADOS",
+            "trace": trace,
+        }
     if ai_prob_up is None or isinstance(ai_prob_up, bool) or not math.isfinite(float(ai_prob_up)):
-        return {"decision": "AGUARDAR", "allow": False, "reason": "INVALID_AI_PROBABILITY", "trace": trace}
-    prob = float(ai_prob_up)
-    if prob < 0.0 or prob > 1.0:
-        return {"decision": "AGUARDAR", "allow": False, "reason": "PROBABILITY_OUT_OF_RANGE", "trace": trace}
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INVALID_AI_PROBABILITY",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
+    raw_prob = float(ai_prob_up)
+    if raw_prob < 0.0 or raw_prob > 1.0:
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "PROBABILITY_OUT_OF_RANGE",
+            "signal_state": "DADOS_INSUFICIENTES",
+            "trace": trace,
+        }
 
     bars = [
         {
@@ -113,7 +146,15 @@ def evaluate_integrated_engines(
         }
     trace["stages"]["7_market_regime_hmm"] = regime_info
 
-    # 11. Confluência MTF causal (se histórico M1 fornecido)
+    # 10. Calibração estratificada (opcional, ajustada exclusivamente no treino)
+    prob = raw_prob
+    if stratified_calibrator is not None:
+        key = stratum_key if stratum_key is not None else f"{timeframe}|{regime_label}"
+        cal_arr = stratified_calibrator.predict(np.array([raw_prob], dtype=float), strata=[key])
+        if len(cal_arr) == 1 and np.isfinite(cal_arr[0]):
+            prob = float(cal_arr[0])
+
+    # 11. Confluência MTF causal (se histórico M1 fornecido) + contexto Cross-Asset
     mtf_info: dict[str, Any] = {}
     if m1_context is not None:
         mtf_mat = mtf_confluence_matrix(
@@ -132,30 +173,53 @@ def evaluate_integrated_engines(
                 for idx, name in enumerate(MTF_CONFLUENCE_NAMES)
             }
     trace["stages"]["11_consensus_mtf"] = mtf_info
+    ca_clean = {
+        str(k): (None if v is None or not math.isfinite(float(v)) else round(float(v), 6))
+        for k, v in (cross_asset_info or {}).items()
+    }
+    trace["stages"]["cross_asset_context"] = ca_clean
 
     # Direção proposta pela probabilidade calibrada (exige margem mínima acima de 0.50)
     edge = abs(prob - 0.5)
     if edge < float(min_prob_edge):
-        trace["stages"]["10_probability_calibration"] = {"prob_up": round(prob, 4), "edge": round(edge, 4), "passed": False}
-        return {"decision": "AGUARDAR", "allow": False, "reason": "INSUFFICIENT_CALIBRATED_EDGE", "trace": trace}
+        trace["stages"]["10_probability_calibration"] = {"prob_up": round(prob, 4), "raw_prob_up": round(raw_prob, 4), "edge": round(edge, 4), "passed": False}
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "INSUFFICIENT_CALIBRATED_EDGE",
+            "signal_state": "OPORTUNIDADE_FRACA",
+            "trace": trace,
+        }
 
     direction = "COMPRA" if prob > 0.5 else "VENDA"
-    trace["stages"]["10_probability_calibration"] = {"prob_up": round(prob, 4), "edge": round(edge, 4), "direction": direction, "passed": True}
+    trace["stages"]["10_probability_calibration"] = {"prob_up": round(prob, 4), "raw_prob_up": round(raw_prob, 4), "edge": round(edge, 4), "direction": direction, "passed": True}
 
-    # 9 & 12. Filtro de Meta-Label e Risco (falso rompimento / volatilidade / divergência MTF)
+    # 9 & 12. Filtro de Meta-Label e Risco (falso rompimento / volatilidade / divergência MTF / Cross-Asset)
     if meta_label_score is not None and math.isfinite(float(meta_label_score)) and float(meta_label_score) < 0.55:
         trace["stages"]["9_meta_label"] = {"score": round(float(meta_label_score), 4), "passed": False}
-        return {"decision": "AGUARDAR", "allow": False, "reason": "META_LABEL_VETO", "trace": trace}
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": "META_LABEL_VETO",
+            "signal_state": "MOVIMENTO_SEM_CONFIRMACAO",
+            "trace": trace,
+        }
+    if meta_label_score is not None and math.isfinite(float(meta_label_score)):
+        trace["stages"]["9_meta_label"] = {"score": round(float(meta_label_score), 4), "passed": True}
 
     if direction == "COMPRA" and last_micro.get("false_breakout_up") == 1.0:
-        return {"decision": "AGUARDAR", "allow": False, "reason": "FALSE_BREAKOUT_UP_VETO", "trace": trace}
+        return {"decision": "AGUARDAR", "allow": False, "reason": "FALSE_BREAKOUT_UP_VETO", "signal_state": "SINAL_CONTRADITORIO", "trace": trace}
     if direction == "VENDA" and last_micro.get("false_breakout_down") == 1.0:
-        return {"decision": "AGUARDAR", "allow": False, "reason": "FALSE_BREAKOUT_DOWN_VETO", "trace": trace}
+        return {"decision": "AGUARDAR", "allow": False, "reason": "FALSE_BREAKOUT_DOWN_VETO", "signal_state": "SINAL_CONTRADITORIO", "trace": trace}
 
     mtf_conf = mtf_info.get("mtf_confluence_score")
     if mtf_conf is not None:
         if (direction == "COMPRA" and mtf_conf < -0.25) or (direction == "VENDA" and mtf_conf > 0.25):
-            return {"decision": "AGUARDAR", "allow": False, "reason": "MTF_DIVERGENCE_VETO", "trace": trace}
+            return {"decision": "AGUARDAR", "allow": False, "reason": "MTF_DIVERGENCE_VETO", "signal_state": "SINAL_CONTRADITORIO", "trace": trace}
+
+    ca_div = ca_clean.get("ca_divergence_score")
+    if ca_div is not None and ca_div >= 2.5:
+        return {"decision": "AGUARDAR", "allow": False, "reason": "CROSS_ASSET_DIVERGENCE_VETO", "signal_state": "SINAL_CONTRADITORIO", "trace": trace}
 
     # 14. Timeframe Guard (M1 / M5 / M15)
     now_ms = (int(open_time_ms[-1]) + int(bar_ms) + int(feed_delay_ms)) if len(open_time_ms) else None
@@ -171,6 +235,38 @@ def evaluate_integrated_engines(
             "decision": "AGUARDAR",
             "allow": False,
             "reason": str(guard.get("reason") or "TIMEFRAME_GUARD_VETO"),
+            "signal_state": "MOVIMENTO_SEM_CONFIRMACAO",
+            "trace": trace,
+        }
+
+    # Classificador final dos 8 estados
+    selector = classify_signal_state(
+        prob_up=prob,
+        candle_complete=candle_complete,
+        feed_delay_ms=feed_delay_ms,
+        max_delay_ms=max_delay_ms,
+        bars_available=len(open_time_ms),
+        min_bars_required=1,
+        regime_label=regime_label,
+        min_prob_edge=min_prob_edge,
+        mtf_confluence_score=mtf_conf,
+        cross_asset_confirmation=ca_clean.get("ca_group_confirmation"),
+        cross_asset_divergence=ca_div,
+        false_breakout_up=last_micro.get("false_breakout_up"),
+        false_breakout_down=last_micro.get("false_breakout_down"),
+        meta_label_score=meta_label_score,
+        min_meta_score=0.55,
+        timeframe_guard_allow=bool(guard.get("allow", False)),
+        timeframe_guard_reason=str(guard.get("reason") or ""),
+    )
+    trace["stages"]["signal_selector"] = selector
+    if not selector["allow"]:
+        return {
+            "decision": "AGUARDAR",
+            "allow": False,
+            "reason": selector["reasons"][0] if selector["reasons"] else selector["state"],
+            "signal_state": selector["state"],
+            "regime": regime_label,
             "trace": trace,
         }
 
@@ -178,6 +274,8 @@ def evaluate_integrated_engines(
         "decision": direction,
         "allow": True,
         "reason": "INTEGRATED_PIPELINE_OK",
+        "signal_state": "OPORTUNIDADE_VALIDA",
         "regime": regime_label,
+        "prob_up": round(prob, 6),
         "trace": trace,
     }
