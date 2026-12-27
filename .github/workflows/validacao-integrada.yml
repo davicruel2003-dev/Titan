@@ -53,6 +53,7 @@ on:
       - dev/front-q-consolidated-integration-release-readiness-2026-12-26
       - dev/front-r-visual-predictive-layer-2026-12-26
       - dev/front-s-visual-runtime-integrity-2026-12-26
+      - dev/front-t-incremental-predictive-information-audit-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -102,6 +103,7 @@ on:
       - dev/front-q-consolidated-integration-release-readiness-2026-12-26
       - dev/front-r-visual-predictive-layer-2026-12-26
       - dev/front-s-visual-runtime-integrity-2026-12-26
+      - dev/front-t-incremental-predictive-information-audit-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
