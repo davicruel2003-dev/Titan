@@ -55,6 +55,7 @@ on:
       - dev/front-s-visual-runtime-integrity-2026-12-26
       - dev/front-t-incremental-predictive-information-audit-2026-12-26
       - dev/front-u-economic-opportunity-horizon-audit-2026-12-26
+      - dev/front-v-data-sufficiency-representativeness-audit-2026-12-27
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -106,6 +107,7 @@ on:
       - dev/front-s-visual-runtime-integrity-2026-12-26
       - dev/front-t-incremental-predictive-information-audit-2026-12-26
       - dev/front-u-economic-opportunity-horizon-audit-2026-12-26
+      - dev/front-v-data-sufficiency-representativeness-audit-2026-12-27
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
