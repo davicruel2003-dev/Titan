@@ -211,6 +211,14 @@ Causalidade do agregador: alteração de eventos posteriores, remoção de futur
 
 Os eventos controlados dos testes unitários validam código e **não** são evidência de mercado.
 
+Resultados executados após o commit desta frente:
+
+- Testes específicos da Frente W: **19 passed, 0 failed, 0 skipped**.
+- Suíte Python completa (`backend/tests`): **1169 passed, 0 failed, 1 skipped**. Antes do commit, a mesma suíte falhou em `test_protected_files_untouched` porque esse teste rejeita qualquer arquivo ainda não commitado fora de uma lista antiga da bridge; após o commit, com a árvore limpa, passou. O teste não foi alterado.
+- Suítes JavaScript e Chrome real (`/usr/bin/google-chrome`): **9/9 aprovadas**.
+- Checkout limpo em `/workspace/gb122-front-w-audit/clean-checkout` no commit da frente: Python **1169 passed, 1 skipped** e JS/Chrome **9/9**.
+
+
 ## 13. Hashes protegidos
 
 Antes e depois, idênticos:
