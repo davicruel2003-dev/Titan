@@ -1036,6 +1036,7 @@ def build_evidence_center_payload(repo_root: Path | str | None = None) -> dict[s
         "eight_core_questions": deepcopy(EIGHT_CORE_GOVERNANCE_QUESTIONS),
         "front_ae_selective_accuracy_audit": _load_audited_front_ae_record(),
         "front_ag_scientific_freeze": _load_front_ag_scientific_freeze_record(),
+        "front_am_operational_gate": _load_front_am_operational_gate_record(repo_root),
         "protected_files_integrity": verify_protected_files_integrity(repo_root),
     }
 
@@ -1052,3 +1053,10 @@ def _load_front_ag_scientific_freeze_record() -> dict[str, Any]:
     from .front_ag_scientific_freeze import build_front_ag_evidence_record
 
     return build_front_ag_evidence_record()
+
+
+def _load_front_am_operational_gate_record(repo_root: Path | str | None = None) -> dict[str, Any]:
+    """Carrega o registro somente leitura da Frente AM (gate operacional de 8 estados)."""
+    from .front_am_operational_gate import build_front_am_evidence_record
+
+    return build_front_am_evidence_record(repo_root)
