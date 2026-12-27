@@ -30,6 +30,8 @@ from .front_n_operational_domain_contract import (
     get_decision_trace,
     get_domain_authorization_matrix,
     get_front_n_guardrails,
+    get_trace_registry_metadata,
+    is_valid_trace_id,
     list_recent_traces,
     validate_and_finalize_decision_payload,
 )
@@ -379,6 +381,7 @@ def build_app(
     def list_traces(limit: int = 50):
         return {
             "contract_version": CONTRACT_VERSION,
+            "registry": get_trace_registry_metadata(),
             "traces": list_recent_traces(limit),
             "real_orders": 0,
             "live_execution": "DISABLED",
@@ -386,6 +389,20 @@ def build_app(
 
     @app.get("/api/traces/{trace_id}")
     def get_trace_by_id(trace_id: str):
+        if not is_valid_trace_id(trace_id):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "found": False,
+                    "invalid_trace_id": True,
+                    "trace_id": trace_id,
+                    "storage_mode": "IN_MEMORY_VOLATILE",
+                    "persistent": False,
+                    "decision": "AGUARDAR",
+                    "real_orders": 0,
+                    "live_execution": "DISABLED",
+                },
+            )
         rec = get_decision_trace(trace_id)
         if rec is None:
             return JSONResponse(
@@ -393,6 +410,8 @@ def build_app(
                 content={
                     "found": False,
                     "trace_id": trace_id,
+                    "storage_mode": "IN_MEMORY_VOLATILE",
+                    "persistent": False,
                     "decision": "AGUARDAR",
                     "real_orders": 0,
                     "live_execution": "DISABLED",

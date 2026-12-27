@@ -17,6 +17,7 @@ const state = {
   forming: null,
   refreshGen: 0,
   latestDecisionTs: {},
+  latestDecisionMeta: {},
   apiError: null,
   streamUp: false,
   lastTickAt: {},
@@ -98,8 +99,25 @@ function letter(ms) {
   return { Sun: "D", Mon: "S", Tue: "T", Wed: "Q", Thu: "Q", Fri: "S", Sat: "S" }[name] || "·";
 }
 
+const MAX_FUTURE_DECISION_SKEW_MS = 5000;
+
+function _safeBlockedDecision(sym, inc, reason) {
+  return {
+    ...(inc && typeof inc === "object" ? inc : {}),
+    symbol: (inc && inc.symbol) || sym,
+    decision: "AGUARDAR",
+    signal: "AGUARDAR",
+    suggestion: "AGUARDAR",
+    market_validation_status: "DATA_BLOCKED",
+    cost_status: (inc && inc.cost_status) || "DATA_BLOCKED",
+    decision_reason: reason,
+    reason,
+  };
+}
+
 function acceptPayloadDecisions(nextPayload) {
   if (!nextPayload || typeof nextPayload !== "object") return nextPayload;
+  const nowMs = Date.now();
   const prevDecisions = (state.payload && state.payload.decisions) || {};
   const nextDecisions = nextPayload.decisions && typeof nextPayload.decisions === "object" ? { ...nextPayload.decisions } : {};
   const merged = {};
@@ -107,20 +125,48 @@ function acceptPayloadDecisions(nextPayload) {
   for (const sym of symbols) {
     const inc = nextDecisions[sym];
     const prev = prevDecisions[sym];
-    const incTs = Number(inc?.decision_timestamp ?? inc?.decided_at_ms ?? NaN);
-    const lastAcceptedTs = Number(state.latestDecisionTs[sym] ?? NaN);
-    if (inc && Number.isFinite(incTs)) {
-      if (Number.isFinite(lastAcceptedTs) && incTs < lastAcceptedTs) {
-        if (prev) merged[sym] = prev;
-        continue;
-      }
-      state.latestDecisionTs[sym] = incTs;
-      merged[sym] = inc;
-    } else if (inc) {
-      merged[sym] = inc;
-    } else if (prev) {
-      merged[sym] = prev;
+    if (!inc) {
+      if (prev) merged[sym] = prev;
+      continue;
     }
+    const rawTs = inc.decision_timestamp !== undefined && inc.decision_timestamp !== null && inc.decision_timestamp !== ""
+      ? inc.decision_timestamp
+      : inc.decided_at_ms;
+    const tsMissing = rawTs === undefined || rawTs === null || rawTs === "";
+    const incTs = tsMissing ? NaN : Number(rawTs);
+    const tsInvalid = !tsMissing && (!Number.isFinite(incTs) || incTs <= 0);
+    const tsFuture = Number.isFinite(incTs) && incTs > nowMs + MAX_FUTURE_DECISION_SKEW_MS;
+
+    const incTf = String(inc.timeframe || inc.interval || state.interval || "1m").trim();
+    const incDom = String(inc.market_domain || "UNKNOWN").trim().toUpperCase();
+    const prevMeta = (state.latestDecisionMeta && state.latestDecisionMeta[sym]) || null;
+    const contextChanged = Boolean(
+      prevMeta && (prevMeta.timeframe !== incTf || prevMeta.market_domain !== incDom)
+    );
+
+    if (tsMissing || tsInvalid || tsFuture) {
+      const reason = tsMissing
+        ? "AGUARDAR — decision_timestamp ausente; impossível estabelecer atualidade."
+        : tsInvalid
+          ? "AGUARDAR — decision_timestamp inválido; impossível estabelecer atualidade."
+          : "AGUARDAR — decision_timestamp no futuro (violação de causalidade temporal).";
+      if (prev && !contextChanged) {
+        merged[sym] = prev;
+      } else {
+        merged[sym] = _safeBlockedDecision(sym, inc, reason);
+      }
+      continue;
+    }
+
+    const lastAcceptedTs = Number(state.latestDecisionTs[sym] ?? NaN);
+    if (!contextChanged && Number.isFinite(lastAcceptedTs) && incTs < lastAcceptedTs) {
+      if (prev) merged[sym] = prev;
+      continue;
+    }
+    state.latestDecisionTs[sym] = incTs;
+    if (!state.latestDecisionMeta) state.latestDecisionMeta = {};
+    state.latestDecisionMeta[sym] = { ts: incTs, timeframe: incTf, market_domain: incDom };
+    merged[sym] = inc;
   }
   return { ...nextPayload, decisions: merged };
 }
@@ -183,8 +229,10 @@ function rowFor(symbol) {
   };
 }
 
+const KNOWN_MARKET_DOMAINS = new Set(["CRYPTO_FUTURES", "CRYPTO_SPOT", "FX_SPOT", "CONVENTIONAL_OTHER", "XGLOBAL_OTC"]);
 const VALID_VALIDATION_STATUSES = new Set(["VALIDATED", "RESEARCH_ONLY", "INSUFFICIENT_EVIDENCE", "DATA_BLOCKED"]);
 const VALID_COST_STATUSES = new Set(["KNOWN", "PARTIALLY_KNOWN", "UNKNOWN", "DATA_BLOCKED"]);
+const BLOCKED_CANDLE_STATUSES = new Set(["STALE", "DUPLICATE", "OUT_OF_ORDER", "EMPTY"]);
 
 function formatMarketLabel(symbol, marketDomain, contractType) {
   const sym = String(symbol || "").trim() || "UNKNOWN_SYMBOL";
@@ -197,14 +245,18 @@ function formatMarketLabel(symbol, marketDomain, contractType) {
 
 function resolveBackendDecision(row) {
   const safeRow = row && typeof row === "object" ? row : {};
+  const symbol = String(safeRow.symbol || "").trim();
   const domain = String(safeRow.market_domain || "").trim().toUpperCase();
   const contractType = String(safeRow.contract_type || "").trim().toUpperCase();
   const validationStatus = String(safeRow.market_validation_status || "DATA_BLOCKED").trim().toUpperCase();
   const costStatus = String(safeRow.cost_status || "DATA_BLOCKED").trim().toUpperCase();
+  const candleStatus = String(safeRow.candle_status || "").trim().toUpperCase();
+  const traceId = String(safeRow.trace_id || "").trim();
   const backendDecision = String(safeRow.decision || safeRow.suggestion || "AGUARDAR").trim().toUpperCase();
   const explicitReason = String(safeRow.decision_reason || safeRow.reason || "").trim();
+  const safeCostStatus = VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED";
 
-  if (!domain || domain === "UNKNOWN") {
+  if (!domain || domain === "UNKNOWN" || !KNOWN_MARKET_DOMAINS.has(domain)) {
     return {
       locked: true,
       decision: "AGUARDAR",
@@ -212,7 +264,7 @@ function resolveBackendDecision(row) {
       market_domain: domain || "UNKNOWN",
       contract_type: contractType || "UNKNOWN_CONTRACT",
       market_validation_status: "DATA_BLOCKED",
-      cost_status: VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED",
+      cost_status: safeCostStatus,
     };
   }
   if (!contractType || contractType === "UNKNOWN_CONTRACT") {
@@ -223,7 +275,41 @@ function resolveBackendDecision(row) {
       market_domain: domain,
       contract_type: "UNKNOWN_CONTRACT",
       market_validation_status: "DATA_BLOCKED",
-      cost_status: VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  const symUpper = symbol.toUpperCase();
+  if (symUpper && ((symUpper.endsWith(".OTC") && domain !== "XGLOBAL_OTC") || (!symUpper.endsWith(".OTC") && domain === "XGLOBAL_OTC"))) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || `AGUARDAR — incompatibilidade entre símbolo ${symbol} e domínio ${domain} (DATA_BLOCKED).`,
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  if (candleStatus && BLOCKED_CANDLE_STATUSES.has(candleStatus)) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || `AGUARDAR — qualidade de candle bloqueada (${candleStatus}).`,
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  if (backendDecision !== "AGUARDAR" && !traceId) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || "AGUARDAR — trace_id ausente; decisão direcional bloqueada.",
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
     };
   }
   if (backendDecision === "AGUARDAR" || validationStatus !== "VALIDATED" || costStatus !== "KNOWN") {
@@ -237,7 +323,7 @@ function resolveBackendDecision(row) {
       market_domain: domain,
       contract_type: contractType,
       market_validation_status: VALID_VALIDATION_STATUSES.has(validationStatus) ? validationStatus : "DATA_BLOCKED",
-      cost_status: VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED",
+      cost_status: safeCostStatus,
     };
   }
   return {
@@ -1602,9 +1688,10 @@ function renderRadar() {
     const x = 50 + Math.cos(angle) * 38;
     const y = 50 + Math.sin(angle) * 38;
     const found = state.radar.find((item) => item.symbol === symbol);
-    return `<div class="blip" style="left:${x}%;top:${y}%">${shortAsset(symbol)}${found ? `<em>${(found.decision || found.suggestion) === "AGUARDAR" ? "AGUARDAR" : (found.decision || found.suggestion)}</em>` : ""}</div>`;
+    const radarDec = found ? resolveBackendDecision(found).decision : "";
+    return `<div class="blip" style="left:${x}%;top:${y}%">${shortAsset(symbol)}${found ? `<em>${radarDec}</em>` : ""}</div>`;
   }).join("");
-  const allWait = state.radar.length && state.radar.every((item) => item.suggestion === "AGUARDAR");
+  const allWait = state.radar.length && state.radar.every((item) => resolveBackendDecision(item).decision === "AGUARDAR");
   $("view-radar").innerHTML = `
     <h2>Radar</h2>
     <p class="muted">Varre os dez ativos autorizados e mostra a condição, sem certificar.</p>
@@ -2178,6 +2265,20 @@ function deskHtml() {
     + '<div class="agent-orb big"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div></div>'
     + '<button type="button" id="st-pill" class="orb-verdict-pill aguardar">SCAN</button></div></div>'
     + '<div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div></section>'
+    + '<section class="v2-card v2-contract-card" id="desk-contract-card" aria-label="Contrato operacional de mercado">'
+    + '<div class="v2-contract-head"><b id="desk-market-info">' + formatMarketLabel(state.symbol, "UNKNOWN") + '</b><span class="v2-decision-badge wait" id="desk-decision-badge">AGUARDAR</span></div>'
+    + '<div class="v2-contract-grid">'
+    + '<div><span class="k">Estado operacional</span><b id="desk-op-state">REAL_ORDERS=0 · DISABLED</b></div>'
+    + '<div><span class="k">Validação do domínio</span><b id="desk-domain-validation">DATA_BLOCKED</b></div>'
+    + '<div><span class="k">Custos</span><b id="desk-cost-status">DATA_BLOCKED</b></div>'
+    + '<div><span class="k">Probabilidades</span><b id="desk-probs">P(alta) — · P(baixa) —</b></div>'
+    + '<div><span class="k">Timeframe</span><b id="desk-timeframe">' + state.interval + '</b></div>'
+    + '<div><span class="k">Horizonte</span><b id="desk-horizon">' + state.horizon + '</b></div>'
+    + '<div><span class="k">Fonte dos dados</span><b id="desk-data-source">UNKNOWN</b></div>'
+    + '<div><span class="k">trace_id</span><b id="desk-trace-id">AUSENTE</b></div>'
+    + '</div>'
+    + '<p class="v2-abstention-reason" id="desk-abstention-reason">AGUARDAR — aguardando contrato operacional do backend.</p>'
+    + '</section>'
     + '<section class="v2-card equity-card" id="equity-card">'
     + '<div class="pf-top"><div class="pf-top-l"><b>Portfolio</b> <span class="k" id="desk-session">—</span></div>'
     + '<div class="pf-top-c"><span class="pf-pill check" id="portfolio-status-pill">CHECK</span><span class="pf-track"><i></i><i class="on"></i><i></i><i class="on"></i><i></i></span><span class="pf-asset" id="portfolio-asset-pill">$BTC</span></div>'
@@ -2217,7 +2318,31 @@ function patchDesk() {
   const on = Boolean(auto.enabled);
 
   const banner = $("desk-alert-banner");
-  const verdict = row?.verdict || "AGUARDAR";
+  const contractRow = rowFor(state.symbol);
+  const contractGuard = resolveBackendDecision(contractRow);
+  const verdict = contractGuard.decision;
+  const contractDomain = contractRow.market_domain || contractGuard.market_domain || "UNKNOWN";
+  const contractType = contractRow.contract_type || contractGuard.contract_type || "UNKNOWN_CONTRACT";
+  const contractVal = contractRow.market_validation_status || contractGuard.market_validation_status || "DATA_BLOCKED";
+  const contractCost = contractRow.cost_status || contractGuard.cost_status || "DATA_BLOCKED";
+  set("desk-market-info", formatMarketLabel(state.symbol, contractDomain, contractType));
+  const decBadge = $("desk-decision-badge");
+  if (decBadge) {
+    setTextStable(decBadge, contractGuard.decision);
+    setClassStable(decBadge, "v2-decision-badge " + (contractGuard.decision === "AGUARDAR" ? "wait" : "active"));
+  }
+  set("desk-op-state", state.apiError ? "API_UNAVAILABLE · REAL_ORDERS=0" : "LIVE_EXECUTION=DISABLED · REAL_ORDERS=0");
+  set("desk-domain-validation", contractVal);
+  set("desk-cost-status", contractCost);
+  const isLiveProb = contractRow.live_probability === true && Number.isFinite(Number(contractRow.p_up));
+  const pUpDisp = isLiveProb ? (Number(contractRow.p_up) * 100).toFixed(1) + "%" : "—";
+  const pDownDisp = isLiveProb ? ((contractRow.p_down != null && Number.isFinite(Number(contractRow.p_down)) ? Number(contractRow.p_down) : 1 - Number(contractRow.p_up)) * 100).toFixed(1) + "%" : "—";
+  set("desk-probs", "P(alta) " + pUpDisp + " · P(baixa) " + pDownDisp);
+  set("desk-timeframe", String(contractRow.timeframe || state.interval || "1m"));
+  set("desk-horizon", String(contractRow.horizon ?? state.horizon ?? 1));
+  set("desk-data-source", String(contractRow.data_source || "UNKNOWN"));
+  set("desk-trace-id", String(contractRow.trace_id || "AUSENTE"));
+  set("desk-abstention-reason", contractGuard.reason || contractRow.decision_reason || "AGUARDAR — sem autorização operacional.");
   const hasVeto = log[0] && /E<=0|cooldown|quarentena|stop diário|limite|bloqueado/.test(log[0].reason || "");
   if (banner) {
     banner.className = "v2-alert-bar " + (!on ? "state-off" : hasVeto ? "state-veto" : openTrades.length ? "state-on" : "state-scan");
