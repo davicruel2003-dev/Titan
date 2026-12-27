@@ -389,7 +389,12 @@ class OpsDiagnosticsTracker:
                 }
             )
 
-    def snapshot(self, *, neon_status: dict[str, Any] | None = None) -> dict[str, Any]:
+    def snapshot(
+        self,
+        *,
+        neon_status: dict[str, Any] | None = None,
+        execution_status: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         now_ms = int(time.time() * 1000)
         sqlite_health = inspect_sqlite_health(self.db_path)
         volume = compute_volume_space_diagnostics(self.db_path.parent)
@@ -421,6 +426,7 @@ class OpsDiagnosticsTracker:
             "websocket": ws_state,
             "recent_errors": recent_errors,
             "neon_persistence": neon_status,
+            "execution_engine": execution_status,
             "monitoring_mode": "on_demand_zero_background_traffic",
             "permanent_locks": dict(PERMANENT_LOCKS),
         }

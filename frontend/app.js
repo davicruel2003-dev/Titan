@@ -2281,6 +2281,7 @@ function deskHtml() {
     + '</section>'
     + visualLayerSectionHtml()
     + evidenceCenterSectionHtml()
+    + execSafetySectionHtml()
     + '<section class="v2-card equity-card" id="equity-card">'
     + '<div class="pf-top"><div class="pf-top-l"><b>Portfolio</b> <span class="k" id="desk-session">—</span></div>'
     + '<div class="pf-top-c"><span class="pf-pill check" id="portfolio-status-pill">CHECK</span><span class="pf-track"><i></i><i class="on"></i><i></i><i class="on"></i><i></i></span><span class="pf-asset" id="portfolio-asset-pill">$BTC</span></div>'
@@ -2512,6 +2513,7 @@ function bindDesk() {
     const overlayKey = event.target.closest("[data-overlay]")?.dataset.overlay;
     if (overlayKey) { toggleVisualOverlay(overlayKey); return; }
     if (event.target.closest("#ec-refresh-btn")) { await fetchEvidenceCenter({ manual: true }); return; }
+    if (event.target.closest("#exec-safety-refresh-btn")) { await fetchExecSafetyStatus({ manual: true }); return; }
     const ecTab = event.target.closest("[data-ec-tab]")?.dataset.ecTab;
     if (ecTab) { setEvidenceCenterTab(ecTab); return; }
     if (event.target.id === "go-sim") { await startSim(); }
@@ -2961,6 +2963,7 @@ function renderDesk() {
     $("desk").innerHTML = deskHtml();
     bindDesk();
     fetchEvidenceCenter();
+    fetchExecSafetyStatus();
     mountLiveChart();
     startChoreography();
   }
@@ -4123,6 +4126,115 @@ function renderEvidenceCenterPanel() {
       + " · LIVE_EXECUTION=" + String(d.lock_state?.LIVE_EXECUTION || "DISABLED")
       + " · HOLDOUT=" + String(d.lock_state?.HOLDOUT || "FROZEN_AND_UNTOUCHED")
       + " · XGLOBAL_DEPENDENCY_ENABLED=False · Gratuito/Web";
+  }
+}
+
+const execSafetyState = {
+  loading: false,
+  error: null,
+  execData: null,
+  opsData: null,
+  requestSeq: 0,
+};
+
+function execSafetySectionHtml() {
+  return '<section class="v2-card v2-exec-safety-card" id="titan-exec-safety-card" data-render-target="TITAN_INTERNAL_UI_ONLY" role="region" aria-label="Segurança Operacional e Motor de Execução" aria-live="polite">'
+    + '<div class="es-head">'
+    + '<div><b>Segurança Operacional &amp; Motor de Execução</b><span class="k es-sub">Somente leitura · REAL_ORDERS=0 · Sem botões de ordem real</span></div>'
+    + '<button type="button" id="exec-safety-refresh-btn" class="ec-refresh">Atualizar</button>'
+    + '</div>'
+    + '<div id="exec-safety-error" class="ec-alert hidden"></div>'
+    + '<div id="exec-safety-badges" class="es-grid">'
+    + '<div class="es-item ok"><span class="k">Sistema</span><b>Disponível</b></div>'
+    + '<div class="es-item locked"><span class="k">Execução</span><b>Bloqueada (REAL_ORDERS=0)</b></div>'
+    + '<div class="es-item info"><span class="k">Homologação</span><b>Validada (Simulador)</b></div>'
+    + '<div class="es-item info"><span class="k">Operação</span><b>Simulada · Sem corretora</b></div>'
+    + '<div class="es-item ok"><span class="k">Kill switch</span><b>Inativo</b></div>'
+    + '<div class="es-item ok"><span class="k">Reconciliação</span><b>Íntegra</b></div>'
+    + '<div class="es-item locked"><span class="k">Segurança</span><b>PasswordGate + 4 headers</b></div>'
+    + '<div class="es-item info"><span class="k">Persistência</span><b>SQLite WAL · /data</b></div>'
+    + '</div>'
+    + '<p class="es-meta" id="exec-safety-meta">Carregando telemetria sob demanda de /api/engine/status e /api/ops-diagnostics...</p>'
+    + '</section>';
+}
+
+async function fetchExecSafetyStatus(opts = {}) {
+  const seq = ++execSafetyState.requestSeq;
+  execSafetyState.loading = true;
+  renderExecSafetyPanel();
+  try {
+    const [execRes, opsRes] = await Promise.allSettled([
+      api("/api/engine/status"),
+      api("/api/ops-diagnostics"),
+    ]);
+    if (seq !== execSafetyState.requestSeq) return;
+    execSafetyState.loading = false;
+    execSafetyState.execData = execRes.status === "fulfilled" ? execRes.value : null;
+    execSafetyState.opsData = opsRes.status === "fulfilled" ? opsRes.value : null;
+    if (!execSafetyState.execData && !execSafetyState.opsData) {
+      execSafetyState.error = "Falha ao consultar /api/engine/status e /api/ops-diagnostics";
+    } else {
+      execSafetyState.error = null;
+    }
+    renderExecSafetyPanel();
+  } catch (err) {
+    if (seq !== execSafetyState.requestSeq) return;
+    execSafetyState.loading = false;
+    execSafetyState.error = String(err?.message || err || "Erro ao consultar diagnósticos");
+    renderExecSafetyPanel();
+  }
+}
+
+function renderExecSafetyPanel() {
+  const sec = $("titan-exec-safety-card");
+  if (!sec) return;
+  sec.setAttribute("aria-busy", execSafetyState.loading ? "true" : "false");
+  const errBox = $("exec-safety-error");
+  const grid = $("exec-safety-badges");
+  const meta = $("exec-safety-meta");
+
+  if (errBox) {
+    if (execSafetyState.error) {
+      errBox.textContent = "Erro nos diagnósticos operacionais (" + execSafetyState.error + "). Travas mantidas em REAL_ORDERS=0 e DECISION=AGUARDAR.";
+      errBox.classList.remove("hidden");
+    } else {
+      errBox.classList.add("hidden");
+    }
+  }
+
+  const ex = execSafetyState.execData;
+  const ops = execSafetyState.opsData;
+  if (!ex && !ops) return;
+
+  const sysOk = (ex ? ex.system_available !== false : true) && (ops ? ops.service_status === "healthy" : true);
+  const execBlocked = ex ? ex.execution_blocked !== false : true;
+  const homolOk = ex ? ex.homologation_ready !== false : true;
+  const simOnly = ex ? ex.simulated_operation_only !== false : true;
+  const ksActive = ex ? ex.kill_switch_active === true : false;
+  const reconBad = ex ? ex.reconciliation_mismatch === true : false;
+  const secStatus = ex?.security_status || "HARDENED_LOCKED";
+  const volPct = ops?.volume?.usage_pct != null ? Number(ops.volume.usage_pct).toFixed(2) + "%" : "—";
+  const walMode = String(ops?.database?.journal_mode || ex?.sqlite_journal_mode || "wal").toUpperCase();
+  const auditEvents = ex?.total_audit_events ?? 0;
+  const chainOk = ex ? ex.event_chain_valid !== false : true;
+
+  if (grid) {
+    grid.innerHTML = ''
+      + '<div class="es-item ' + (sysOk ? 'ok' : 'warn') + '"><span class="k">Sistema</span><b>' + (sysOk ? 'Disponível' : 'Degradado') + '</b></div>'
+      + '<div class="es-item locked"><span class="k">Execução</span><b>' + (execBlocked ? 'Bloqueada (REAL_ORDERS=0)' : 'Verificar') + '</b></div>'
+      + '<div class="es-item ' + (homolOk ? 'info' : 'warn') + '"><span class="k">Homologação</span><b>' + (homolOk ? 'Validada (Simulador)' : 'Pendente') + '</b></div>'
+      + '<div class="es-item info"><span class="k">Operação</span><b>' + (simOnly ? 'Simulada · Sem corretora' : 'Verificar') + '</b></div>'
+      + '<div class="es-item ' + (ksActive ? 'danger' : 'ok') + '"><span class="k">Kill switch</span><b>' + (ksActive ? 'ACIONADO' : 'Inativo (Pronto)') + '</b></div>'
+      + '<div class="es-item ' + (reconBad ? 'danger' : 'ok') + '"><span class="k">Reconciliação</span><b>' + (reconBad ? 'FALHA DETECTADA' : 'Íntegra') + '</b></div>'
+      + '<div class="es-item ' + (chainOk ? 'locked' : 'danger') + '"><span class="k">Segurança</span><b>' + _ecEsc(secStatus) + '</b></div>'
+      + '<div class="es-item ok"><span class="k">Persistência</span><b>SQLite ' + _ecEsc(walMode) + ' · /data ' + _ecEsc(volPct) + '</b></div>';
+  }
+
+  if (meta) {
+    meta.textContent = "modo=" + String(ex?.mode || "BLOCKED_PRODUCTION")
+      + " · adaptador=" + String(ex?.adapter_name || "blocked_live_adapter")
+      + " · cadeia_auditoria=" + (chainOk ? "OK" : "ALERTA") + " (" + auditEvents + " eventos)"
+      + " · auto_delete=false · DECISION=AGUARDAR";
   }
 }
 
