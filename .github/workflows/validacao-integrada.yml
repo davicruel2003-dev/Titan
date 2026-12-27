@@ -8,12 +8,131 @@ on:
       - audit/corrections-auth-export-live-probabilities-2026-12-21
       - audit/candle-settlement-mainline-2026-12-21
       - audit/backfill-repair-history-continuity-2026-12-21
+      - fix/critical-data-integrity-2026-12
+      - fix/atomic-paper-experimental-ledgers
+      - fix/filter-monitor-metrics-2026-12-25
+      - fix/filter-observation-numeric-integrity-2026-12-25
+      - dev/prompt-mestre-integration-validation-2026-12-25
+      - dev/cycle3-cross-asset-meta-labeling-2026-12-25
+      - dev/cycle4-multi-candle-triple-barrier-2026-12-25
+      - dev/cycle5-10-loss-audit-observation-persistence-2026-12-25
+      - dev/cycle11-13-audit-integration-prospective-2026-12-25
+      - dev/cycle14-18-runtime-integration-engines-2026-12-25
+      - dev/cycle19-23-abstention-hardening-robustness-2026-12-26
+      - dev/cycle24-28-forensic-audit-reconstruction-2026-12-26
+      - dev/cycle29-35-new-predictive-edge-2026-12-26
+      - dev/cycle36-42-market-data-feasibility-2026-12-26
+      - dev/cycle36-50-assertiveness-certification-2026-12-26
+      - dev/cycle51-60-runtime-integration-prospective-2026-12-26
+      - dev/cycle61-70-engine-evolution-edge-discovery-2026-12-26
+      - dev/cycle71-80-economic-edge-regime-certification-2026-12-26
+      - dev/cycle81-90-data-integrity-architecture-2026-12-26
+      - dev/cycle91-100-baseline-freeze-reopening-gate-2026-12-26
+      - dev/post-cycle100-reopening-gate-hardening-2026-12-26
+      - dev/cycle101-110-frontier-signal-investigation-2026-12-26
+      - dev/cycle111-120-evidence-unblock-and-shadow-audit-2026-12-26
+      - dev/cycle121-130-real-data-source-qualification-2026-12-26
+      - dev/cycle131-140-evidence-acquisition-readiness-2026-12-26
+      - dev/titan-final-master-conclusion-2026-12-26
+      - dev/titan-pr37-71-consolidation-audit-2026-12-26
+      - dev/titan-post-pr72-technical-closure-2026-12-26
+      - dev/front-b-selective-abstention-calibration-loss-regimes-2026-12-26
+      - dev/front-c-microstructure-loss-diagnosis-edge-discovery-2026-12-26
+      - dev/front-d-xglobal-reconciliation-microstructure-prospective-2026-12-26
+      - dev/front-e-consolidated-audit-staging-prospective-readiness-2026-12-26
+      - dev/front-g-independent-predictive-edge-loss-engine-2026-12-26
+      - dev/front-h-market-microstructure-orderflow-predictive-edge-2026-12-26
+      - dev/front-i-edge-persistence-regime-generalization-2026-12-26
+      - dev/front-j-economic-feasibility-predictive-horizons-2026-12-26
+      - dev/front-k-opportunity-prediction-movement-feasibility-2026-12-26
+      - dev/front-l-experimental-falsification-audit-2026-12-26
+      - dev/front-m-market-domain-transferability-free-evidence-2026-12-26
+      - dev/front-n-operational-domain-contract-ui-safety-2026-12-26
+      - dev/front-o-independent-e2e-acceptance-audit-2026-12-26
+      - dev/front-p-browser-visual-resilience-trace-audit-2026-12-26
+      - dev/front-q-consolidated-integration-release-readiness-2026-12-26
+      - dev/front-r-visual-predictive-layer-2026-12-26
+      - dev/front-s-visual-runtime-integrity-2026-12-26
+      - dev/front-t-incremental-predictive-information-audit-2026-12-26
+      - dev/front-u-economic-opportunity-horizon-audit-2026-12-26
+      - dev/front-v-data-sufficiency-representativeness-audit-2026-12-27
+      - dev/front-w-bookticker-integrity-historical-expansion-2026-12-27
+      - dev/front-x-bookticker-coverage-economic-cost-validation-2026-12-27
+      - dev/front-y-full-90d-bookticker-coverage-2026-12-27
+      - dev/front-z-economic-robustness-uncertain-costs-2026-12-27
+      - dev/front-aa-final-evidence-governance-web-readiness-2026-12-27
+      - dev/front-ac-render-free-quota-protection-2026-12-27
+      - dev/front-ae-selective-accuracy-validation-2026-12-27
+      - dev/front-af-independent-statistical-audit-2026-12-27
+      - dev/front-ag-scientific-freeze-consolidation-2026-12-27
+      - dev/front-ag-scientific-freeze-consolidation-2026-12-27
+      - dev/front-ah-complete-resolution-2026-12-27
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - main
       - audit/candle-settlement-mainline-2026-12-21
+      - fix/critical-data-integrity-2026-12
+      - fix/atomic-paper-experimental-ledgers
+      - fix/filter-observation-numeric-integrity-2026-12-25
+      - dev/prompt-mestre-integration-validation-2026-12-25
+      - dev/cycle3-cross-asset-meta-labeling-2026-12-25
+      - dev/cycle4-multi-candle-triple-barrier-2026-12-25
+      - dev/cycle5-10-loss-audit-observation-persistence-2026-12-25
+      - dev/cycle11-13-audit-integration-prospective-2026-12-25
+      - dev/cycle14-18-runtime-integration-engines-2026-12-25
+      - dev/cycle19-23-abstention-hardening-robustness-2026-12-26
+      - dev/cycle24-28-forensic-audit-reconstruction-2026-12-26
+      - dev/cycle29-35-new-predictive-edge-2026-12-26
+      - dev/cycle36-42-market-data-feasibility-2026-12-26
+      - dev/cycle36-50-assertiveness-certification-2026-12-26
+      - dev/cycle51-60-runtime-integration-prospective-2026-12-26
+      - dev/cycle61-70-engine-evolution-edge-discovery-2026-12-26
+      - dev/cycle71-80-economic-edge-regime-certification-2026-12-26
+      - dev/cycle81-90-data-integrity-architecture-2026-12-26
+      - dev/cycle91-100-baseline-freeze-reopening-gate-2026-12-26
+      - dev/post-cycle100-reopening-gate-hardening-2026-12-26
+      - dev/cycle101-110-frontier-signal-investigation-2026-12-26
+      - dev/cycle111-120-evidence-unblock-and-shadow-audit-2026-12-26
+      - dev/cycle121-130-real-data-source-qualification-2026-12-26
+      - dev/cycle131-140-evidence-acquisition-readiness-2026-12-26
+      - dev/titan-final-master-conclusion-2026-12-26
+      - dev/titan-pr37-71-consolidation-audit-2026-12-26
+      - dev/titan-post-pr72-technical-closure-2026-12-26
+      - dev/front-b-selective-abstention-calibration-loss-regimes-2026-12-26
+      - dev/front-c-microstructure-loss-diagnosis-edge-discovery-2026-12-26
+      - dev/front-d-xglobal-reconciliation-microstructure-prospective-2026-12-26
+      - dev/front-e-consolidated-audit-staging-prospective-readiness-2026-12-26
+      - dev/front-g-independent-predictive-edge-loss-engine-2026-12-26
+      - dev/front-h-market-microstructure-orderflow-predictive-edge-2026-12-26
+      - dev/front-i-edge-persistence-regime-generalization-2026-12-26
+      - dev/front-j-economic-feasibility-predictive-horizons-2026-12-26
+      - dev/front-k-opportunity-prediction-movement-feasibility-2026-12-26
+      - dev/front-l-experimental-falsification-audit-2026-12-26
+      - dev/front-m-market-domain-transferability-free-evidence-2026-12-26
+      - dev/front-n-operational-domain-contract-ui-safety-2026-12-26
+      - dev/front-o-independent-e2e-acceptance-audit-2026-12-26
+      - dev/front-p-browser-visual-resilience-trace-audit-2026-12-26
+      - dev/front-q-consolidated-integration-release-readiness-2026-12-26
+      - dev/front-r-visual-predictive-layer-2026-12-26
+      - dev/front-s-visual-runtime-integrity-2026-12-26
+      - dev/front-t-incremental-predictive-information-audit-2026-12-26
+      - dev/front-u-economic-opportunity-horizon-audit-2026-12-26
+      - dev/front-v-data-sufficiency-representativeness-audit-2026-12-27
+      - dev/front-w-bookticker-integrity-historical-expansion-2026-12-27
+      - dev/front-x-bookticker-coverage-economic-cost-validation-2026-12-27
+      - dev/front-y-full-90d-bookticker-coverage-2026-12-27
+      - dev/front-z-economic-robustness-uncertain-costs-2026-12-27
+      - dev/front-aa-final-evidence-governance-web-readiness-2026-12-27
+      - dev/front-ac-render-free-quota-protection-2026-12-27
+      - dev/front-ae-selective-accuracy-validation-2026-12-27
+      - dev/front-af-independent-statistical-audit-2026-12-27
   workflow_dispatch:
+
+# Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -35,6 +154,44 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest==9.2.0
+      - name: Validar sintaxe JavaScript do frontend
+        run: |
+          node --check frontend/app.js
+          node --check frontend/sw.js
+          node frontend/test_front_n_ui_contract.mjs
+          node frontend/test_front_o_e2e_acceptance.mjs
+          node frontend/test_front_p_resilience.mjs
+          node frontend/test_front_p_browser_acceptance.mjs
+          node frontend/test_front_q_product_acceptance.mjs
+          node frontend/test_front_r_visual_layer.mjs
+          node frontend/test_front_r_browser_acceptance.mjs
+          node frontend/test_front_s_visual_runtime_integrity.mjs
+          node frontend/test_front_s_browser_acceptance.mjs
+          node frontend/test_front_aa_evidence_center_browser.mjs
+      - name: Validar integridade, custos e causalidade da Frente X
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests/test_front_x_bookticker_coverage_audit.py
+      - name: Validar cobertura L1 90d, integridade e causalidade da Frente Y
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests/test_front_y_full_90d_bookticker_audit.py
+      - name: Validar robustez economica, custos incertos e causalidade da Frente Z
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests/test_front_z_economic_robustness.py
+      - name: Validar consolidacao de evidencias, governanca e prontidao web da Frente AA
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests/test_front_aa_evidence_governance.py
       - name: Executar suite completa
         env:
           PYTHONPATH: backend

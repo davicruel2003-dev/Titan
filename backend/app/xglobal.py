@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
+from numbers import Integral
 from urllib.parse import urlencode, urlparse
 
 import httpx
@@ -30,6 +32,20 @@ def guard_rest(url: str) -> None:
         raise SafetyError("pedido REST fora do agregador público de candles")
 
 
+def _strict_timestamp_ms(value) -> int:
+    if isinstance(value, bool):
+        raise ValueError("timestamp booleano")
+    if isinstance(value, Integral):
+        timestamp = int(value)
+    elif isinstance(value, str) and value.isdecimal():
+        timestamp = int(value)
+    else:
+        raise ValueError("timestamp não inteiro")
+    if timestamp < 0:
+        raise ValueError("timestamp negativo")
+    return timestamp
+
+
 def parse_ws_message(raw: str) -> dict | None:
     try:
         message = json.loads(raw)
@@ -44,28 +60,47 @@ def parse_ws_message(raw: str) -> dict | None:
     if message.get("type") == "error":
         return {"kind": "error", "message": str(message.get("message") or "erro")}
     if message.get("event") == "symbol.price.update":
-        payload = message.get("payload") or {}
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            return {"kind": "error", "message": "payload de preço inválido"}
         pair = payload.get("pair")
         if pair not in ASSETS:
             return {"kind": "ignored", "reason": "ativo não autorizado", "pair": pair}
         if payload.get("slot") != SLOT or payload.get("type") != MARKET:
             return {"kind": "ignored", "reason": "slot ou tipo divergente"}
         try:
+            event_time_ms = _strict_timestamp_ms(payload["time"])
             micro = {
                 "kind": "price",
                 "symbol": pair,
-                "time_ms": int(payload["time"]),
+                "time_ms": event_time_ms,
                 "open": float(payload["openPrice"]),
                 "high": float(payload["highPrice"]),
                 "low": float(payload["lowPrice"]),
                 "close": float(payload["closePrice"]),
-                "volume": float(payload.get("volume") or 0),
+                "volume": (float(payload["volume"]) if payload.get("volume") is not None and payload.get("volume") != "" else None),
                 "volume_present": payload.get("volume") is not None and payload.get("volume") != "",
                 "processed_at": payload.get("processedAt"),
                 "provider": payload.get("provider"),
             }
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return {"kind": "error", "message": "microbarra incompleta"}
+        prices = (micro["open"], micro["high"], micro["low"], micro["close"])
+        if not all(math.isfinite(value) and value > 0 for value in prices):
+            return {"kind": "error", "message": "microbarra com preço inválido"}
+        if (
+            micro["high"] < max(micro["open"], micro["close"], micro["low"])
+            or micro["low"] > min(micro["open"], micro["close"], micro["high"])
+        ):
+            return {"kind": "error", "message": "microbarra OHLC inconsistente"}
+        if not micro["volume_present"]:
+            return {"kind": "error", "message": "microbarra sem volume; candle OHLCV incompleto"}
+        if (
+            micro["volume"] is None
+            or not math.isfinite(micro["volume"])
+            or micro["volume"] < 0
+        ):
+            return {"kind": "error", "message": "microbarra com volume inválido"}
         return micro
     return {"kind": "other"}
 
@@ -80,10 +115,12 @@ def subscribe_payload(symbol: str) -> str:
 
 
 def rest_candle(row: dict, symbol: str, interval: str, received_at_ms: int) -> Candle:
+    if not isinstance(row, dict):
+        raise ValueError("linha histórica inválida")
     candle = Candle(
         symbol=symbol,
         interval=interval,
-        open_time_ms=int(row["time"]),
+        open_time_ms=_strict_timestamp_ms(row["time"]),
         open=float(row["openPrice"]),
         high=float(row["highPrice"]),
         low=float(row["lowPrice"]),
@@ -130,7 +167,12 @@ async def fetch_candles(
         raise SafetyError("resposta de candles sem lista data")
     candles = []
     for row in rows:
-        candle = rest_candle(row, symbol, interval, received)
+        try:
+            candle = rest_candle(row, symbol, interval, received)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # Uma linha corrompida não deve derrubar todo o backfill;
+            # a linha é descartada e a lacuna permanece visível na série.
+            continue
         if candle.integrity_ok and candle.complete:
             candles.append(candle)
     candles.sort(key=lambda c: c.open_time_ms)

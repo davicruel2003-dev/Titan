@@ -50,14 +50,19 @@ class PaperEngine:
 
     def set_hypothetical_payout(self, percent: float | None) -> dict:
         account = self.store.account()
+        expected_account = dict(account)
         if percent is None:
             account["hypothetical_payout"] = None
         else:
             if percent <= 0 or percent > 200:
                 raise ValueError("payout hipotético deve estar entre 0 e 200 por cento de lucro")
             account["hypothetical_payout"] = float(percent) / 100.0
-        self.store.save_account(account)
-        self.store.audit("hypothetical_payout", {"payout_profit_fraction": account["hypothetical_payout"], "label": "HIPOTÉTICO — NÃO AUTENTICADO"})
+        self.store.set_paper_account_atomic(
+            account,
+            "hypothetical_payout",
+            {"payout_profit_fraction": account["hypothetical_payout"], "label": "HIPOTÉTICO — NÃO AUTENTICADO"},
+            expected_account=expected_account,
+        )
         return hypothetical_ev(None, account["hypothetical_payout"], account["stake"])
 
     def try_open(
@@ -79,6 +84,7 @@ class PaperEngine:
         if not approved:
             return {"opened": False, "reason": "ativo sem vantagem comprovada — suspenso da operação"}
         account = self.store.account()
+        expected_account = dict(account)
         if account["status"] != "ATIVA":
             return {"opened": False, "reason": f"conta em {account['status']} — sem novas entradas"}
         if account["day_key"] != day_key:
@@ -103,7 +109,10 @@ class PaperEngine:
             return {"opened": False, "reason": block}
         payout = account["hypothetical_payout"]
         source = "HIPOTETICO" if payout is not None else "BLOQUEADO_SEM_PAYOUT"
-        trade_id = self.store.add_trade(
+        account["exposure"] = float(account["exposure"]) + stake
+        account["stake"] = stake
+        account["reserved"] = account["balance"] * float(PROTOCOL["reserve_fraction"])
+        trade_id = self.store.open_paper_trade_atomic(
             {
                 "decision_id": decision_id,
                 "symbol": symbol,
@@ -118,17 +127,16 @@ class PaperEngine:
                 "closed_at_ms": None,
                 "horizon": horizon,
                 "entry_close": entry_close,
-            }
+            },
+            account,
+            {"trade_id": None, "symbol": symbol, "direction": direction, "stake": stake, "payout_source": source},
+            expected_account=expected_account,
         )
-        account["exposure"] = float(account["exposure"]) + stake
-        account["stake"] = stake
-        account["reserved"] = account["balance"] * float(PROTOCOL["reserve_fraction"])
-        self.store.save_account(account)
-        self.store.audit("paper_open", {"trade_id": trade_id, "symbol": symbol, "direction": direction, "stake": stake, "payout_source": source})
         return {"opened": True, "trade_id": trade_id, "stake": stake, "payout_source": source}
 
     def settle(self, trade: dict, exit_close: float, now_ms: int, day_key: str) -> dict:
         account = self.store.account()
+        expected_account = dict(account)
         if account["day_key"] != day_key:
             account["day_key"] = day_key
             account["day_pnl"] = 0.0
@@ -171,7 +179,9 @@ class PaperEngine:
             account["status"] = "PAUSA_DRAWDOWN"
         if float(account["balance"]) >= float(PROTOCOL["goal_stage1"]) and account["status"] == "ATIVA":
             account["status"] = "META_120_ATINGIDA"
-        self.store.save_account(account)
-        self.store.settle_trade(int(trade["id"]), result, pnl, float(account["balance"]), now_ms)
-        self.store.audit("paper_settle", {"trade_id": trade["id"], "result": result, "pnl": pnl, "hypothetical": trade["payout_source"] == "HIPOTETICO"})
+        self.store.settle_paper_trade_atomic(
+            int(trade["id"]), result, pnl, float(account["balance"]), now_ms, account,
+            {"trade_id": int(trade["id"]), "result": result, "pnl": pnl, "hypothetical": trade["payout_source"] == "HIPOTETICO"},
+            expected_account=expected_account,
+        )
         return {"result": result, "pnl": pnl, "balance": account["balance"], "note": "PnL monetário só existe com payout hipotético marcado."}

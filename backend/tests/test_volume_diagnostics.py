@@ -105,9 +105,8 @@ def test_ws_parser_marks_missing_volume_while_preserving_zero_fallback():
             "closePrice": 1.0,
         },
     }))
-    assert parsed["kind"] == "price"
-    assert parsed["volume"] == 0.0
-    assert parsed["volume_present"] is False
+    assert parsed["kind"] == "error"
+    assert "volume" in parsed["message"].lower()
 
 
 def test_hub_sends_missing_volume_to_diagnostics_without_changing_tick():
@@ -121,6 +120,8 @@ def test_hub_sends_missing_volume_to_diagnostics_without_changing_tick():
             self.values.append(volume)
 
     class FakeBuilder:
+        last_update_accepted = True
+
         def update(self, micro, received_at_ms):
             return []
 

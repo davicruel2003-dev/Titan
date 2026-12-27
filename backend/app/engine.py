@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.committee import classical_votes, rationale_for, stack_votes
-from app.safety import INSUFFICIENT
+from .committee import classical_votes, rationale_for, stack_votes
+from .safety import INSUFFICIENT
 
 UNLOCKED_PROB_THRESHOLD = 0.56
 UNLOCKED_CONSENSUS_THRESHOLD = 0.50

@@ -81,7 +81,66 @@ def _rolling_min(x: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
-def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
+def causal_matrix(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray, bar_ms: int = 60_000) -> np.ndarray:
+    """Calcula features sem permitir que janelas atravessem lacunas de candles."""
+    arrays = []
+    try:
+        times = np.asarray(open_time_ms)
+        if times.ndim != 1 or times.dtype.kind not in "iu" or times.dtype.kind == "b":
+            raise ValueError("timestamps devem ser inteiros unidimensionais")
+        for values in (open_, high, low, close, volume):
+            arr = np.asarray(values, dtype=float)
+            if arr.ndim != 1 or len(arr) != len(times):
+                raise ValueError("OHLCV deve ser unidimensional e alinhado aos timestamps")
+            arrays.append(arr)
+        if isinstance(bar_ms, (bool, np.bool_)) or not isinstance(bar_ms, (int, np.integer)) or bar_ms <= 0:
+            return np.full((len(times), len(NAMES)), np.nan)
+        if len(times) and (np.any(times < 0) or np.any(times > np.iinfo(np.int64).max)):
+            return np.full((len(times), len(NAMES)), np.nan)
+        prices_open, prices_high, prices_low, prices_close, volumes = arrays
+        valid = (
+            np.isfinite(prices_open) & np.isfinite(prices_high)
+            & np.isfinite(prices_low) & np.isfinite(prices_close)
+            & np.isfinite(volumes)
+            & (prices_open > 0.0) & (prices_high > 0.0)
+            & (prices_low > 0.0) & (prices_close > 0.0)
+            & (volumes >= 0.0)
+            & (prices_low <= prices_high)
+            & (prices_low <= prices_open) & (prices_open <= prices_high)
+            & (prices_low <= prices_close) & (prices_close <= prices_high)
+        )
+        result = np.full((len(times), len(NAMES)), np.nan)
+        if len(times) < 2:
+            if len(times) == 1 and valid[0]:
+                result[:] = _causal_matrix_contiguous(times, *arrays)
+            return result
+        delta = np.diff(times.astype(np.int64))
+        if np.any(delta <= 0):
+            return result
+        # A cadência vem do timeframe do chamador; não inferir pelo padrão observado,
+        # pois uma série com muitos candles ausentes poderia parecer regular.
+        expected = int(bar_ms)
+        # Cada candle inválido ou intervalo diferente do timeframe também é uma quebra.
+        boundaries = {0, len(times)}
+        boundaries.update((np.flatnonzero(delta != expected) + 1).tolist())
+        boundaries.update((np.flatnonzero(~valid)).tolist())
+        boundaries.update((np.flatnonzero(~valid) + 1).tolist())
+        ordered = sorted(boundaries)
+        for start, end in zip(ordered[:-1], ordered[1:]):
+            if end > start and np.all(valid[start:end]):
+                result[start:end] = _causal_matrix_contiguous(
+                    times[start:end], *(arr[start:end] for arr in arrays)
+                )
+        return result
+    except (TypeError, ValueError, OverflowError):
+        try:
+            size = len(open_time_ms)
+        except TypeError:
+            size = 0
+        return np.full((size, len(NAMES)), np.nan)
+
+
+def _causal_matrix_contiguous(open_time_ms: np.ndarray, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.ndarray) -> np.ndarray:
     close = np.asarray(close, dtype=float)
     high = np.asarray(high, dtype=float)
     low = np.asarray(low, dtype=float)
@@ -168,14 +227,23 @@ def chart_channels(matrix: np.ndarray) -> np.ndarray:
 
 def vertical_labels(close: np.ndarray, horizon: int) -> np.ndarray:
     """Barreira vertical: sinal do retorno até t+h. Empate = nan. Sem olhar além do rótulo."""
-    close = np.asarray(close, dtype=float)
+    try:
+        close = np.asarray(close, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return np.array([], dtype=float)
+    if close.ndim != 1:
+        return np.full(close.shape[0] if close.ndim else 0, np.nan, dtype=float)
     y = np.full(len(close), np.nan)
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)):
+        return y
     if horizon <= 0 or len(close) <= horizon:
         return y
     future = close[horizon:]
     base = close[:-horizon]
+    valid = np.isfinite(base) & np.isfinite(future) & (base > 0.0) & (future > 0.0)
     diff = future - base
-    y[:-horizon] = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    labels = np.where(diff > 0, 1.0, np.where(diff < 0, 0.0, np.nan))
+    y[:-horizon] = np.where(valid, labels, np.nan)
     return y
 
 

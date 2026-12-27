@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import zlib
 import os
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -21,9 +23,27 @@ from .http_auth import PasswordGate
 from .probability import monte_carlo
 from .analysis import build_analysis
 from .safety import ASSETS, UNKNOWN_ASSET_MESSAGE, safety_snapshot
+from .front_n_operational_domain_contract import (
+    CONTRACT_VERSION,
+    build_runtime_decision_contract,
+    evaluate_execution_attempt,
+    get_decision_trace,
+    get_domain_authorization_matrix,
+    get_front_n_guardrails,
+    get_trace_registry_metadata,
+    is_valid_trace_id,
+    list_recent_traces,
+    validate_and_finalize_decision_payload,
+)
+from .front_r_visual_predictive_layer import (
+    build_visual_predictive_layer,
+    normalize_timeframe,
+)
+from .front_aa_evidence_governance import build_evidence_center_payload
 from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
+from .neon_persistence_guard import NeonPersistenceConfig, NeonPersistenceLifecycle
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,24 +82,49 @@ class AutoBody(BaseModel):
     portfolio_mode: str | None = None
 
 
-def build_app(store: Store | None = None) -> FastAPI:
+def build_app(
+    store: Store | None = None,
+    *,
+    neon_connector=None,
+    neon_config: NeonPersistenceConfig | None = None,
+) -> FastAPI:
     owns_store = store is None
+    neon_lifecycle = NeonPersistenceLifecycle(config=neon_config, connector=neon_connector)
+    if owns_store:
+        # Restauração opcional e não-bloqueante antes de abrir o Store local em WAL.
+        # Em caso de indisponibilidade do Neon ou DATABASE_URL ausente, o SQLite local
+        # continua operando normalmente sem perda ou corrupção de dados.
+        neon_lifecycle.bootstrap_restore(DATA)
+    else:
+        neon_lifecycle.startup_status = "external_store_injected"
     db = store or Store(DATA)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.hub = Hub(db)
         app.state.symbol = "BTCUSDT.OTC"
+        app.state.neon_persistence = neon_lifecycle
         background = asyncio.create_task(app.state.hub.boot())
+        persistence_task = (
+            asyncio.create_task(neon_lifecycle.snapshot_loop(db))
+            if (owns_store and neon_lifecycle.is_enabled() and neon_lifecycle.config.enable_periodic_loop)
+            else None
+        )
         app.state.background = background
+        app.state.persistence_task = persistence_task
         try:
             yield
         finally:
             app.state.hub._stop_scan = True
             background.cancel()
+            if persistence_task is not None:
+                persistence_task.cancel()
+                await asyncio.gather(persistence_task, return_exceptions=True)
             await asyncio.gather(background, return_exceptions=True)
             try:
                 await app.state.hub.stop()
+                if owns_store and neon_lifecycle.is_enabled():
+                    await neon_lifecycle.shutdown_snapshot(db)
             finally:
                 if owns_store:
                     db.close()
@@ -99,6 +144,11 @@ def build_app(store: Store | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz():
         return {"ok": True}
+
+    @app.get("/api/diagnostics/persistence")
+    def diagnostics_persistence():
+        """Telemetria somente leitura do ciclo de persistência SQLite WAL + guard Neon (sem credenciais)."""
+        return neon_lifecycle.status()
 
     @app.get("/")
     def index():
@@ -166,11 +216,33 @@ def build_app(store: Store | None = None) -> FastAPI:
             app.state.hub.ensure_recent_candles(symbol, 120)
         if day:
             frames = [c for c in frames if session_day(c.open_time_ms) == day]
+        now_ms = int(time.time() * 1000)
+        last_src = str(frames[-1].source) if frames else "XGLOBAL_OBSERVATION"
+        candle_dicts = [c.to_dict() for c in frames]
+        candle_contract = build_runtime_decision_contract(
+            symbol=symbol,
+            timeframe=interval,
+            horizon=1,
+            data_source=last_src,
+            source_timestamp=int(frames[-1].open_time_ms) if frames else now_ms,
+            available_timestamp=now_ms,
+            decision_timestamp=now_ms,
+            requested_decision="AGUARDAR",
+            now_ms=now_ms,
+            candles=candle_dicts,
+        )
         return {
+            **candle_contract["operational_contract"],
             "symbol": symbol,
             "interval": interval,
+            "market_label": candle_contract["market_label"],
+            "operational_contract": candle_contract["operational_contract"],
+            "contract_version": candle_contract["contract_version"],
+            "candle_status": candle_contract["candle_status"],
+            "real_orders": 0,
+            "live_execution": "DISABLED",
             "source_note": "Candles da XGlobal. Histórico REST não é marcado como ao vivo.",
-            "candles": [c.to_dict() for c in frames],
+            "candles": candle_dicts,
             "forming": app.state.hub.builders[symbol].snapshot_forming() if interval == "1m" else None,
         }
 
@@ -265,22 +337,128 @@ def build_app(store: Store | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="horizonte inválido")
         panel = app.state.hub.probability_panel(body.interval)
         row = next((item for item in panel["rows"] if item.get("symbol") == body.symbol), {})
-        if not body.manual and row.get("suggestion") != body.direction:
-            return {"opened": False, "reason": row.get("reason") or "AGUARDAR"}
-        frames = app.state.hub._frames(body.symbol, body.interval)
-        if not frames:
-            return {"opened": False, "reason": "sem preço real da XGlobal para registrar"}
-        payout = app.state.hub.store.account().get("hypothetical_payout")
-        return app.state.hub.experimental.try_open(
-            symbol=body.symbol,
-            direction=body.direction,
-            now_ms=int(__import__("time").time() * 1000),
-            horizon=body.horizon,
-            entry_close=frames[-1].close,
-            interval=body.interval,
-            payout_profit_fraction=payout,
-            manual=body.manual,
+        now_ms = int(time.time() * 1000)
+        attempt = evaluate_execution_attempt(
+            {
+                "market_domain": row.get("market_domain") or "XGLOBAL_OTC",
+                "contract_type": row.get("contract_type") or "OTC_BINARY_OPTION",
+                "symbol": body.symbol,
+                "timeframe": body.interval,
+                "horizon": body.horizon,
+                "data_source": row.get("data_source") or "XGLOBAL_OBSERVATION",
+                "source_timestamp": row.get("source_timestamp") or now_ms,
+                "available_timestamp": row.get("available_timestamp") or now_ms,
+                "decision_timestamp": now_ms,
+                "cost_status": row.get("cost_status") or "DATA_BLOCKED",
+                "decision": body.direction,
+                "trace_id": row.get("trace_id") or f"exp-open-{body.symbol}-{now_ms}",
+                "execute": True,
+            },
+            action="EXPERIMENTAL_OPEN",
+            now_ms=now_ms,
         )
+        return {
+            "opened": False,
+            "authorized": False,
+            "decision": attempt["decision"],
+            "reason": attempt["decision_reason"],
+            "decision_reason": attempt["decision_reason"],
+            "block_reasons": attempt["block_reasons"],
+            "market_domain": attempt["market_domain"],
+            "contract_type": attempt["contract_type"],
+            "cost_status": attempt["cost_status"],
+            "market_validation_status": attempt["market_validation_status"],
+            "trace_id": attempt["trace_id"],
+            "real_orders": attempt["real_orders"],
+            "live_execution": attempt["live_execution"],
+            "contract": attempt["contract"],
+        }
+
+    @app.get("/api/visual-layer")
+    def visual_layer(symbol: str = "BTCUSDT.OTC", tf: str = "M1", domain: str | None = None):
+        tf_canonical, interval, _ = normalize_timeframe(tf)
+        candle_dicts = []
+        forming = None
+        last_src = None
+        hub = getattr(app.state, 'hub', None)
+        if hub is not None and symbol in ASSETS:
+            frames = hub._frames(symbol, interval)
+            candle_dicts = [c.to_dict() for c in frames]
+            if frames:
+                last_src = str(frames[-1].source)
+            if symbol in hub.builders:
+                forming = hub.builders[symbol].snapshot_forming()
+        return build_visual_predictive_layer(
+            symbol=symbol,
+            timeframe=tf_canonical,
+            candles=candle_dicts,
+            forming_candle=forming,
+            market_domain=domain,
+            data_source=last_src,
+        )
+
+    @app.get("/api/evidence-center")
+    def evidence_center():
+        return build_evidence_center_payload(repo_root=ROOT)
+
+    @app.get("/api/domain-contract")
+    def domain_contract():
+        return {
+            "contract_version": CONTRACT_VERSION,
+            "guardrails": get_front_n_guardrails(),
+            "domain_authorization_matrix": get_domain_authorization_matrix(),
+        }
+
+    @app.get("/api/traces")
+    def list_traces(limit: int = 50):
+        return {
+            "contract_version": CONTRACT_VERSION,
+            "registry": get_trace_registry_metadata(),
+            "traces": list_recent_traces(limit),
+            "real_orders": 0,
+            "live_execution": "DISABLED",
+        }
+
+    @app.get("/api/traces/{trace_id}")
+    def get_trace_by_id(trace_id: str):
+        if not is_valid_trace_id(trace_id):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "found": False,
+                    "invalid_trace_id": True,
+                    "trace_id": trace_id,
+                    "storage_mode": "IN_MEMORY_VOLATILE",
+                    "persistent": False,
+                    "decision": "AGUARDAR",
+                    "real_orders": 0,
+                    "live_execution": "DISABLED",
+                },
+            )
+        rec = get_decision_trace(trace_id)
+        if rec is None:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "found": False,
+                    "trace_id": trace_id,
+                    "storage_mode": "IN_MEMORY_VOLATILE",
+                    "persistent": False,
+                    "decision": "AGUARDAR",
+                    "real_orders": 0,
+                    "live_execution": "DISABLED",
+                },
+            )
+        return {"found": True, **rec}
+
+    @app.post("/api/decisions/validate")
+    def validate_decision_endpoint(body: dict):
+        return validate_and_finalize_decision_payload(body)
+
+    @app.post("/api/domain-contract/guard")
+    def validate_execution_endpoint(body: dict):
+        result = evaluate_execution_attempt(body, action=str(body.get("action") or "EXECUTE_ORDER"))
+        return JSONResponse(status_code=result["http_status"], content=result)
 
     @app.get("/api/montecarlo")
     def simulation(hit_rate: float | None = None, payout: float | None = None, seed: int = 0, symbol: str = "BTCUSDT.OTC", interval: str = "1m"):
@@ -352,6 +530,35 @@ def build_app(store: Store | None = None) -> FastAPI:
             lines.append(",".join(cell(row.get(column)) for column in columns))
         return Response("\n".join(lines) + "\n", media_type="text/csv")
 
+
+
+    @app.get("/api/backup/sqlite")
+    def sqlite_backup_download():
+        """Baixa snapshot SQLite íntegro; rota protegida pelo PasswordGate."""
+        fd, snapshot_path = tempfile.mkstemp(prefix="titan-backup-", suffix=".sqlite3")
+        os.close(fd)
+        try:
+            metadata = db.backup_to(snapshot_path)
+        except Exception as exc:
+            try:
+                os.unlink(snapshot_path)
+            except FileNotFoundError:
+                pass
+            raise HTTPException(status_code=500, detail="Não foi possível gerar o backup.") from exc
+
+        return FileResponse(
+            snapshot_path,
+            media_type="application/vnd.sqlite3",
+            filename=f"titan-backup-{int(time.time())}.sqlite3",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Titan-Backup-SHA256": metadata["sha256"],
+                "X-Titan-Backup-Integrity": metadata["integrity"],
+                "X-Titan-Backup-Size": str(metadata["size_bytes"]),
+            },
+            background=BackgroundTask(os.unlink, snapshot_path),
+        )
 
     @app.get("/api/diagnostics/export")
     def diagnostics_export():
@@ -443,7 +650,13 @@ def build_app(store: Store | None = None) -> FastAPI:
                     )
                     continue
                 await socket.send_json(event)
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            # O cliente pode fechar entre o heartbeat e o envio do próximo tick.
+            # Encerra somente esta conexão; a remoção do listener ocorre no finally.
+            try:
+                await socket.close()
+            except Exception:
+                pass
             return
         finally:
             hub.remove_tick_listener(listener)

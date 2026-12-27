@@ -35,8 +35,12 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
-def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15) -> list[Candle]:
-    start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
+def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", step_ms: int = 60_000, wick_hi: float = 0.15, wick_lo: float = 0.15, now_ms: int | None = None, latest_source: str = "REST_HISTORICAL", all_live: bool = False) -> list[Candle]:
+    if now_ms is None:
+        start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
+    else:
+        aligned_now = int(now_ms) - (int(now_ms) % step_ms)
+        start = aligned_now - len(closes) * step_ms
     out = []
     for i, c in enumerate(closes):
         o = closes[i - 1] if i > 0 else c - 0.1
@@ -52,7 +56,7 @@ def _make_candles(symbol: str, closes: list[float], *, interval: str = "1m", ste
                 low=lo,
                 close=c,
                 volume=10.0,
-                source="REST_HISTORICAL",
+                source="LIVE_WS" if all_live else (latest_source if i == len(closes) - 1 else "REST_HISTORICAL"),
                 received_at_ms=start + (i + 1) * step_ms,
             )
         )
@@ -169,6 +173,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
         suggestion="COMPRA",
         fresh=True,
         source="LIVE_WS",
+        integrity_ok=True,
         entry_close=100.0,
         now_ms=now,
         interval="1m",
@@ -182,7 +187,7 @@ def test_hard_market_closed_gate_blocks_order_and_replaces_with_open_asset(tmp_p
 
     # No scanner, ASSETS[0] tem maior probabilidade (95%), mas fechado -> substituído por ativo aberto
     for sym in ASSETS[:5]:
-        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(80)]):
+        for c in _make_candles(sym, [100.0 + i * 0.4 for i in range(400)], now_ms=now, all_live=True):
             hub.store.insert_candle(c)
         hub.last_rx[sym] = now
 
@@ -276,10 +281,15 @@ def test_filter_monitor_tracks_before_after_without_touching_bankroll_and_api_au
         trade_id=None,
     )
 
-    # Liquida no vencimento com preços reais simulados (BTC sobe=WIN, EURUSD sobe=LOSS na VENDA, ADA sobe=LOSS na VENDA)
-    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_close=101.0, now_ms=t0 + 65_000)
-    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_close=1.1050, now_ms=t0 + 185_000)
-    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_close=0.7050, now_ms=t0 + 490_000)
+    # Liquida no vencimento exato com candles M1 LIVE_WS completos e íntegros
+    def _due_m1(sym, due_at_ms, close_px):
+        open_ms = due_at_ms - 60_000
+        return [Candle(sym, "1m", open_ms, close_px, close_px, close_px, close_px, 10.0, "LIVE_WS", due_at_ms, True, True)]
+
+    obs_by_sym = {o["symbol"]: o for o in store.filter_observations(limit=20)}
+    settle_due_filter_observations(store, symbol="BTCUSDT.OTC", exit_candles=_due_m1("BTCUSDT.OTC", obs_by_sym["BTCUSDT.OTC"]["due_at_ms"], 101.0), now_ms=obs_by_sym["BTCUSDT.OTC"]["due_at_ms"])
+    settle_due_filter_observations(store, symbol="EURUSD.OTC", exit_candles=_due_m1("EURUSD.OTC", obs_by_sym["EURUSD.OTC"]["due_at_ms"], 1.1050), now_ms=obs_by_sym["EURUSD.OTC"]["due_at_ms"])
+    settle_due_filter_observations(store, symbol="ADAUSDT.OTC", exit_candles=_due_m1("ADAUSDT.OTC", obs_by_sym["ADAUSDT.OTC"]["due_at_ms"], 0.7050), now_ms=obs_by_sym["ADAUSDT.OTC"]["due_at_ms"])
 
     # Impacto ZERO na banca real/paper
     assert float(store.auto_account()["balance"]) == bal_before
@@ -325,7 +335,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
 
     # Com ON + stop diário 3% atingido (perda de US$ 1 em US$ 20 = 5% >= 3%), _auto_consider NÃO abre operação
     hub.auto.set_enabled(True)
-    start = 1_700_000_000_000
+    start = 1_700_000_040_000
     hub.auto.on_candle(
         symbol="EURUSD.OTC",
         certified_signal="AGUARDAR",
@@ -333,8 +343,10 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
         suggestion="COMPRA",
         fresh=True,
         source="LIVE_WS",
+        integrity_ok=True,
         entry_close=1.10,
         now_ms=start,
+        candle_open_time_ms=start - 60_000,
         interval="1m",
         horizon=1,
         complete=True,
@@ -347,15 +359,17 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
         suggestion="AGUARDAR",
         fresh=True,
         source="LIVE_WS",
+        integrity_ok=True,
         entry_close=1.05,
         now_ms=start + 60_000,
         interval="1m",
         horizon=1,
         complete=True,
         has_live_probability=True,
+        candle_open_time_ms=(start // 60_000) * 60_000,
     )
     # Agora perda diária é 5% (> 3% stop diário) -> _auto_consider NÃO pode abrir nada!
-    for candle in _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)]):
+    for candle in _make_candles("BTCUSDT.OTC", [100.0 + i * 0.4 for i in range(80)], now_ms=start + 120_000, latest_source="LIVE_WS"):
         hub.store.insert_candle(candle)
     hub.last_rx["BTCUSDT.OTC"] = start + 120_000
     hub.probability_panel = lambda _i: {
@@ -376,7 +390,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
     trigger_candle = Candle(
         symbol="BTCUSDT.OTC",
         interval="1m",
-        open_time_ms=start + 60_000,
+        open_time_ms=((start + 60_000) // 60_000) * 60_000,
         open=131.5,
         high=132.2,
         low=131.4,
@@ -398,7 +412,7 @@ def test_off_mode_freezes_bankroll_and_auto_consider_never_bypasses_daily_stop(t
 from app.meta_labeling import detect_stretched_volatility, evaluate_impulse_timing
 
 
-def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000):
+def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000, all_live=False):
     start = 1_700_000_000_000 - (1_700_000_000_000 % 900_000)
     return [
         Candle(
@@ -410,7 +424,7 @@ def _ohlc_candles(symbol, bars, *, interval="1m", step_ms=60_000):
             low=lo,
             close=c,
             volume=10.0,
-            source="REST_HISTORICAL",
+            source="LIVE_WS" if all_live else "REST_HISTORICAL",
             received_at_ms=start + (i + 1) * step_ms,
         )
         for i, (o, h, lo, c) in enumerate(bars)
@@ -482,12 +496,19 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub = Hub(Store(tmp_path / "vol.db"))
     hub.auto.set_enabled(True)
     sym = "BTCUSDT.OTC"
-    calm = _calm_bars(60)
+    calm = _calm_bars(400)
     prev_close = calm[-1][3]
     spike = calm + [(prev_close, prev_close + 4.0, prev_close - 0.1, prev_close + 3.8)]
-    for c in _ohlc_candles(sym, spike):
+    spike_candles = _ohlc_candles(sym, spike, all_live=True)
+    last = spike_candles[-1]
+    spike_candles[-1] = Candle(
+        symbol=last.symbol, interval=last.interval, open_time_ms=last.open_time_ms,
+        open=last.open, high=last.high, low=last.low, close=last.close, volume=last.volume,
+        source="LIVE_WS", received_at_ms=last.received_at_ms,
+    )
+    for c in spike_candles:
         hub.store.insert_candle(c)
-    last = _ohlc_candles(sym, spike)[-1]
+    last = spike_candles[-1]
     now = last.received_at_ms
     hub.last_rx[sym] = now
     hub.probability_panel = lambda _i: {
@@ -510,8 +531,12 @@ def test_volatility_stretched_veto_is_shadow_logged_in_filter_monitor(tmp_path, 
     hub.scanner.scan(hub, now, force=True)
     assert float(hub.store.auto_account()["balance"]) == bal_before
 
-    # Liquida a sombra ANTES de subir o app (o startup pode liquidar pendências com o relógio real)
-    settle_due_filter_observations(hub.store, symbol=sym, exit_close=prev_close - 1.0, now_ms=now + 120_000)
+    # Liquida a sombra no vencimento exato ANTES de subir o app
+    pending_obs = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
+    assert pending_obs
+    due_ms = int(pending_obs[0]["due_at_ms"])
+    exit_c = Candle(sym, "1m", due_ms - 60_000, prev_close, prev_close, prev_close - 1.0, prev_close - 1.0, 10.0, "LIVE_WS", due_ms, True, True)
+    settle_due_filter_observations(hub.store, symbol=sym, exit_candles=[exit_c], now_ms=due_ms)
     rep = build_filter_monitor_report(hub.store)
     shadow = [o for o in hub.store.filter_observations(limit=50) if o["symbol"] == sym]
     assert shadow and shadow[0]["stage"] == "VETOED_META"

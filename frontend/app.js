@@ -1,3 +1,4 @@
+// TITAN frontend — syntax validation target
 const ASSETS = ["ADAUSDT.OTC","BTCUSDT.OTC","ETHUSDT.OTC","SOLUSDT.OTC","XRPUSDT.OTC","EURUSD.OTC","GBPUSD.OTC","EURGBP.OTC","USDJPY.OTC","GOOGLUSDT.OTC"];
 const MODES = { Cauteloso: 0.60, Equilibrado: 0.55, Ousado: 0.52 };
 const state = {
@@ -15,6 +16,9 @@ const state = {
   m1Loaded: false,
   forming: null,
   refreshGen: 0,
+  latestDecisionTs: {},
+  latestDecisionMeta: {},
+  apiError: null,
   streamUp: false,
   lastTickAt: {},
   relayMs: null,
@@ -26,7 +30,7 @@ const BANCA_KEY = "titan.banca.xglobal";
 const GOAL_PAYOUT_KEY = "titan.goal.payout";
 const GOAL_FRACTION_KEY = "titan.goal.fraction";
 let goalSeq = 0;
-const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000 };
+const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000, "30m": 1800000, "1h": 3600000 };
 const XGLOBAL_WS = "wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8";
 const EASE_MS = 200;
 const PRICE_DECIMALS = {
@@ -95,7 +99,96 @@ function letter(ms) {
   return { Sun: "D", Mon: "S", Tue: "T", Wed: "Q", Thu: "Q", Fri: "S", Sat: "S" }[name] || "·";
 }
 
+const MAX_FUTURE_DECISION_SKEW_MS = 5000;
+
+function _safeBlockedDecision(sym, inc, reason) {
+  return {
+    ...(inc && typeof inc === "object" ? inc : {}),
+    symbol: (inc && inc.symbol) || sym,
+    decision: "AGUARDAR",
+    signal: "AGUARDAR",
+    suggestion: "AGUARDAR",
+    market_validation_status: "DATA_BLOCKED",
+    cost_status: (inc && inc.cost_status) || "DATA_BLOCKED",
+    decision_reason: reason,
+    reason,
+  };
+}
+
+function acceptPayloadDecisions(nextPayload) {
+  if (!nextPayload || typeof nextPayload !== "object") return nextPayload;
+  const nowMs = Date.now();
+  const prevDecisions = (state.payload && state.payload.decisions) || {};
+  const nextDecisions = nextPayload.decisions && typeof nextPayload.decisions === "object" ? { ...nextPayload.decisions } : {};
+  const merged = {};
+  const symbols = new Set([...Object.keys(prevDecisions), ...Object.keys(nextDecisions)]);
+  for (const sym of symbols) {
+    const inc = nextDecisions[sym];
+    const prev = prevDecisions[sym];
+    if (!inc) {
+      if (prev) merged[sym] = prev;
+      continue;
+    }
+    const rawTs = inc.decision_timestamp !== undefined && inc.decision_timestamp !== null && inc.decision_timestamp !== ""
+      ? inc.decision_timestamp
+      : inc.decided_at_ms;
+    const tsMissing = rawTs === undefined || rawTs === null || rawTs === "";
+    const incTs = tsMissing ? NaN : Number(rawTs);
+    const tsInvalid = !tsMissing && (!Number.isFinite(incTs) || incTs <= 0);
+    const tsFuture = Number.isFinite(incTs) && incTs > nowMs + MAX_FUTURE_DECISION_SKEW_MS;
+
+    const incTf = String(inc.timeframe || inc.interval || state.interval || "1m").trim();
+    const incDom = String(inc.market_domain || "UNKNOWN").trim().toUpperCase();
+    const prevMeta = (state.latestDecisionMeta && state.latestDecisionMeta[sym]) || null;
+    const contextChanged = Boolean(
+      prevMeta && (prevMeta.timeframe !== incTf || prevMeta.market_domain !== incDom)
+    );
+
+    if (tsMissing || tsInvalid || tsFuture) {
+      const reason = tsMissing
+        ? "AGUARDAR — decision_timestamp ausente; impossível estabelecer atualidade."
+        : tsInvalid
+          ? "AGUARDAR — decision_timestamp inválido; impossível estabelecer atualidade."
+          : "AGUARDAR — decision_timestamp no futuro (violação de causalidade temporal).";
+      if (prev && !contextChanged) {
+        merged[sym] = prev;
+      } else {
+        merged[sym] = _safeBlockedDecision(sym, inc, reason);
+      }
+      continue;
+    }
+
+    const lastAcceptedTs = Number(state.latestDecisionTs[sym] ?? NaN);
+    if (!contextChanged && Number.isFinite(lastAcceptedTs) && incTs < lastAcceptedTs) {
+      if (prev) merged[sym] = prev;
+      continue;
+    }
+    state.latestDecisionTs[sym] = incTs;
+    if (!state.latestDecisionMeta) state.latestDecisionMeta = {};
+    state.latestDecisionMeta[sym] = { ts: incTs, timeframe: incTf, market_domain: incDom };
+    merged[sym] = inc;
+  }
+  return { ...nextPayload, decisions: merged };
+}
+
 function rowFor(symbol) {
+  if (state.apiError) {
+    return {
+      symbol,
+      market_domain: "UNKNOWN",
+      contract_type: "UNKNOWN_CONTRACT",
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: "DATA_BLOCKED",
+      data_source: "API_UNAVAILABLE",
+      timeframe: state.interval,
+      horizon: state.horizon,
+      decision: "AGUARDAR",
+      suggestion: "AGUARDAR",
+      decision_reason: `AGUARDAR — API indisponível (${state.apiError}).`,
+      reason: `AGUARDAR — API indisponível (${state.apiError}).`,
+      trace_id: "",
+    };
+  }
   const rows = state.payload?.probabilities?.rows || [];
   const row = rows.find((item) => item.symbol === symbol) || {};
   const decision = state.payload?.decisions?.[symbol];
@@ -113,15 +206,152 @@ function rowFor(symbol) {
     p_up: Number(decision.p_up),
     p_down: Number.isFinite(Number(decision.p_down)) ? Number(decision.p_down) : 1 - Number(decision.p_up),
     suggestion: decision.signal || "AGUARDAR",
-    reason: decision.justification || decision.reason || "Decisão calculada no fechamento mais recente.",
+    decision: decision.decision || decision.signal || "AGUARDAR",
+    decision_reason: decision.decision_reason || decision.justification || decision.reason || row.decision_reason || "AGUARDAR — decisão operacional bloqueada pelo contrato de domínio.",
+    reason: decision.decision_reason || decision.justification || decision.reason || "Decisão calculada no fechamento mais recente.",
+    market_domain: decision.market_domain || row.market_domain || "UNKNOWN",
+    contract_type: decision.contract_type || row.contract_type || "UNKNOWN_CONTRACT",
+    cost_status: decision.cost_status || row.cost_status || "DATA_BLOCKED",
+    market_validation_status: decision.market_validation_status || row.market_validation_status || "DATA_BLOCKED",
+    execution_simulation_status: decision.execution_simulation_status || row.execution_simulation_status || "DATA_BLOCKED",
+    evidence_status: decision.evidence_status || row.evidence_status || "DATA_BLOCKED",
+    data_source: decision.data_source || row.data_source || "UNKNOWN",
+    source_timestamp: decision.source_timestamp ?? row.source_timestamp ?? null,
+    available_timestamp: decision.available_timestamp ?? row.available_timestamp ?? null,
+    decision_timestamp: decision.decision_timestamp ?? row.decision_timestamp ?? decidedAt,
+    horizon: decision.horizon ?? row.horizon ?? 1,
+    timeframe: decision.timeframe || decision.interval || row.timeframe || state.interval,
+    trace_id: decision.trace_id || row.trace_id || "",
+    market_label: decision.market_label || row.market_label || formatMarketLabel(symbol, decision.market_domain || row.market_domain),
     live_probability: true,
     probability_source: "DECISAO_AO_VIVO",
     probability_as_of_ms: decidedAt,
   };
 }
 
+const KNOWN_MARKET_DOMAINS = new Set(["CRYPTO_FUTURES", "CRYPTO_SPOT", "FX_SPOT", "CONVENTIONAL_OTHER", "XGLOBAL_OTC"]);
+const VALID_VALIDATION_STATUSES = new Set(["VALIDATED", "RESEARCH_ONLY", "INSUFFICIENT_EVIDENCE", "DATA_BLOCKED"]);
+const VALID_COST_STATUSES = new Set(["KNOWN", "PARTIALLY_KNOWN", "UNKNOWN", "DATA_BLOCKED"]);
+const BLOCKED_CANDLE_STATUSES = new Set(["STALE", "DUPLICATE", "OUT_OF_ORDER", "EMPTY"]);
+
+function formatMarketLabel(symbol, marketDomain, contractType) {
+  const sym = String(symbol || "").trim() || "UNKNOWN_SYMBOL";
+  const dom = String(marketDomain || "").trim().toUpperCase() || "DATA_BLOCKED";
+  if (contractType) {
+    return `${sym} — ${dom} (${String(contractType).trim().toUpperCase()})`;
+  }
+  return `${sym} — ${dom}`;
+}
+
+function resolveBackendDecision(row) {
+  const safeRow = row && typeof row === "object" ? row : {};
+  const symbol = String(safeRow.symbol || "").trim();
+  const domain = String(safeRow.market_domain || "").trim().toUpperCase();
+  const contractType = String(safeRow.contract_type || "").trim().toUpperCase();
+  const validationStatus = String(safeRow.market_validation_status || "DATA_BLOCKED").trim().toUpperCase();
+  const costStatus = String(safeRow.cost_status || "DATA_BLOCKED").trim().toUpperCase();
+  const candleStatus = String(safeRow.candle_status || "").trim().toUpperCase();
+  const traceId = String(safeRow.trace_id || "").trim();
+  const backendDecision = String(safeRow.decision || safeRow.suggestion || "AGUARDAR").trim().toUpperCase();
+  const explicitReason = String(safeRow.decision_reason || safeRow.reason || "").trim();
+  const safeCostStatus = VALID_COST_STATUSES.has(costStatus) ? costStatus : "DATA_BLOCKED";
+
+  if (!domain || domain === "UNKNOWN" || !KNOWN_MARKET_DOMAINS.has(domain)) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || "AGUARDAR — domínio de mercado ausente ou ambíguo (DATA_BLOCKED).",
+      market_domain: domain || "UNKNOWN",
+      contract_type: contractType || "UNKNOWN_CONTRACT",
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  if (!contractType || contractType === "UNKNOWN_CONTRACT") {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || "AGUARDAR — tipo de contrato ausente (DATA_BLOCKED).",
+      market_domain: domain,
+      contract_type: "UNKNOWN_CONTRACT",
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  const symUpper = symbol.toUpperCase();
+  if (symUpper && ((symUpper.endsWith(".OTC") && domain !== "XGLOBAL_OTC") || (!symUpper.endsWith(".OTC") && domain === "XGLOBAL_OTC"))) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || `AGUARDAR — incompatibilidade entre símbolo ${symbol} e domínio ${domain} (DATA_BLOCKED).`,
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  if (candleStatus && BLOCKED_CANDLE_STATUSES.has(candleStatus)) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || `AGUARDAR — qualidade de candle bloqueada (${candleStatus}).`,
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  if (backendDecision !== "AGUARDAR" && !traceId) {
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: explicitReason || "AGUARDAR — trace_id ausente; decisão direcional bloqueada.",
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  if (backendDecision === "AGUARDAR" || validationStatus !== "VALIDATED" || costStatus !== "KNOWN") {
+    const fallbackReason = explicitReason || (
+      `AGUARDAR — domínio ${domain} em ${validationStatus} · custos ${costStatus} (sem autorização operacional).`
+    );
+    return {
+      locked: true,
+      decision: "AGUARDAR",
+      reason: fallbackReason,
+      market_domain: domain,
+      contract_type: contractType,
+      market_validation_status: VALID_VALIDATION_STATUSES.has(validationStatus) ? validationStatus : "DATA_BLOCKED",
+      cost_status: safeCostStatus,
+    };
+  }
+  return {
+    locked: false,
+    decision: backendDecision,
+    reason: explicitReason || "AGUARDAR",
+    market_domain: domain,
+    contract_type: contractType,
+    market_validation_status: validationStatus,
+    cost_status: costStatus,
+  };
+}
+
 function localSuggestion(row) {
   const threshold = MODES[state.mode];
+  const backendGuard = resolveBackendDecision(row);
+  if (backendGuard.locked) {
+    return {
+      suggestion: "AGUARDAR",
+      reason: backendGuard.reason,
+      threshold,
+      pSide: null,
+      market_domain: backendGuard.market_domain,
+      contract_type: backendGuard.contract_type,
+      market_validation_status: backendGuard.market_validation_status,
+      cost_status: backendGuard.cost_status,
+    };
+  }
   if (row.live_probability !== true) {
     return {
       suggestion: "AGUARDAR",
@@ -173,7 +403,7 @@ function bancaText() {
 }
 
 function shortAsset(symbol) {
-  return symbol.replace(".OTC", "").replace("USDT", "");
+  return String(symbol || "").trim();
 }
 
 function axisTime(openMs) {
@@ -787,8 +1017,16 @@ function minuteOpen(bucket, tick) {
 }
 
 function applyDirectTick(tick) {
+  if (!tick || ![tick.time, tick.open, tick.high, tick.low, tick.close].every(Number.isFinite)) return;
+  if (tick.time <= 0 || tick.open <= 0 || tick.high <= 0 || tick.low <= 0 || tick.close <= 0) return;
+  if (tick.high < Math.max(tick.open, tick.close, tick.low) || tick.low > Math.min(tick.open, tick.close, tick.high)) return;
+  state.lastTickEventMs = state.lastTickEventMs || {};
+  const lastEvent = state.lastTickEventMs[state.symbol];
+  if (Number.isFinite(lastEvent) && tick.time < lastEvent) return;
   const bucket = Math.floor(tick.time / 60000) * 60000;
   const prev = state.forming && state.forming.symbol === state.symbol ? state.forming : null;
+  if (prev && bucket < prev.open_time_ms) return;
+  state.lastTickEventMs[state.symbol] = tick.time;
   let bar;
   let fresh = false;
   if (prev && prev.open_time_ms === bucket) {
@@ -868,24 +1106,29 @@ function connectPriceFeed() {
 function onTick(msg) {
   if (!msg || msg.type !== "tick" || !msg.symbol) return;
   if (directFeedOpen()) return;
-  state.lastTickAt[msg.symbol] = Date.now();
   if (Number.isFinite(msg.received_at_ms)) {
     const relay = Date.now() - msg.received_at_ms;
     if (relay >= 0 && relay < 5000) state.relayMs = relay;
   }
   if (msg.symbol !== state.symbol || !msg.forming || !msg.forming.open_time_ms) {
+    state.lastTickAt[msg.symbol] = Date.now();
     paintLiveBadge();
     return;
   }
   const forming = {
     symbol: msg.symbol,
-    open_time_ms: msg.forming.open_time_ms,
+    open_time_ms: Number(msg.forming.open_time_ms),
     open: Number(msg.forming.open),
     high: Number(msg.forming.high),
     low: Number(msg.forming.low),
     close: Number(msg.forming.close),
   };
+  if (![forming.open_time_ms, forming.open, forming.high, forming.low, forming.close].every(Number.isFinite)) return;
+  if (forming.open_time_ms <= 0 || [forming.open, forming.high, forming.low, forming.close].some((price) => price <= 0)) return;
+  if (forming.high < Math.max(forming.open, forming.close, forming.low) || forming.low > Math.min(forming.open, forming.close, forming.high)) return;
   const prev = state.forming;
+  if (prev && prev.symbol === msg.symbol && forming.open_time_ms < prev.open_time_ms) return;
+  state.lastTickAt[msg.symbol] = Date.now();
   if (prev && prev.symbol === msg.symbol && forming.open_time_ms > prev.open_time_ms) {
     upsertM1(prev);
     state.seriesStamp = "";
@@ -926,6 +1169,11 @@ function paintLiveBadge() {
   }
 }
 
+// Cancelamentos permanecem no histórico, mas não contam como operações liquidadas.
+function isSettledTrade(trade) {
+  return Boolean(trade && ["WIN", "LOSS", "EMPATE"].includes(trade.result));
+}
+
 function weekBars(trades) {
   const days = [];
   for (let i = 6; i >= 0; i--) {
@@ -933,7 +1181,7 @@ function weekBars(trades) {
     days.push({ key: spKey(ms), letter: letter(ms), wins: 0, n: 0 });
   }
   (trades || []).forEach((trade) => {
-    if (!trade.closed_at_ms || !trade.result) return;
+    if (!trade.closed_at_ms || !isSettledTrade(trade)) return;
     const key = spKey(trade.closed_at_ms);
     const day = days.find((item) => item.key === key);
     if (!day) return;
@@ -944,7 +1192,7 @@ function weekBars(trades) {
 }
 
 function statsOf(trades) {
-  const closed = (trades || []).filter((trade) => trade.result);
+  const closed = (trades || []).filter(isSettledTrade);
   const wins = closed.filter((trade) => trade.result === "WIN").length;
   const pnl = closed.reduce((sum, trade) => sum + (Number(trade.pnl) || 0), 0);
   return { n: closed.length, wins, pnl, rate: closed.length ? wins / closed.length : 0 };
@@ -1169,7 +1417,8 @@ function operarTemplate() {
     <div id="rsi-wrap" class="subchart ${chartTools().rsi ? "" : "hidden"}"><div id="rsi-chart"></div></div>
     <div id="macd-wrap" class="subchart ${chartTools().macd ? "" : "hidden"}"><div id="macd-chart"></div></div>
     <section class="card" id="signal-card">
-      <div class="muted">SINAL · <b id="signal-symbol">${state.symbol}</b></div>
+      <div class="muted">CONTRATO · <b id="signal-symbol">${state.symbol}</b></div>
+      <div class="muted" id="signal-contract">Domínio: DATA_BLOCKED · Custos: DATA_BLOCKED</div>
       <div class="signal-word wait" id="signal-word">AGUARDAR</div>
       <p id="signal-probs"></p>
       <p class="seal" id="signal-seal"></p>
@@ -1200,6 +1449,7 @@ function operarTemplate() {
     <section class="acc ${state.configOpen ? "open" : ""}" id="config">
       <button type="button" id="config-toggle">Configurações <span class="muted">entrada ${money(0.4)} · meta 120 · expira ${state.horizon}</span></button>
       <div class="body">
+        <div class="field"><span>BACKUP DO BANCO</span><a class="btn ghost" id="download-sqlite-backup" href="/api/backup/sqlite">Baixar backup SQLite</a><div class="muted">Baixa uma cópia consistente do banco, incluindo candles, operações e auditoria. Guarde o arquivo fora deste servidor.</div></div>
         <div class="field"><span>ENTRADA</span><b>US$ 0,40 fixos</b><div class="muted">Stake do paper experimental. Não muda com o modo.</div></div>
         <div class="field"><span>META</span><b>US$ 120</b><div class="muted">US$ 1.000 bloqueada.</div></div>
         <div class="field"><span>STOP LOSS (paper)</span><b>pausa por drawdown e perda diária</b><div class="muted">Limites do simulador. Não aumenta a mão.</div></div>
@@ -1228,7 +1478,15 @@ function patchOperar() {
   set("paper-read-2", money(auto.account.balance));
   set("banca-read", bancaText());
   set("auto-status", auto.enabled ? "LIGADO (ON)" : "DESLIGADO (OFF)");
-  set("signal-symbol", state.symbol);
+  const contractDomain = row.market_domain || guess.market_domain || "UNKNOWN";
+  const contractType = row.contract_type || guess.contract_type || "UNKNOWN_CONTRACT";
+  const valStatus = row.market_validation_status || guess.market_validation_status || "DATA_BLOCKED";
+  const costStatus = row.cost_status || guess.cost_status || "DATA_BLOCKED";
+  set("signal-symbol", formatMarketLabel(state.symbol, contractDomain));
+  set(
+    "signal-contract",
+    `Contrato: ${contractType} · Timeframe: ${row.timeframe || state.interval} · Horizonte: ${row.horizon ?? state.horizon} · Fonte: ${row.data_source || "UNKNOWN"} · Validação: ${valStatus} · Custos: ${costStatus} · Trace: ${row.trace_id || "AUSENTE"}`
+  );
   set("signal-word", guess.suggestion);
   const liveDec = state.payload?.decisions?.[state.symbol];
   const isLiveProbability = row.live_probability === true;
@@ -1430,9 +1688,10 @@ function renderRadar() {
     const x = 50 + Math.cos(angle) * 38;
     const y = 50 + Math.sin(angle) * 38;
     const found = state.radar.find((item) => item.symbol === symbol);
-    return `<div class="blip" style="left:${x}%;top:${y}%">${symbol.replace("USDT.OTC","").replace(".OTC","")}${found ? `<em>${found.suggestion === "AGUARDAR" ? "aguardar" : found.suggestion}</em>` : ""}</div>`;
+    const radarDec = found ? resolveBackendDecision(found).decision : "";
+    return `<div class="blip" style="left:${x}%;top:${y}%">${shortAsset(symbol)}${found ? `<em>${radarDec}</em>` : ""}</div>`;
   }).join("");
-  const allWait = state.radar.length && state.radar.every((item) => item.suggestion === "AGUARDAR");
+  const allWait = state.radar.length && state.radar.every((item) => resolveBackendDecision(item).decision === "AGUARDAR");
   $("view-radar").innerHTML = `
     <h2>Radar</h2>
     <p class="muted">Varre os dez ativos autorizados e mostra a condição, sem certificar.</p>
@@ -1521,16 +1780,16 @@ function renderEstudo() {
 }
 
 const WHEEL_ASSETS = [
-  ["BTCUSDT.OTC", "BT", "BTC"],
-  ["ETHUSDT.OTC", "ET", "ETH"],
-  ["SOLUSDT.OTC", "SO", "SOL"],
-  ["XRPUSDT.OTC", "XR", "XRP"],
-  ["ADAUSDT.OTC", "AD", "ADA"],
-  ["EURUSD.OTC", "EU", "EUR"],
-  ["GBPUSD.OTC", "GB", "GBP"],
-  ["EURGBP.OTC", "EG", "EG"],
-  ["USDJPY.OTC", "UJ", "JPY"],
-  ["GOOGLUSDT.OTC", "GO", "GOOG"],
+  ["BTCUSDT.OTC", "BT", "BTCUSDT.OTC"],
+  ["ETHUSDT.OTC", "ET", "ETHUSDT.OTC"],
+  ["SOLUSDT.OTC", "SO", "SOLUSDT.OTC"],
+  ["XRPUSDT.OTC", "XR", "XRPUSDT.OTC"],
+  ["ADAUSDT.OTC", "AD", "ADAUSDT.OTC"],
+  ["EURUSD.OTC", "EU", "EURUSD.OTC"],
+  ["GBPUSD.OTC", "GB", "GBPUSD.OTC"],
+  ["EURGBP.OTC", "EG", "EURGBP.OTC"],
+  ["USDJPY.OTC", "UJ", "USDJPY.OTC"],
+  ["GOOGLUSDT.OTC", "GO", "GOOGLUSDT.OTC"],
 ];
 const WHEEL_AGENTS = ["Tendência", "S/R", "Anatomia", "Padrões", "Momentum", "Volatilidade", "Regime", "Expectativa", "Risco", "Rede"];
 const WHEEL_GLYPHS = ["↗", "≡", "▭", "✶", "M", "~", "R", "E", "!", "N"];
@@ -1756,7 +2015,7 @@ function paintEquityCard() {
   set("equity-pnl", sign(pnl) + deskMoney(Math.abs(pnl)), pnl > 0 ? "up" : pnl < 0 ? "down" : "neutral");
   set("equity-roi", sign(roi) + Math.abs(roi).toFixed(2) + "%", roi > 0 ? "up" : roi < 0 ? "down" : "neutral");
   const settled = (auto.trades || [])
-    .filter((trade) => trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
+    .filter((trade) => isSettledTrade(trade) && trade.balance_after != null && trade.closed_at_ms && Number.isFinite(Number(trade.balance_after)))
     .slice()
     .sort((a, b) => (Number(a.closed_at_ms) - Number(b.closed_at_ms)) || (Number(a.id) - Number(b.id)));
   const points = [{ val: EQUITY_BASE, tag: "S", kind: "start" }];
@@ -1906,7 +2165,7 @@ function paintPositionsAndTrades() {
     const recent = (auto.trades || []).slice(0, 8);
     tradesHost.innerHTML = recent.length ? recent.map((t) => {
       const cls = t.result === "WIN" ? "up" : t.result === "LOSS" ? "down" : "k";
-      const pnlVal = t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl)));
+      const pnlVal = t.result === "CANCELED" ? "CANCELADA" : (t.pnl == null ? (t.direction === "COMPRA" ? "COMPRA" : "VENDA") : (Number(t.pnl) >= 0 ? "+" : "-") + deskMoney(Math.abs(Number(t.pnl))));
       const tm = (t.closed_at_ms || t.opened_at_ms)
         ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(t.closed_at_ms || t.opened_at_ms))
         : "—";
@@ -2006,6 +2265,22 @@ function deskHtml() {
     + '<div class="agent-orb big"><span class="orb-shine"></span><span class="orb-eye left"></span><span class="orb-eye right"></span></div></div>'
     + '<button type="button" id="st-pill" class="orb-verdict-pill aguardar">SCAN</button></div></div>'
     + '<div class="chart-empty" id="chart-empty">Sem candles reais neste recorte.</div></div></section>'
+    + '<section class="v2-card v2-contract-card" id="desk-contract-card" aria-label="Contrato operacional de mercado">'
+    + '<div class="v2-contract-head"><b id="desk-market-info">' + formatMarketLabel(state.symbol, "UNKNOWN") + '</b><span class="v2-decision-badge wait" id="desk-decision-badge">AGUARDAR</span></div>'
+    + '<div class="v2-contract-grid">'
+    + '<div><span class="k">Estado operacional</span><b id="desk-op-state">REAL_ORDERS=0 · DISABLED</b></div>'
+    + '<div><span class="k">Validação do domínio</span><b id="desk-domain-validation">DATA_BLOCKED</b></div>'
+    + '<div><span class="k">Custos</span><b id="desk-cost-status">DATA_BLOCKED</b></div>'
+    + '<div><span class="k">Probabilidades</span><b id="desk-probs">P(alta) — · P(baixa) —</b></div>'
+    + '<div><span class="k">Timeframe</span><b id="desk-timeframe">' + state.interval + '</b></div>'
+    + '<div><span class="k">Horizonte</span><b id="desk-horizon">' + state.horizon + '</b></div>'
+    + '<div><span class="k">Fonte dos dados</span><b id="desk-data-source">UNKNOWN</b></div>'
+    + '<div><span class="k">trace_id</span><b id="desk-trace-id">AUSENTE</b></div>'
+    + '</div>'
+    + '<p class="v2-abstention-reason" id="desk-abstention-reason">AGUARDAR — aguardando contrato operacional do backend.</p>'
+    + '</section>'
+    + visualLayerSectionHtml()
+    + evidenceCenterSectionHtml()
     + '<section class="v2-card equity-card" id="equity-card">'
     + '<div class="pf-top"><div class="pf-top-l"><b>Portfolio</b> <span class="k" id="desk-session">—</span></div>'
     + '<div class="pf-top-c"><span class="pf-pill check" id="portfolio-status-pill">CHECK</span><span class="pf-track"><i></i><i class="on"></i><i></i><i class="on"></i><i></i></span><span class="pf-asset" id="portfolio-asset-pill">$BTC</span></div>'
@@ -2045,7 +2320,32 @@ function patchDesk() {
   const on = Boolean(auto.enabled);
 
   const banner = $("desk-alert-banner");
-  const verdict = row?.verdict || "AGUARDAR";
+  const contractRow = rowFor(state.symbol);
+  const contractGuard = resolveBackendDecision(contractRow);
+  const verdict = contractGuard.decision;
+  const contractDomain = contractRow.market_domain || contractGuard.market_domain || "UNKNOWN";
+  const contractType = contractRow.contract_type || contractGuard.contract_type || "UNKNOWN_CONTRACT";
+  const contractVal = contractRow.market_validation_status || contractGuard.market_validation_status || "DATA_BLOCKED";
+  const contractCost = contractRow.cost_status || contractGuard.cost_status || "DATA_BLOCKED";
+  set("desk-market-info", formatMarketLabel(state.symbol, contractDomain, contractType));
+  const decBadge = $("desk-decision-badge");
+  if (decBadge) {
+    setTextStable(decBadge, contractGuard.decision);
+    setClassStable(decBadge, "v2-decision-badge " + (contractGuard.decision === "AGUARDAR" ? "wait" : "active"));
+  }
+  set("desk-op-state", state.apiError ? "API_UNAVAILABLE · REAL_ORDERS=0" : "LIVE_EXECUTION=DISABLED · REAL_ORDERS=0");
+  set("desk-domain-validation", contractVal);
+  set("desk-cost-status", contractCost);
+  const isLiveProb = contractRow.live_probability === true && Number.isFinite(Number(contractRow.p_up));
+  const pUpDisp = isLiveProb ? (Number(contractRow.p_up) * 100).toFixed(1) + "%" : "—";
+  const pDownDisp = isLiveProb ? ((contractRow.p_down != null && Number.isFinite(Number(contractRow.p_down)) ? Number(contractRow.p_down) : 1 - Number(contractRow.p_up)) * 100).toFixed(1) + "%" : "—";
+  set("desk-probs", "P(alta) " + pUpDisp + " · P(baixa) " + pDownDisp);
+  set("desk-timeframe", String(contractRow.timeframe || state.interval || "1m"));
+  set("desk-horizon", String(contractRow.horizon ?? state.horizon ?? 1));
+  set("desk-data-source", String(contractRow.data_source || "UNKNOWN"));
+  set("desk-trace-id", String(contractRow.trace_id || "AUSENTE"));
+  set("desk-abstention-reason", contractGuard.reason || contractRow.decision_reason || "AGUARDAR — sem autorização operacional.");
+  syncVisualLayerForDesk(contractRow);
   const hasVeto = log[0] && /E<=0|cooldown|quarentena|stop diário|limite|bloqueado/.test(log[0].reason || "");
   if (banner) {
     banner.className = "v2-alert-bar " + (!on ? "state-off" : hasVeto ? "state-veto" : openTrades.length ? "state-on" : "state-scan");
@@ -2207,6 +2507,13 @@ function bindDesk() {
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
     if (symbol) { state.manualAsset = true; await chooseSymbol(symbol); paintBestBadge(); return; }
     if (event.target.closest("#auto-toggle")) { await setAuto(!autoBook().enabled); return; }
+    const visualTf = event.target.closest("[data-visual-tf]")?.dataset.visualTf;
+    if (visualTf) { setVisualLayerTimeframe(visualTf); return; }
+    const overlayKey = event.target.closest("[data-overlay]")?.dataset.overlay;
+    if (overlayKey) { toggleVisualOverlay(overlayKey); return; }
+    if (event.target.closest("#ec-refresh-btn")) { await fetchEvidenceCenter({ manual: true }); return; }
+    const ecTab = event.target.closest("[data-ec-tab]")?.dataset.ecTab;
+    if (ecTab) { setEvidenceCenterTab(ecTab); return; }
     if (event.target.id === "go-sim") { await startSim(); }
   });
 }
@@ -2653,6 +2960,7 @@ function renderDesk() {
   if (!$("desk-root")) {
     $("desk").innerHTML = deskHtml();
     bindDesk();
+    fetchEvidenceCenter();
     mountLiveChart();
     startChoreography();
   }
@@ -2688,8 +2996,18 @@ function go(name) {
 async function refresh() {
   const gen = ++state.refreshGen;
   const prev = state.symbol;
-  state.payload = await api("/api/state");
+  let nextPayload;
+  try {
+    nextPayload = await api("/api/state");
+  } catch (err) {
+    if (gen !== state.refreshGen) return;
+    state.apiError = String(err?.message || "API indisponível");
+    render();
+    throw err;
+  }
   if (gen !== state.refreshGen) return;
+  state.apiError = null;
+  state.payload = acceptPayloadDecisions(nextPayload);
   if (state.payload.selected) state.symbol = state.payload.selected;
   applyChartFocus();
   if (state.symbol !== prev) {
@@ -2752,7 +3070,11 @@ async function loadCandles() {
 
 function openAssets() {
   $("sheet-title").textContent = "Trocar ativo";
-  $("sheet-body").innerHTML = ASSETS.map((symbol) => `<button type="button" class="tool" data-symbol="${symbol}">${symbol}</button>`).join("");
+  $("sheet-body").innerHTML = ASSETS.map((symbol) => {
+    const r = rowFor(symbol);
+    const label = formatMarketLabel(symbol, r?.market_domain || "UNKNOWN");
+    return `<button type="button" class="tool" data-symbol="${symbol}">${label}</button>`;
+  }).join("");
   $("sheet").classList.remove("hidden");
   $("sheet-body").querySelectorAll("[data-symbol]").forEach((button) => {
     button.onclick = async () => {
@@ -2919,6 +3241,909 @@ function bootRoute() {
   $("sheet-close").onclick = () => $("sheet").classList.add("hidden");
 }
 
+
+// ============================================================================
+// FRENTE R — Camada Visual Preditiva, Overlays Causais e Scanner Interno TITAN
+// Renderização estritamente exclusiva no TITAN (ZERO injeção na XGlobal).
+// ============================================================================
+const visualLayerState = {
+  tf: "M1",
+  symbol: "",
+  domain: "",
+  data: null,
+  error: null,
+  loading: false,
+  updateStatus: "UNAVAILABLE",
+  gen: 0,
+  fetchCount: 0,
+  lastKey: "",
+  lastCandleSig: "",
+  lastAcceptedTs: null,
+  staleResponsesRejected: 0,
+  contextMismatchRejected: 0,
+  abortController: null,
+  toggles: {
+    moving_averages: true,
+    trend_channel: true,
+    swings: true,
+  },
+};
+
+function visualLayerSectionHtml() {
+  return '<section class="v2-card v2-visual-card" id="front-r-visual-section" data-render-target="TITAN_INTERNAL_UI_ONLY" aria-label="Camada Visual Preditiva TITAN">'
+    + '<div class="vr-head">'
+    + '<div class="vr-title-group">'
+    + '<b>Camada Visual TITAN (R1–R5)</b>'
+    + '<span class="vr-badge vr-badge-titan" id="vr-scope-badge">SOMENTE TITAN · SEM XGLOBAL</span>'
+    + '<span class="vr-badge vr-badge-wait" id="vr-decision-badge">AGUARDAR</span>'
+    + '</div>'
+    + '<div class="vr-meta-group">'
+    + '<span class="vr-meta-pill" id="vr-symbol-pill">' + state.symbol + '</span>'
+    + '<span class="vr-meta-pill" id="vr-domain-pill">XGLOBAL_OTC</span>'
+    + '<span class="vr-meta-pill" id="vr-quality-pill">CARREGANDO</span>'
+    + '</div></div>'
+    + '<div class="vr-descriptive-banner" id="vr-descriptive-banner" role="note">Ferramentas visuais descritivas (EMA9, EMA21, SMA50, canal, swings, estrutura, scanner e explicações) — sem validação de vantagem econômica e sem geração de ordens.</div>'
+    + '<div class="vr-toolbar">'
+    + '<div class="vr-tf-group" role="group" aria-label="Timeframe da camada visual">'
+    + '<button type="button" class="vr-btn on" data-visual-tf="M1" aria-pressed="true">M1</button>'
+    + '<button type="button" class="vr-btn" data-visual-tf="M5" aria-pressed="false">M5</button>'
+    + '<button type="button" class="vr-btn" data-visual-tf="M15" aria-pressed="false">M15</button>'
+    + '</div>'
+    + '<div class="vr-toggle-group" role="group" aria-label="Controles de overlays">'
+    + '<button type="button" class="vr-toggle on" data-overlay="moving_averages" aria-pressed="true">R1 Médias</button>'
+    + '<button type="button" class="vr-toggle on" data-overlay="trend_channel" aria-pressed="true">R2 Canal</button>'
+    + '<button type="button" class="vr-toggle on" data-overlay="swings" aria-pressed="true">R3 Topos/Fundos</button>'
+    + '</div></div>'
+    + '<div class="vr-chart-box">'
+    + '<svg id="visual-layer-svg" class="vr-svg" viewBox="0 0 640 220" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Gráfico causal com overlays R1, R2 e R3"></svg>'
+    + '<div class="vr-empty hidden" id="visual-layer-empty">Dados insuficientes para overlays causais neste recorte. Decisão mantida em AGUARDAR.</div>'
+    + '</div>'
+    + '<div class="vr-legend" id="visual-layer-legend">'
+    + '<span><i style="background:#38E8FF"></i>EMA 9</span>'
+    + '<span><i style="background:#F59E0B"></i>EMA 21</span>'
+    + '<span><i style="background:#A78BFA"></i>SMA 50</span>'
+    + '<span><i style="background:#36F2B3"></i>Canal Causal / Fundo (SL)</span>'
+    + '<span><i style="background:#FF3366"></i>Topo Causal (SH)</span>'
+    + '</div>'
+    + '<div class="vr-panels">'
+    + '<div class="vr-subpanel" id="visual-scanner-panel">'
+    + '<div class="vr-subhead"><b>R4 · Scanner Gráfico Interno</b><span class="k" id="vr-scanner-status">—</span></div>'
+    + '<div class="vr-scan-grid">'
+    + '<div><span class="k">Tendência</span><b id="vr-scan-trend">—</b></div>'
+    + '<div><span class="k">Regime</span><b id="vr-scan-regime">—</b></div>'
+    + '<div><span class="k">Inclinação</span><b id="vr-scan-slope">—</b></div>'
+    + '<div><span class="k">Volatilidade</span><b id="vr-scan-vol">—</b></div>'
+    + '<div><span class="k">Estrutura</span><b id="vr-scan-struct">—</b></div>'
+    + '<div><span class="k">Alinhamento</span><b id="vr-scan-align">—</b></div>'
+    + '<div><span class="k">Suporte próx.</span><b id="vr-scan-sup">—</b></div>'
+    + '<div><span class="k">Resistência próx.</span><b id="vr-scan-res">—</b></div>'
+    + '<div><span class="k">Qualidade dados</span><b id="vr-scan-qual">—</b></div>'
+    + '</div>'
+    + '<div class="vr-wait-box"><span class="k">Condições de AGUARDAR</span><ul id="vr-scan-wait" class="vr-list"></ul></div>'
+    + '</div>'
+    + '<div class="vr-subpanel" id="visual-explanation-panel">'
+    + '<div class="vr-subhead"><b>R5 · Explicação Visual Rastreável</b><span class="k" id="vr-exp-trace">—</span></div>'
+    + '<p class="vr-why" id="vr-exp-why">AGUARDAR — aguardando avaliação causal da camada visual.</p>'
+    + '<div class="vr-exp-cols">'
+    + '<div><span class="k">Identificados</span><ul id="vr-exp-identified" class="vr-list"></ul></div>'
+    + '<div><span class="k">Concordam</span><ul id="vr-exp-agree" class="vr-list"></ul></div>'
+    + '<div><span class="k">Divergem</span><ul id="vr-exp-diverge" class="vr-list"></ul></div>'
+    + '<div><span class="k">Ausentes / Impedimentos</span><ul id="vr-exp-missing" class="vr-list"></ul></div>'
+    + '</div>'
+    + '<div class="vr-trace-foot" id="vr-exp-foot">Influência preditiva: DESABILITADA · REAL_ORDERS=0</div>'
+    + '</div></div></section>';
+}
+
+function _visualContextKey(sym, tf, dom) {
+  return String(sym || "") + "|" + String(tf || "M1") + "|" + String(dom || "");
+}
+
+function _visualCandleSignature(sym) {
+  const list = Array.isArray(state.candles) ? state.candles : [];
+  const last = list.length ? list[list.length - 1] : null;
+  if (!last || (last.symbol && last.symbol !== sym)) return "0";
+  return String(list.length) + ":" + String(last.open_time_ms ?? "") + ":" + String(last.close ?? "");
+}
+
+function _visualPayloadTimestamp(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const direct = Number(payload.data_timestamp ?? payload.observability?.data_timestamp);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const candles = payload.visualization?.candles;
+  if (Array.isArray(candles) && candles.length) {
+    const last = candles[candles.length - 1];
+    const ts = Number(last?.close_time_ms ?? last?.open_time_ms);
+    if (Number.isFinite(ts) && ts > 0) return ts;
+  }
+  return null;
+}
+
+function _vrFmtTsSp(ms) {
+  const num = Number(ms);
+  if (!Number.isFinite(num) || num <= 0) return "—";
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).format(new Date(num)) + " BRT";
+  } catch {
+    return String(num);
+  }
+}
+
+function clearVisualLayerOverlays() {
+  const svg = $("visual-layer-svg");
+  if (svg) svg.innerHTML = "";
+}
+
+function setVisualLayerTimeframe(tf) {
+  const norm = ["M1", "M5", "M15"].includes(String(tf).toUpperCase()) ? String(tf).toUpperCase() : "M1";
+  if (visualLayerState.tf === norm && visualLayerState.data && !visualLayerState.error) {
+    renderVisualLayerPanel();
+    return;
+  }
+  visualLayerState.tf = norm;
+  visualLayerState.data = null;
+  visualLayerState.error = null;
+  visualLayerState.lastAcceptedTs = null;
+  visualLayerState.loading = true;
+  visualLayerState.updateStatus = "UPDATING";
+  const sym = String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC");
+  visualLayerState.symbol = sym;
+  visualLayerState.lastKey = _visualContextKey(sym, norm, visualLayerState.domain);
+  clearVisualLayerOverlays();
+  renderVisualLayerPanel();
+  fetchVisualLayer(true);
+}
+
+function toggleVisualOverlay(key) {
+  if (!Object.prototype.hasOwnProperty.call(visualLayerState.toggles, key)) return;
+  visualLayerState.toggles[key] = !visualLayerState.toggles[key];
+  renderVisualLayerPanel();
+}
+
+function syncVisualLayerForDesk(contractRow) {
+  const sym = String(state.symbol || contractRow?.symbol || "BTCUSDT.OTC");
+  const dom = String(contractRow?.market_domain || "");
+  const key = _visualContextKey(sym, visualLayerState.tf, dom);
+  const candleSig = _visualCandleSignature(sym);
+  if (key !== visualLayerState.lastKey) {
+    visualLayerState.symbol = sym;
+    visualLayerState.domain = dom;
+    visualLayerState.lastKey = key;
+    visualLayerState.lastCandleSig = candleSig;
+    visualLayerState.data = null;
+    visualLayerState.error = null;
+    visualLayerState.lastAcceptedTs = null;
+    visualLayerState.loading = true;
+    visualLayerState.updateStatus = "UPDATING";
+    clearVisualLayerOverlays();
+    renderVisualLayerPanel();
+    fetchVisualLayer(true);
+  } else if (candleSig !== visualLayerState.lastCandleSig && candleSig !== "0") {
+    visualLayerState.lastCandleSig = candleSig;
+    fetchVisualLayer(false);
+  } else {
+    renderVisualLayerPanel();
+  }
+}
+
+async function fetchVisualLayer(force) {
+  const reqSym = String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC");
+  const reqTf = visualLayerState.tf || "M1";
+  const reqDom = visualLayerState.domain || "";
+  const reqKey = _visualContextKey(reqSym, reqTf, reqDom);
+  visualLayerState.symbol = reqSym;
+  visualLayerState.lastKey = reqKey;
+
+  if (visualLayerState.abortController) {
+    try { visualLayerState.abortController.abort(); } catch {}
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  visualLayerState.abortController = controller;
+
+  const gen = ++visualLayerState.gen;
+  visualLayerState.fetchCount += 1;
+  visualLayerState.loading = true;
+  visualLayerState.updateStatus = "UPDATING";
+  renderVisualLayerPanel();
+
+  const qs = "symbol=" + encodeURIComponent(reqSym) + "&tf=" + encodeURIComponent(reqTf) + (reqDom ? "&domain=" + encodeURIComponent(reqDom) : "");
+  try {
+    const payload = await api("/api/visual-layer?" + qs, controller ? { signal: controller.signal } : undefined);
+    const currentKey = _visualContextKey(
+      String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC"),
+      visualLayerState.tf || "M1",
+      visualLayerState.domain || ""
+    );
+    if (gen !== visualLayerState.gen) {
+      visualLayerState.staleResponsesRejected += 1;
+      return;
+    }
+    if (currentKey !== reqKey) {
+      visualLayerState.contextMismatchRejected += 1;
+      return;
+    }
+    if (!payload || typeof payload !== "object" || !payload.causal_features || typeof payload.causal_features !== "object") {
+      visualLayerState.data = null;
+      visualLayerState.loading = false;
+      visualLayerState.lastAcceptedTs = null;
+      visualLayerState.error = "Resposta vazia ou inválida do endpoint visual.";
+      visualLayerState.updateStatus = "ERROR";
+      clearVisualLayerOverlays();
+      renderVisualLayerPanel();
+      return;
+    }
+    const payloadSym = String(payload.symbol || "");
+    const payloadTf = String(payload.timeframe || "").toUpperCase();
+    const payloadDom = String(payload.market_domain || "");
+    if (payloadSym !== reqSym || payloadTf !== reqTf || (reqDom && payloadDom && payloadDom !== reqDom)) {
+      visualLayerState.contextMismatchRejected += 1;
+      return;
+    }
+    const incomingTs = _visualPayloadTimestamp(payload);
+    if (incomingTs != null && visualLayerState.lastAcceptedTs != null && incomingTs < visualLayerState.lastAcceptedTs) {
+      visualLayerState.staleResponsesRejected += 1;
+      visualLayerState.loading = false;
+      renderVisualLayerPanel();
+      return;
+    }
+    visualLayerState.data = payload;
+    visualLayerState.error = null;
+    visualLayerState.loading = false;
+    if (incomingTs != null) {
+      visualLayerState.lastAcceptedTs = incomingTs;
+    }
+    const dqStatus = String(payload.data_quality_status || payload.causal_features?.data_quality?.status || "INSUFFICIENT_DATA");
+    visualLayerState.updateStatus = String(
+      payload.update_status
+      || (dqStatus === "OK" ? "FRESH" : dqStatus === "STALE" ? "STALE" : dqStatus === "DEGRADED" ? "DEGRADED" : "UNAVAILABLE")
+    );
+    renderVisualLayerPanel();
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    const currentKey = _visualContextKey(
+      String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC"),
+      visualLayerState.tf || "M1",
+      visualLayerState.domain || ""
+    );
+    if (gen !== visualLayerState.gen || currentKey !== reqKey) {
+      visualLayerState.staleResponsesRejected += 1;
+      return;
+    }
+    visualLayerState.data = null;
+    visualLayerState.loading = false;
+    visualLayerState.lastAcceptedTs = null;
+    visualLayerState.error = String(err?.message || "Endpoint visual indisponível");
+    visualLayerState.updateStatus = "ERROR";
+    clearVisualLayerOverlays();
+    renderVisualLayerPanel();
+  }
+}
+
+function _vrEsc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function _vrListHtml(items, fallbackText) {
+  const list = Array.isArray(items) && items.length ? items : [fallbackText];
+  return list.map((item) => "<li>" + _vrEsc(item) + "</li>").join("");
+}
+
+function _vrFmtBps(v) {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  const num = Number(v);
+  return (num > 0 ? "+" : "") + num.toFixed(2) + " bps";
+}
+
+function renderVisualLayerSvg(payload) {
+  const svg = $("visual-layer-svg");
+  const empty = $("visual-layer-empty");
+  if (!svg) return;
+  svg.innerHTML = "";
+  const candles = payload?.visualization?.candles || [];
+  if (!candles.length) {
+    if (empty) empty.classList.remove("hidden");
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+
+  const W = 640;
+  const H = 220;
+  const padL = 10;
+  const padR = 54;
+  const padT = 14;
+  const padB = 18;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const overlays = payload?.visualization?.overlays || {};
+  const tgl = visualLayerState.toggles;
+  let minP = Infinity;
+  let maxP = -Infinity;
+  const extend = (v) => {
+    const n = Number(v);
+    if (Number.isFinite(n)) {
+      if (n < minP) minP = n;
+      if (n > maxP) maxP = n;
+    }
+  };
+  candles.forEach((c) => { extend(c.high); extend(c.low); });
+  if (tgl.trend_channel) {
+    (overlays.trend_channel?.upper || []).forEach((p) => extend(p.value));
+    (overlays.trend_channel?.lower || []).forEach((p) => extend(p.value));
+  }
+  if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+    minP = 0; maxP = 1;
+  }
+  const margin = (maxP - minP) * 0.06 || 1e-6;
+  minP -= margin;
+  maxP += margin;
+
+  const n = candles.length;
+  const stepX = plotW / Math.max(n, 1);
+  const toX = (i) => padL + (i + 0.5) * stepX;
+  const toY = (p) => padT + ((maxP - p) / (maxP - minP)) * plotH;
+  const tsToIdx = new Map();
+  candles.forEach((c, idx) => tsToIdx.set(c.open_time_ms, idx));
+
+  const parts = [];
+  // Grade horizontal sutil
+  for (let g = 0; g <= 3; g++) {
+    const y = padT + (plotH * g) / 3;
+    const px = maxP - ((maxP - minP) * g) / 3;
+    parts.push('<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#1e2536" stroke-width="1" />');
+    parts.push('<text x="' + (W - padR + 4) + '" y="' + (y + 3).toFixed(1) + '" fill="#64748b" font-size="9" font-family="monospace">' + px.toFixed(px > 100 ? 1 : 4) + '</text>');
+  }
+
+  // R2: Canal de Tendência Causal
+  if (tgl.trend_channel && overlays.trend_channel) {
+    const up = (overlays.trend_channel.upper || []).filter((p) => tsToIdx.has(p.open_time_ms));
+    const lo = (overlays.trend_channel.lower || []).filter((p) => tsToIdx.has(p.open_time_ms));
+    const mi = (overlays.trend_channel.middle || []).filter((p) => tsToIdx.has(p.open_time_ms));
+    if (up.length >= 2 && lo.length >= 2) {
+      const polyPts = up.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1))
+        .concat(lo.slice().reverse().map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)))
+        .join(" ");
+      parts.push('<g data-overlay-layer="trend_channel">');
+      parts.push('<polygon points="' + polyPts + '" fill="rgba(54,242,179,0.08)" />');
+      parts.push('<polyline fill="none" stroke="#36F2B3" stroke-width="1.3" points="' + up.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)).join(" ") + '" />');
+      parts.push('<polyline fill="none" stroke="#36F2B3" stroke-width="1.3" points="' + lo.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)).join(" ") + '" />');
+      if (mi.length >= 2) {
+        parts.push('<polyline fill="none" stroke="#94A3B8" stroke-width="1" stroke-dasharray="4 3" points="' + mi.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)).join(" ") + '" />');
+      }
+      parts.push("</g>");
+    }
+  }
+
+  // Candles fechados
+  const bodyW = Math.max(2, Math.min(8, stepX * 0.62));
+  parts.push('<g data-overlay-layer="candles">');
+  candles.forEach((c, idx) => {
+    const x = toX(idx);
+    const yH = toY(c.high);
+    const yL = toY(c.low);
+    const yO = toY(c.open);
+    const yC = toY(c.close);
+    const up = c.close >= c.open;
+    const col = up ? "#22c55e" : "#ef4444";
+    const top = Math.min(yO, yC);
+    const bh = Math.max(1.2, Math.abs(yC - yO));
+    parts.push('<line x1="' + x.toFixed(1) + '" y1="' + yH.toFixed(1) + '" x2="' + x.toFixed(1) + '" y2="' + yL.toFixed(1) + '" stroke="' + col + '" stroke-width="1" />');
+    parts.push('<rect x="' + (x - bodyW / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bodyW.toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + col + '" />');
+  });
+  parts.push("</g>");
+
+  // R1: Médias Móveis Visuais
+  if (tgl.moving_averages && overlays.moving_averages) {
+    parts.push('<g data-overlay-layer="moving_averages">');
+    const maSpecs = [
+      ["ema_9", "#38E8FF", "1.6"],
+      ["ema_21", "#F59E0B", "1.5"],
+      ["sma_50", "#A78BFA", "1.4"],
+    ];
+    maSpecs.forEach(([key, color, sw]) => {
+      const pts = (overlays.moving_averages[key] || [])
+        .filter((p) => tsToIdx.has(p.open_time_ms))
+        .map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1));
+      if (pts.length >= 2) {
+        parts.push('<polyline fill="none" stroke="' + color + '" stroke-width="' + sw + '" points="' + pts.join(" ") + '" />');
+      }
+    });
+    parts.push("</g>");
+  }
+
+  // R3: Topos e Fundos Causais + Regiões S/R
+  if (tgl.swings && overlays.swings) {
+    parts.push('<g data-overlay-layer="swings">');
+    (overlays.swings.resistance_levels || []).slice(0, 2).forEach((lv) => {
+      const y = toY(lv.price);
+      if (y >= padT && y <= H - padB) {
+        parts.push('<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="rgba(255,51,102,0.45)" stroke-width="1" stroke-dasharray="3 3" />');
+      }
+    });
+    (overlays.swings.support_levels || []).slice(0, 2).forEach((lv) => {
+      const y = toY(lv.price);
+      if (y >= padT && y <= H - padB) {
+        parts.push('<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="rgba(54,242,179,0.45)" stroke-width="1" stroke-dasharray="3 3" />');
+      }
+    });
+    (overlays.swings.swing_highs || []).forEach((sh) => {
+      if (!tsToIdx.has(sh.open_time_ms)) return;
+      const x = toX(tsToIdx.get(sh.open_time_ms));
+      const y = toY(sh.price);
+      parts.push('<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="3.2" fill="#FF3366" />');
+      parts.push('<text x="' + x.toFixed(1) + '" y="' + Math.max(10, y - 5).toFixed(1) + '" text-anchor="middle" fill="#FF3366" font-size="8" font-family="monospace">SH</text>');
+    });
+    (overlays.swings.swing_lows || []).forEach((sl) => {
+      if (!tsToIdx.has(sl.open_time_ms)) return;
+      const x = toX(tsToIdx.get(sl.open_time_ms));
+      const y = toY(sl.price);
+      parts.push('<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="3.2" fill="#36F2B3" />');
+      parts.push('<text x="' + x.toFixed(1) + '" y="' + Math.min(H - 4, y + 11).toFixed(1) + '" text-anchor="middle" fill="#36F2B3" font-size="8" font-family="monospace">SL</text>');
+    });
+    parts.push("</g>");
+  }
+
+  svg.innerHTML = parts.join("");
+}
+
+function _vrSet(id, val) {
+  const el = $(id);
+  if (el) el.textContent = String(val ?? "");
+}
+
+function renderVisualLayerPanel() {
+  const sec = $("front-r-visual-section");
+  if (!sec) return;
+  sec.querySelectorAll("[data-visual-tf]").forEach((btn) => {
+    const active = btn.dataset.visualTf === visualLayerState.tf;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  sec.querySelectorAll("[data-overlay]").forEach((btn) => {
+    const on = Boolean(visualLayerState.toggles[btn.dataset.overlay]);
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+
+  const payload = visualLayerState.data;
+  _vrSet("vr-symbol-pill", payload?.symbol || state.symbol || "—");
+  _vrSet("vr-domain-pill", payload?.market_domain || visualLayerState.domain || "DATA_BLOCKED");
+  _vrSet("vr-decision-badge", "AGUARDAR");
+
+  if (!payload) {
+    const isUpdating = Boolean(visualLayerState.loading && !visualLayerState.error);
+    const isError = Boolean(visualLayerState.error);
+    const pillText = isUpdating ? "ATUALIZANDO..." : isError ? "ERRO · INDISPONÍVEL" : "SEM DADOS";
+    const statusCode = isUpdating ? "UPDATING" : isError ? "ERROR" : "INSUFFICIENT_DATA";
+    const fallbackReason = isUpdating
+      ? "Atualizando análise causal para " + String(state.symbol || visualLayerState.symbol || "—") + " (" + String(visualLayerState.tf) + ")..."
+      : (visualLayerState.error || "Sem candles fechados suficientes para overlays causais neste recorte.");
+
+    _vrSet("vr-quality-pill", pillText);
+    _vrSet("vr-scanner-status", statusCode);
+    _vrSet("vr-scan-trend", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-regime", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-slope", "—");
+    _vrSet("vr-scan-vol", "—");
+    _vrSet("vr-scan-struct", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-align", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-sup", "—");
+    _vrSet("vr-scan-res", "—");
+    _vrSet("vr-scan-qual", isError ? visualLayerState.error : statusCode);
+    const empty = $("visual-layer-empty");
+    if (empty) {
+      empty.textContent = fallbackReason + " Decisão mantida em AGUARDAR.";
+      empty.classList.remove("hidden");
+    }
+    const waitEl = $("vr-scan-wait");
+    if (waitEl) waitEl.innerHTML = _vrListHtml([fallbackReason], "AGUARDAR");
+    _vrSet("vr-exp-trace", String(visualLayerState.tf) + " · " + String(visualLayerState.domain || "DATA_BLOCKED") + " · " + statusCode);
+    _vrSet("vr-exp-why", "AGUARDAR — " + fallbackReason);
+    const idEl = $("vr-exp-identified");
+    if (idEl) idEl.innerHTML = _vrListHtml([], isUpdating ? "Atualizando elementos..." : "Nenhum elemento confirmado.");
+    const agEl = $("vr-exp-agree");
+    if (agEl) agEl.innerHTML = _vrListHtml([], "Sem concordância direcional.");
+    const dvEl = $("vr-exp-diverge");
+    if (dvEl) dvEl.innerHTML = _vrListHtml([], "Sem divergências registradas.");
+    const msEl = $("vr-exp-missing");
+    if (msEl) msEl.innerHTML = _vrListHtml([fallbackReason], "Sem pendências.");
+    _vrSet(
+      "vr-exp-foot",
+      "trace_id=AUSENTE · estado=" + statusCode
+        + " · influência preditiva=DESABILITADA · REAL_ORDERS=0"
+    );
+    clearVisualLayerOverlays();
+    return;
+  }
+
+  const cf = payload.causal_features || {};
+  const dq = cf.data_quality || {};
+  const r4 = cf.r4_scanner || {};
+  const r5 = cf.r5_explanation || {};
+
+  const updBadge = visualLayerState.loading ? "UPDATING" : String(payload.update_status || visualLayerState.updateStatus || dq.status || "INSUFFICIENT_DATA");
+  _vrSet("vr-quality-pill", String(dq.status || "INSUFFICIENT_DATA") + " · " + updBadge + " (" + String(payload.candles_used ?? dq.closed_count ?? 0) + " fechados)");
+  _vrSet("vr-scanner-status", String(r4.status || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-trend", String(r4.trend || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-regime", String(r4.market_regime || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-slope", _vrFmtBps(r4.slope_bps_per_bar));
+  _vrSet("vr-scan-vol", _vrFmtBps(r4.volatility_bps));
+  _vrSet("vr-scan-struct", String(r4.price_structure || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-align", String(r4.alignment_status || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-sup", _vrFmtBps(r4.nearest_support_bps));
+  _vrSet("vr-scan-res", _vrFmtBps(r4.nearest_resistance_bps));
+  _vrSet("vr-scan-qual", String(dq.status || "INSUFFICIENT_DATA"));
+
+  const waitEl = $("vr-scan-wait");
+  if (waitEl) waitEl.innerHTML = _vrListHtml(r4.wait_conditions, "Decisão operacional mantida em AGUARDAR.");
+
+  _vrSet("vr-exp-trace", String(r5.timeframe || payload.timeframe) + " · " + String(r5.market_domain || payload.market_domain));
+  _vrSet("vr-exp-why", String(r5.why_aguardar || "AGUARDAR — contrato operacional ativo."));
+  const idEl = $("vr-exp-identified");
+  if (idEl) idEl.innerHTML = _vrListHtml(r5.identified_elements, "Nenhum elemento confirmado.");
+  const agEl = $("vr-exp-agree");
+  if (agEl) agEl.innerHTML = _vrListHtml(r5.agreeing_elements, "Sem concordância direcional.");
+  const dvEl = $("vr-exp-diverge");
+  if (dvEl) dvEl.innerHTML = _vrListHtml(r5.diverging_elements, "Sem divergências registradas.");
+  const msEl = $("vr-exp-missing");
+  if (msEl) msEl.innerHTML = _vrListHtml([].concat(r5.missing_data || [], r5.blocking_conditions || []), "Sem pendências.");
+  const tsLabel = _vrFmtTsSp(payload.data_timestamp ?? payload.observability?.data_timestamp);
+  _vrSet(
+    "vr-exp-foot",
+    "trace_id=" + String(r5.trace_id || payload.trace_id || "AUSENTE")
+      + " · candles=" + String(payload.candles_used ?? dq.closed_count ?? 0)
+      + " · dados=" + tsLabel
+      + " · versão=" + String(payload.calculation_version || payload.layer_version || "front-r-visual-v1")
+      + " · custos=" + String(r5.cost_status || "DATA_BLOCKED")
+      + " · influência preditiva=DESABILITADA · REAL_ORDERS=0"
+  );
+
+  renderVisualLayerSvg(payload);
+}
+
+window.__TITAN_VISUAL_LAYER__ = {
+  getState: () => ({
+    ...visualLayerState,
+    abortController: null,
+    toggles: { ...visualLayerState.toggles },
+  }),
+  setTimeframe: setVisualLayerTimeframe,
+  toggleOverlay: toggleVisualOverlay,
+  clearOverlays: clearVisualLayerOverlays,
+  fetchNow: fetchVisualLayer,
+  syncForDesk: syncVisualLayerForDesk,
+  renderWithPayload: (payload) => {
+    visualLayerState.data = payload;
+    visualLayerState.error = null;
+    visualLayerState.loading = false;
+    if (payload?.timeframe) visualLayerState.tf = payload.timeframe;
+    if (payload?.symbol) visualLayerState.symbol = payload.symbol;
+    if (payload?.market_domain) visualLayerState.domain = payload.market_domain;
+    const ts = _visualPayloadTimestamp(payload);
+    visualLayerState.lastAcceptedTs = ts;
+    visualLayerState.updateStatus = payload ? String(payload.update_status || "FRESH") : "UNAVAILABLE";
+    renderVisualLayerPanel();
+  },
+};
+
+
+// =============================================================================
+// FRENTE AA — CENTRAL DE EVIDÊNCIAS E GOVERNANÇA (INTERNA TITAN, SEM XGLOBAL)
+// =============================================================================
+const evidenceCenterState = {
+  loading: false,
+  error: null,
+  data: null,
+  activeTab: "resumo",
+  lastFetchedAt: null,
+  requestSeq: 0,
+};
+
+function _ecEsc(val) {
+  return String(val == null ? "" : val)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function evidenceCenterSectionHtml() {
+  return '<section class="v2-card v2-evidence-card" id="front-aa-evidence-center" data-render-target="TITAN_INTERNAL_UI_ONLY" role="region" aria-label="Central de Evidências e Governança" aria-live="polite">'
+    + '<div class="ec-head">'
+    + '<div class="ec-title-group">'
+    + '<h2>Central de Evidências e Governança</h2>'
+    + '<span class="ec-badge ec-badge-wait" id="ec-decision-badge">DECISION: AGUARDAR</span>'
+    + '<span class="ec-badge ec-badge-scope" id="ec-scope-badge">WEB INTERNO · GRATUITO · SEM XGLOBAL</span>'
+    + '</div>'
+    + '<div class="ec-actions">'
+    + '<span class="ec-status-pill" id="ec-status-pill">CARREGANDO</span>'
+    + '<button type="button" class="ec-btn" id="ec-refresh-btn" aria-label="Atualizar Central de Evidências">Atualizar</button>'
+    + '</div></div>'
+    + '<div class="ec-tabs" role="tablist" aria-label="Seções da Central de Evidências">'
+    + '<button type="button" class="ec-tab on" role="tab" aria-selected="true" data-ec-tab="resumo">A–E Resumo Auditado</button>'
+    + '<button type="button" class="ec-tab" role="tab" aria-selected="false" data-ec-tab="prontidao">Contrato &amp; Prontidão</button>'
+    + '<button type="button" class="ec-tab" role="tab" aria-selected="false" data-ec-tab="frentes">Inventário B–Z</button>'
+    + '</div>'
+    + '<div class="ec-alert hidden" id="ec-error-box" role="alert"></div>'
+    + '<div class="ec-empty hidden" id="ec-empty-box" role="status">Nenhum registro auditado disponível no momento. Nenhum número foi inventado. Decisão mantida em AGUARDAR.</div>'
+    + '<div class="ec-body" id="ec-body"></div>'
+    + '<div class="ec-foot" id="ec-foot">REAL_ORDERS=0 · LIVE_EXECUTION=DISABLED · HOLDOUT=FROZEN_AND_UNTOUCHED · Sem paywall ou APK</div>'
+    + '</section>';
+}
+
+function setEvidenceCenterTab(tab) {
+  evidenceCenterState.activeTab = tab || "resumo";
+  const sec = $("front-aa-evidence-center");
+  if (sec) {
+    sec.querySelectorAll("[data-ec-tab]").forEach((btn) => {
+      const on = btn.dataset.ecTab === evidenceCenterState.activeTab;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+  }
+  renderEvidenceCenterPanel();
+}
+
+async function fetchEvidenceCenter(opts = {}) {
+  const seq = ++evidenceCenterState.requestSeq;
+  evidenceCenterState.loading = true;
+  evidenceCenterState.error = null;
+  renderEvidenceCenterPanel();
+  try {
+    const payload = await api("/api/evidence-center");
+    if (seq !== evidenceCenterState.requestSeq) return;
+    evidenceCenterState.data = payload && typeof payload === "object" ? payload : null;
+    evidenceCenterState.error = null;
+    evidenceCenterState.loading = false;
+    evidenceCenterState.lastFetchedAt = Date.now();
+    renderEvidenceCenterPanel();
+  } catch (err) {
+    if (seq !== evidenceCenterState.requestSeq) return;
+    evidenceCenterState.loading = false;
+    evidenceCenterState.data = null;
+    evidenceCenterState.error = String(err?.message || err || "Falha ao consultar /api/evidence-center");
+    renderEvidenceCenterPanel();
+  }
+}
+
+function _ecCostListHtml(title, items, badgeClass) {
+  const rows = (Array.isArray(items) ? items : []).map((it) => {
+    const valText = it.display != null
+      ? String(it.display)
+      : (it.value == null ? "UNKNOWN (nunca 0)" : String(it.value) + (it.unit ? " " + it.unit : ""));
+    return '<li><b>' + _ecEsc(it.name) + ':</b> <span class="ec-mono">' + _ecEsc(valText) + '</span>'
+      + (it.note ? ' <span class="ec-muted">(' + _ecEsc(it.note) + ')</span>' : '')
+      + '</li>';
+  }).join("");
+  return '<div class="ec-cost-box"><span class="ec-cost-tag ' + badgeClass + '">' + _ecEsc(title) + '</span><ul class="ec-list">' + (rows || '<li>Sem itens registrados.</li>') + '</ul></div>';
+}
+
+function renderEvidenceCenterPanel() {
+  const sec = $("front-aa-evidence-center");
+  if (!sec) return;
+  const pill = $("ec-status-pill");
+  const errBox = $("ec-error-box");
+  const emptyBox = $("ec-empty-box");
+  const body = $("ec-body");
+  const foot = $("ec-foot");
+  const decBadge = $("ec-decision-badge");
+
+  sec.setAttribute("aria-busy", evidenceCenterState.loading ? "true" : "false");
+
+  if (evidenceCenterState.loading) {
+    if (pill) pill.textContent = "CARREGANDO";
+    if (errBox) errBox.classList.add("hidden");
+    if (emptyBox) emptyBox.classList.add("hidden");
+    if (body) body.innerHTML = '<div class="ec-loading">Carregando registros auditados de /api/evidence-center...</div>';
+    return;
+  }
+
+  if (evidenceCenterState.error) {
+    if (pill) pill.textContent = "ERRO_API";
+    if (decBadge) decBadge.textContent = "DECISION: AGUARDAR";
+    if (errBox) {
+      errBox.textContent = "Erro ao carregar a Central de Evidências (" + evidenceCenterState.error + "). Nenhum dado foi fabricado. Decisão operacional mantida em AGUARDAR.";
+      errBox.classList.remove("hidden");
+    }
+    if (emptyBox) emptyBox.classList.add("hidden");
+    if (body) body.innerHTML = "";
+    return;
+  }
+
+  const d = evidenceCenterState.data;
+  const hasCore = Boolean(d && d.section_a_general_state && d.section_b_predictive_evidence && d.section_c_data_quality && d.section_d_costs && d.section_e_aguardar_reasons);
+  if (!hasCore) {
+    if (pill) pill.textContent = "SEM_DADOS";
+    if (errBox) errBox.classList.add("hidden");
+    if (emptyBox) emptyBox.classList.remove("hidden");
+    if (body) body.innerHTML = "";
+    return;
+  }
+
+  if (pill) pill.textContent = "AUDITADO";
+  if (errBox) errBox.classList.add("hidden");
+  if (emptyBox) emptyBox.classList.add("hidden");
+  if (decBadge) decBadge.textContent = "DECISION: " + String(d.decision || "AGUARDAR");
+
+  const tab = evidenceCenterState.activeTab || "resumo";
+  if (tab === "prontidao") {
+    const states = d.evidence_contract?.states || {};
+    const stateRows = Object.entries(states).map(([k, v]) =>
+      '<tr><td class="ec-mono">' + _ecEsc(k) + '</td><td><span class="ec-st ec-st-' + _ecEsc(String(v.status || "").toLowerCase()) + '">' + _ecEsc(v.status) + '</span></td><td>' + _ecEsc(v.summary) + '</td></tr>'
+    ).join("");
+    const rulesHtml = (d.evidence_contract?.non_equivalence_rules || []).map((r) =>
+      '<li>' + _ecEsc(r.rule) + '</li>'
+    ).join("");
+    const matrixRows = (d.readiness_matrix || []).map((m) =>
+      '<div class="ec-readiness-card">'
+      + '<div class="ec-readiness-head"><b class="ec-mono">' + _ecEsc(m.dimension) + '</b><span class="ec-mono ec-cls">' + _ecEsc(m.classification) + '</span></div>'
+      + '<p><b>Evidência:</b> ' + _ecEsc(m.evidence) + '</p>'
+      + '<p><b>Limitações:</b> ' + _ecEsc(m.limitations) + '</p>'
+      + '<p class="ec-muted"><b>Ref.:</b> ' + _ecEsc(m.reference_commit_or_date) + '</p>'
+      + '</div>'
+    ).join("");
+    if (body) {
+      body.innerHTML =
+        '<div class="ec-panel">'
+        + '<h3>Contrato de Evidências (7 Estados Independentes · Zero Promoção Automática)</h3>'
+        + '<div class="ec-table-wrap"><table class="ec-table"><thead><tr><th>Estado</th><th>Situação</th><th>Evidência</th></tr></thead><tbody>' + stateRows + '</tbody></table></div>'
+        + '<p class="ec-subttl">Regras de Não-Equivalência:</p><ul class="ec-list">' + rulesHtml + '</ul>'
+        + '</div>'
+        + '<div class="ec-panel">'
+        + '<h3>Matriz de Prontidão (Prontidão Web ≠ Prontidão Financeira)</h3>'
+        + '<div class="ec-readiness-grid">' + matrixRows + '</div>'
+        + '</div>';
+    }
+  } else if (tab === "frentes") {
+    const rows = (d.fronts_registry || []).map((f) =>
+      '<tr>'
+      + '<td class="ec-mono">Frente ' + _ecEsc(f.front_id) + '</td>'
+      + '<td class="ec-mono">#' + _ecEsc(f.pr_number) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(f.commit) + '</td>'
+      + '<td>' + _ecEsc(f.domain) + '</td>'
+      + '<td>' + _ecEsc(f.result) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(f.approval_status) + '</td>'
+      + '</tr>'
+    ).join("");
+    const noteF = d.fronts_historical_notes?.F ? '<p class="ec-muted"><b>Nota histórica (F):</b> ' + _ecEsc(d.fronts_historical_notes.F) + '</p>' : '';
+    if (body) {
+      body.innerHTML =
+        '<div class="ec-panel">'
+        + '<h3>Inventário Consolidado das Frentes B até Z (PR #74–#97)</h3>'
+        + noteF
+        + '<div class="ec-table-wrap"><table class="ec-table"><thead><tr><th>Frente</th><th>PR</th><th>Commit</th><th>Domínio</th><th>Resultado</th><th>Estado</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        + '</div>';
+    }
+  } else {
+    const a = d.section_a_general_state;
+    const b = d.section_b_predictive_evidence;
+    const c = d.section_c_data_quality;
+    const costs = d.section_d_costs;
+    const e = d.section_e_aguardar_reasons;
+    const lat = d.latency_methodological_correction || {};
+    const hypRows = (b.audited_highlights || []).map((h) =>
+      '<tr>'
+      + '<td class="ec-mono">' + _ecEsc(h.symbol) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.horizon) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.ev_gross_bps) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.ev_net_bps) + '</td>'
+      + '<td class="ec-mono">[' + _ecEsc(h.ci95_low_bps) + ', ' + _ecEsc(h.ci95_high_bps) + ']</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.ev_lcb_95_bps) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.positive_folds) + '/' + _ecEsc(h.n_folds) + '</td>'
+      + '</tr>'
+    ).join("");
+    const blockers = (e.objective_blockers || []).map((x) => '<li>' + _ecEsc(x) + '</li>').join("");
+    const dataLims = (c.limitations || []).map((x) => '<li>' + _ecEsc(x) + '</li>').join("");
+    const cats = costs.categories || {};
+
+    if (body) {
+      body.innerHTML =
+        '<div class="ec-grid">'
+        + '<div class="ec-panel" id="ec-section-a">'
+        + '<h3>A. Estado Geral</h3>'
+        + '<div class="ec-kv-grid">'
+        + '<div><span>Decisão operacional</span><b>' + _ecEsc(a.operational_decision) + '</b></div>'
+        + '<div><span>Segurança</span><b>' + _ecEsc(a.security_status) + '</b></div>'
+        + '<div><span>Último commit auditado</span><b class="ec-mono">' + _ecEsc(String(a.last_audited_commit || "").slice(0, 12)) + '</b></div>'
+        + '<div><span>Testes técnicos</span><b>' + _ecEsc(a.tests_status) + '</b></div>'
+        + '<div><span>Validação econômica</span><b>' + _ecEsc(a.economic_validation_status) + '</b></div>'
+        + '</div></div>'
+
+        + '<div class="ec-panel" id="ec-section-e">'
+        + '<h3>E. Motivos de AGUARDAR</h3>'
+        + '<p class="ec-warn-line">Critérios de aprovação: <b>' + _ecEsc(e.approval_criteria_passed) + '/' + _ecEsc(e.approval_criteria_total) + ' atendidos</b> · <b>' + _ecEsc(e.approval_criteria_failed) + ' reprovados</b></p>'
+        + '<ul class="ec-list">' + blockers + '</ul>'
+        + '</div>'
+        + '</div>'
+
+        + '<div class="ec-panel" id="ec-section-b">'
+        + '<h3>B. Evidência Preditiva (24 Hipóteses Auditadas)</h3>'
+        + '<div class="ec-kpi-strip">'
+        + '<span>Avaliadas: <b>' + _ecEsc(b.hypotheses_evaluated) + '</b></span>'
+        + '<span>Aprovadas: <b>' + _ecEsc(b.hypotheses_approved) + '</b></span>'
+        + '<span>Rejeitadas: <b>' + _ecEsc(b.hypotheses_rejected) + '</b></span>'
+        + '<span>EV_LCB_95 &gt; 0: <b>' + _ecEsc(b.ev_lcb_95_positive_count) + '/24</b></span>'
+        + '<span>BH/FDR: <b>' + _ecEsc(b.bh_fdr_approved_count) + '/24</b></span>'
+        + '<span>Bonferroni: <b>' + _ecEsc(b.bonferroni_approved_count) + '/24</b></span>'
+        + '<span>Folds positivos: <b>' + _ecEsc(b.positive_folds_count) + '/' + _ecEsc(b.total_folds_evaluated) + '</b></span>'
+        + '</div>'
+        + '<p class="ec-muted">' + _ecEsc(b.directional_vs_volatility_note) + '</p>'
+        + '<div class="ec-table-wrap"><table class="ec-table"><thead><tr><th>Ativo</th><th>Hor.</th><th>EV Bruto</th><th>EV Líq.</th><th>IC95% (bps)</th><th>EV_LCB_95</th><th>Folds</th></tr></thead><tbody>' + hypRows + '</tbody></table></div>'
+        + '</div>'
+
+        + '<div class="ec-grid">'
+        + '<div class="ec-panel" id="ec-section-c">'
+        + '<h3>C. Qualidade dos Dados</h3>'
+        + '<div class="ec-kv-grid">'
+        + '<div><span>Cobertura</span><b>' + _ecEsc(c.historical_coverage) + '</b></div>'
+        + '<div><span>OBSERVED / STALE</span><b class="ec-mono">' + _ecEsc(c.bars_observed) + ' / ' + _ecEsc(c.bars_stale) + '</b></div>'
+        + '<div><span>MISSING / INVALID</span><b class="ec-mono">' + _ecEsc(c.bars_missing) + ' / ' + _ecEsc(c.bars_invalid) + '</b></div>'
+        + '<div><span>Domínio / Cutoff</span><b class="ec-mono">' + _ecEsc(c.domain) + ' · ' + _ecEsc(c.cutoff) + '</b></div>'
+        + '<div><span>Origem</span><b>' + _ecEsc(c.source) + '</b></div>'
+        + '<div><span>Causalidade (MAX_ABS_DIFF)</span><b class="ec-mono">' + _ecEsc(c.causality_max_abs_diff) + '</b></div>'
+        + '</div>'
+        + '<ul class="ec-list">' + dataLims + '</ul>'
+        + '</div>'
+
+        + '<div class="ec-panel" id="ec-section-d">'
+        + '<h3>D. Custos (UNKNOWN nunca exibido como 0)</h3>'
+        + '<p class="ec-muted"><b>Convenção spread:</b> ' + _ecEsc(costs.spread_convention) + '</p>'
+        + _ecCostListHtml("KNOWN", cats.KNOWN, "ec-tag-known")
+        + _ecCostListHtml("OBSERVED", cats.OBSERVED, "ec-tag-obs")
+        + _ecCostListHtml("DERIVED", cats.DERIVED, "ec-tag-der")
+        + _ecCostListHtml("UNKNOWN", cats.UNKNOWN, "ec-tag-unk")
+        + _ecCostListHtml("UNAVAILABLE", cats.UNAVAILABLE, "ec-tag-unav")
+        + '</div>'
+        + '</div>'
+
+        + '<div class="ec-panel" id="ec-latency-correction">'
+        + '<h3>Esclarecimento Metodológico da Latência (Frente AA sobre Frente Z)</h3>'
+        + '<div class="ec-kpi-strip">'
+        + '<span>latency_measurement_status: <b class="ec-mono">' + _ecEsc(lat.latency_measurement_status) + '</b></span>'
+        + '<span>tested_discrete_delays: <b class="ec-mono">[' + _ecEsc((lat.tested_discrete_delays || []).join(", ")) + ']</b></span>'
+        + '<span>all_tested_delay_scenarios_economically_negative: <b class="ec-mono">' + _ecEsc(String(lat.all_tested_delay_scenarios_economically_negative)) + '</b></span>'
+        + '<span>continuous_latency_threshold: <b class="ec-mono">' + _ecEsc(lat.continuous_latency_threshold) + '</b></span>'
+        + '</div>'
+        + '<p class="ec-muted">' + _ecEsc(lat.explanation) + '</p>'
+        + '</div>';
+    }
+  }
+
+  if (foot) {
+    foot.textContent = "versão=" + String(d.center_version || "1.0.0-front-aa")
+      + " · REAL_ORDERS=" + String(d.lock_state?.REAL_ORDERS ?? 0)
+      + " · LIVE_EXECUTION=" + String(d.lock_state?.LIVE_EXECUTION || "DISABLED")
+      + " · HOLDOUT=" + String(d.lock_state?.HOLDOUT || "FROZEN_AND_UNTOUCHED")
+      + " · XGLOBAL_DEPENDENCY_ENABLED=False · Gratuito/Web";
+  }
+}
+
+window.__TITAN_EVIDENCE_CENTER__ = {
+  getState: () => ({ ...evidenceCenterState }),
+  fetchNow: fetchEvidenceCenter,
+  setTab: setEvidenceCenterTab,
+  renderWithPayload: (payload) => {
+    evidenceCenterState.data = payload;
+    evidenceCenterState.error = null;
+    evidenceCenterState.loading = false;
+    renderEvidenceCenterPanel();
+  },
+  renderError: (msg) => {
+    evidenceCenterState.data = null;
+    evidenceCenterState.error = String(msg || "Erro de API");
+    evidenceCenterState.loading = false;
+    renderEvidenceCenterPanel();
+  },
+};
+
 bootRoute();
 refresh().catch(() => render());
 let polling = false;
@@ -2936,11 +4161,35 @@ function startPoll() {
   setInterval(() => { if (!state.streamUp) refresh().catch(() => {}); }, 1000);
 }
 let streamAttempt = 0;
+let streamSocket = null;
+let streamRetryTimer = null;
+let streamRetryMs = 1000;
+const STREAM_RETRY_MIN_MS = 1000;
+const STREAM_RETRY_MAX_MS = 15000;
+function scheduleStreamReconnect() {
+  if (streamRetryTimer) return;
+  const delay = streamRetryMs;
+  streamRetryMs = Math.min(streamRetryMs * 2, STREAM_RETRY_MAX_MS);
+  streamRetryTimer = setTimeout(connectStream, delay);
+}
 function connectStream() {
   const attempt = ++streamAttempt;
+  if (streamRetryTimer) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+  if (streamSocket) {
+    try { streamSocket.onclose = null; streamSocket.onerror = null; streamSocket.close(); } catch (err) { /* socket já fechado */ }
+    streamSocket = null;
+  }
   let socket;
-  try { socket = new WebSocket(streamUrl()); } catch (err) { startPoll(); return; }
-  socket.onopen = () => { if (attempt === streamAttempt) state.streamUp = true; };
+  try { socket = new WebSocket(streamUrl()); } catch (err) { startPoll(); scheduleStreamReconnect(); return; }
+  streamSocket = socket;
+  socket.onopen = () => {
+    if (attempt !== streamAttempt) return;
+    state.streamUp = true;
+    streamRetryMs = STREAM_RETRY_MIN_MS;
+  };
   socket.onmessage = (event) => {
     if (attempt !== streamAttempt) return;
     let msg;
@@ -2948,11 +4197,16 @@ function connectStream() {
     if (msg.type === "tick") { onTick(msg); return; }
     scheduleStateRefresh();
   };
+  socket.onerror = () => {
+    if (attempt !== streamAttempt) return;
+    try { socket.close(); } catch (err) { /* socket já fechado */ }
+  };
   socket.onclose = () => {
     if (attempt !== streamAttempt) return;
+    streamSocket = null;
     state.streamUp = false;
     startPoll();
-    setTimeout(connectStream, 1000);
+    scheduleStreamReconnect();
   };
 }
 connectStream();
