@@ -46,6 +46,7 @@ from .simulation import build_simulation
 from .neon_persistence_guard import NeonPersistenceConfig, NeonPersistenceLifecycle
 from .store import Store
 from .ops_diagnostics import OpsDiagnosticsTracker, SECURITY_HEADERS, resolve_app_commit
+from .execution_engine import ExecutionEngine, ExecutionMode
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -99,6 +100,10 @@ def build_app(
         neon_lifecycle.startup_status = "external_store_injected"
     db = store or Store(DATA)
     ops_tracker = OpsDiagnosticsTracker(db.path)
+    execution_engine = ExecutionEngine(
+        db.path.parent / "titan_execution.db",
+        mode=ExecutionMode.BLOCKED_PRODUCTION,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -158,7 +163,15 @@ def build_app(
     @app.get("/api/ops-diagnostics")
     def ops_diagnostics():
         """Diagnóstico operacional interno, econômico e sob demanda (protegido pelo PasswordGate)."""
-        return ops_tracker.snapshot(neon_status=neon_lifecycle.status())
+        return ops_tracker.snapshot(
+            neon_status=neon_lifecycle.status(),
+            execution_status=execution_engine.get_operational_status(),
+        )
+
+    @app.get("/api/engine/status")
+    def execution_status():
+        """Estado somente leitura do motor de execução modular (protegido pelo PasswordGate; REAL_ORDERS=0)."""
+        return execution_engine.get_operational_status()
 
     @app.get("/api/diagnostics/persistence")
     def diagnostics_persistence():

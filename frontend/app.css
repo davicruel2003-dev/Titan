@@ -499,7 +499,7 @@ html, body {
   50% { transform: translateY(-7px); }
 }
 .orb-verdict-pill {
-  min-height: 20px !important; padding: 2px 8px; border-radius: 6px;
+  min-height: 28px !important; padding: 4px 10px; border-radius: 6px;
   font-family: var(--mono); font-size: 9px; font-weight: 800; letter-spacing: 0.08em;
   background: rgba(11, 14, 20, 0.9); border: 1px solid #38e8ff; color: #38e8ff;
   box-shadow: 0 0 10px rgba(56, 232, 255, 0.45); cursor: pointer;
@@ -1668,6 +1668,71 @@ select, input { background: rgba(11, 14, 20, 0.85); border-color: #2A2F40; }
   margin-top: 8px;
   padding-top: 6px;
   border-top: 1px solid #1e293b;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #94a3b8;
+  overflow-wrap: anywhere;
+}
+
+/* Operational Safety & Execution Engine Read-Only Card */
+.v2-exec-safety-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.es-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.es-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.es-sub {
+  font-size: 10.5px;
+}
+.es-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (min-width: 820px) {
+  .es-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.es-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(8, 12, 20, 0.78);
+  border: 1px solid #1e293b;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.es-item b {
+  font-size: 11px;
+  line-height: 1.25;
+}
+.es-item.ok { border-color: rgba(54, 242, 179, 0.45); }
+.es-item.ok b { color: #36f2b3; }
+.es-item.locked { border-color: rgba(56, 232, 255, 0.45); }
+.es-item.locked b { color: #38e8ff; }
+.es-item.info { border-color: rgba(148, 163, 184, 0.4); }
+.es-item.info b { color: #e2e8f0; }
+.es-item.warn { border-color: rgba(250, 204, 21, 0.5); }
+.es-item.warn b { color: #fde047; }
+.es-item.danger { border-color: rgba(251, 113, 133, 0.6); }
+.es-item.danger b { color: #fb7185; }
+.es-meta {
+  margin: 0;
   font-family: var(--mono);
   font-size: 10px;
   color: #94a3b8;
