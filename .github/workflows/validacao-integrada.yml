@@ -158,6 +158,12 @@ jobs:
           APP_PASSWORD: teste-ci-sem-segredo
           TITAN_CONNECT: "0"
         run: python -m pytest -q backend/tests/test_front_x_bookticker_coverage_audit.py
+      - name: Validar cobertura L1 90d, integridade e causalidade da Frente Y
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests/test_front_y_full_90d_bookticker_audit.py
       - name: Executar suite completa
         env:
           PYTHONPATH: backend
