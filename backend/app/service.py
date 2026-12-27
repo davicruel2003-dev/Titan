@@ -52,6 +52,9 @@ from .volume_diagnostics import VolumeDiagnostics
 SCAN_FAST_S = 3
 SCAN_SLOW_S = 12
 KEEPALIVE_S = 600
+KEEPALIVE_ENABLED_ENV = "TITAN_KEEPALIVE_ENABLED"
+_KEEPALIVE_TRUE = frozenset({"true", "1", "yes", "on"})
+_KEEPALIVE_FALSE = frozenset({"false", "0", "no", "off"})
 CANDLE_BACKFILL_TIMEOUT_S = 20.0
 CANDLE_BACKFILL_COOLDOWN_S = 30.0
 CANDLE_BACKFILL_WINDOW_MS = 6 * 3_600_000
@@ -428,6 +431,72 @@ def load_artifact() -> dict:
     if not ARTIFACT.exists():
         return {"assets": {}, "approved": [], "correlations": {}, "ranking": [], "missing": True}
     return json.loads(ARTIFACT.read_text())
+
+
+
+def is_keepalive_enabled(env: dict[str, str] | None = None) -> bool:
+    """Lê TITAN_KEEPALIVE_ENABLED. Padrão e falha segura: desabilitado.
+
+    Ausente, vazio ou falso explícito mantém o keep-alive desligado, para o
+    Render Free poder fazer spin-down após inatividade. Somente true/1/yes/on
+    (sem diferenciar maiúsculas) habilita o comportamento existente.
+    Valor inválido não ativa o mecanismo e não interrompe a inicialização.
+    """
+    source = os.environ if env is None else env
+    raw = source.get(KEEPALIVE_ENABLED_ENV)
+    if raw is None:
+        return False
+    value = str(raw).strip().lower()
+    if value == "" or value in _KEEPALIVE_FALSE:
+        return False
+    if value in _KEEPALIVE_TRUE:
+        return keepalive_security_allows()
+    logging.getLogger("titan.keepalive").warning(
+        "TITAN_KEEPALIVE_ENABLED inválido; keep-alive permanece desabilitado"
+    )
+    return False
+
+
+def keepalive_security_allows() -> bool:
+    """O keep-alive não pode operar se alguma trava permanente estiver violada."""
+    from .front_aa_evidence_governance import FRONT_AA_LOCK_STATE
+    from .research_reopening_gate import LIVE_BROKER_CONNECTION_ENABLED
+    from .safety import LIVE_EXECUTION, MARTINGALE, REAL_ORDERS, SYNTHETIC_DATA
+
+    locks_ok = (
+        REAL_ORDERS == 0
+        and LIVE_EXECUTION == "DISABLED"
+        and LIVE_COLLECTION_ENABLED is False
+        and LIVE_BROKER_CONNECTION_ENABLED is False
+        and HOLDOUT_STATUS == "FROZEN_AND_UNTOUCHED"
+        and SYNTHETIC_DATA == "PROHIBITED"
+        and MARTINGALE == "1.0x_HARD_BLOCKED"
+        and FRONT_AA_LOCK_STATE.get("predictive_influence_authorized") is False
+        and FRONT_AA_LOCK_STATE.get("can_override_operational_contract") is False
+        and FRONT_AA_LOCK_STATE.get("can_change_decision_from_aguardar") is False
+        and FRONT_AA_LOCK_STATE.get("XGLOBAL_DEPENDENCY_ENABLED") is False
+        and FRONT_AA_LOCK_STATE.get("PAID_MANDATORY_DEPENDENCY") is False
+        and FRONT_AA_LOCK_STATE.get("DECISION") == "AGUARDAR"
+    )
+    if not locks_ok:
+        logging.getLogger("titan.keepalive").warning(
+            "keep-alive recusado: trava de segurança não preservada"
+        )
+    return locks_ok
+
+
+def keepalive_status(env: dict[str, str] | None = None) -> dict:
+    """Diagnóstico somente leitura. Não agenda tarefa e não altera a decisão."""
+    enabled = is_keepalive_enabled(env)
+    return {
+        "env": KEEPALIVE_ENABLED_ENV,
+        "enabled": enabled,
+        "default_enabled": False,
+        "interval_s": KEEPALIVE_S,
+        "schedules_periodic_task": enabled,
+        "decision": "AGUARDAR",
+        "real_orders": 0,
+    }
 
 
 class Hub:
@@ -1504,6 +1573,8 @@ class Hub:
             await asyncio.sleep(self.scan_cadence_s())
 
     async def keep_alive(self) -> None:
+        if not is_keepalive_enabled():
+            return
         base = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
         if not base:
             return
@@ -1528,7 +1599,11 @@ class Hub:
         self.boot_started = True
         self._loop = asyncio.get_running_loop()
         feed = None
-        ping = asyncio.create_task(self.keep_alive())
+        ping = None
+        # Não criar a tarefa periódica quando o keep-alive está desabilitado.
+        if is_keepalive_enabled():
+            ping = asyncio.create_task(self.keep_alive(), name="titan-keepalive")
+        self._keepalive_task = ping
         try:
             if os.environ.get("TITAN_CONNECT", "1") == "1":
                 feed = asyncio.create_task(self._feed())
@@ -1538,12 +1613,16 @@ class Hub:
             raise
         finally:
             self._stop_scan = True
-            pending = [ping]
+            pending = []
+            if ping is not None:
+                pending.append(ping)
             if feed is not None:
                 pending.append(feed)
             for task in pending:
                 task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._keepalive_task = None
 
     async def _feed(self) -> None:
         self.started_at_ms = int(time.time() * 1000)
