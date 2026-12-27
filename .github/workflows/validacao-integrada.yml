@@ -58,6 +58,7 @@ on:
       - dev/front-v-data-sufficiency-representativeness-audit-2026-12-27
       - dev/front-w-bookticker-integrity-historical-expansion-2026-12-27
       - dev/front-x-bookticker-coverage-economic-cost-validation-2026-12-27
+      - dev/front-y-full-90d-bookticker-coverage-2026-12-27
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -112,6 +113,7 @@ on:
       - dev/front-v-data-sufficiency-representativeness-audit-2026-12-27
       - dev/front-w-bookticker-integrity-historical-expansion-2026-12-27
       - dev/front-x-bookticker-coverage-economic-cost-validation-2026-12-27
+      - dev/front-y-full-90d-bookticker-coverage-2026-12-27
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.

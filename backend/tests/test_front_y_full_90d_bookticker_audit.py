@@ -304,7 +304,7 @@ def test_out_of_order_future_missing_stale_nan_and_determinism(tmp_path: Path) -
 
 
 # 15 & 16: Integridade dos resultados, travas, guarda de disco e causalidade MAX_ABS_DIFF = 0.0
-def test_integrity_locks_domain_and_causality_zero_diff() -> None:
+def test_integrity_locks_domain_and_causality_zero_diff(tmp_path: Path) -> None:
     assert FRONT_Y_LOCK_STATE["DECISION"] == "AGUARDAR"
     assert FRONT_Y_LOCK_STATE["REAL_ORDERS"] == 0
     assert FRONT_Y_LOCK_STATE["HOLDOUT"] == "FROZEN_AND_UNTOUCHED"
@@ -319,7 +319,7 @@ def test_integrity_locks_domain_and_causality_zero_diff() -> None:
             )
 
     # Guarda de disco (incoming absurdamente grande deve bloquear)
-    ok_big, _ = check_disk_safety_guard("/workspace", min_free_gb=5.0, incoming_bytes=10**15)
+    ok_big, _ = check_disk_safety_guard(tmp_path, min_free_gb=5.0, incoming_bytes=10**15)
     assert ok_big is False
 
     # Causalidade com perturbação futura: MAX_ABS_DIFF == 0.0
@@ -353,7 +353,7 @@ def test_coverage_matrix_spread_wk_we_and_seven_questions(tmp_path: Path) -> Non
     manifest = reconcile_inventory_and_artifacts(
         inv, raw_search_dirs=[tmp_path], reconstructed_search_dirs=[tmp_path]
     )
-    est = estimate_ingestion_resources(manifest, workspace_path="/workspace", workers=4)
+    est = estimate_ingestion_resources(manifest, workspace_path=tmp_path, workers=4)
     assert est["pending_asset_days"] == 270
 
     # Marcar os 270 como AUDITED para testar matriz completa
