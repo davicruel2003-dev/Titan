@@ -69,6 +69,9 @@ _TIMEFRAME_MS: dict[str, int] = {
 _TRACE_REGISTRY_MAX = 500
 _TRACE_REGISTRY_LOCK = threading.Lock()
 _TRACE_REGISTRY: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_TRACE_EVICTED_COUNT: int = 0
+_TRACE_COLLISION_COUNT: int = 0
+_TRACE_ID_MAX_LEN = 128
 FRONT_NAME = "CONTRATO OPERACIONAL DE MERCADO, RASTREABILIDADE E BLOQUEIO END-TO-END"
 BASE_COMMIT = "08e86d4fb586dbd17db3efed8bbfa3dbf672f80e"
 
@@ -633,11 +636,32 @@ def validate_candle_quality(
     return status, errors
 
 
+def is_valid_trace_id(trace_id: Any) -> bool:
+    """Check whether a trace_id is syntactically valid (non-empty, printable ASCII/UTF-8 without whitespace/control)."""
+    if not isinstance(trace_id, str):
+        return False
+    tid = trace_id.strip()
+    if not tid or len(tid) > _TRACE_ID_MAX_LEN:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in tid):
+        return False
+    return True
+
+
 def record_decision_trace(result: dict[str, Any]) -> None:
     """Store a bounded in-memory audit record indexed by trace_id (zero DB persistence)."""
-    tid = str(result.get("trace_id") or "").strip()
-    if not tid:
+    global _TRACE_EVICTED_COUNT, _TRACE_COLLISION_COUNT
+    raw_tid = result.get("trace_id")
+    if not is_valid_trace_id(raw_tid):
         return
+    tid = str(raw_tid).strip()
+    now_rec_ms = int(time.time() * 1000)
+    fingerprint = (
+        result.get("symbol"),
+        result.get("market_domain"),
+        result.get("timeframe"),
+        result.get("decision_timestamp"),
+    )
     record = {
         "trace_id": tid,
         "contract_version": result.get("contract_version") or CONTRACT_VERSION,
@@ -662,19 +686,40 @@ def record_decision_trace(result: dict[str, Any]) -> None:
         "block_reasons": list(result.get("block_reasons") or []),
         "real_orders": REAL_ORDERS,
         "live_execution": LIVE_EXECUTION,
+        "storage_mode": "IN_MEMORY_VOLATILE",
+        "persistent": False,
+        "recorded_at_ms": now_rec_ms,
+        "collision_detected": False,
+        "collision_count": 0,
     }
     with _TRACE_REGISTRY_LOCK:
+        existing = _TRACE_REGISTRY.get(tid)
+        if existing is not None:
+            prev_fp = (
+                existing.get("symbol"),
+                existing.get("market_domain"),
+                existing.get("timeframe"),
+                existing.get("decision_timestamp"),
+            )
+            if prev_fp != fingerprint:
+                _TRACE_COLLISION_COUNT += 1
+                record["collision_detected"] = True
+                record["collision_count"] = int(existing.get("collision_count") or 0) + 1
+            else:
+                record["collision_detected"] = bool(existing.get("collision_detected"))
+                record["collision_count"] = int(existing.get("collision_count") or 0)
         _TRACE_REGISTRY[tid] = record
         _TRACE_REGISTRY.move_to_end(tid)
         while len(_TRACE_REGISTRY) > _TRACE_REGISTRY_MAX:
             _TRACE_REGISTRY.popitem(last=False)
+            _TRACE_EVICTED_COUNT += 1
 
 
 def get_decision_trace(trace_id: str) -> dict[str, Any] | None:
     """Reconstruct a finalized decision trail from the in-memory trace registry."""
-    tid = str(trace_id or "").strip()
-    if not tid:
+    if not is_valid_trace_id(trace_id):
         return None
+    tid = str(trace_id).strip()
     with _TRACE_REGISTRY_LOCK:
         rec = _TRACE_REGISTRY.get(tid)
         return dict(rec) if rec is not None else None
@@ -686,6 +731,20 @@ def list_recent_traces(limit: int = 50) -> list[dict[str, Any]]:
     with _TRACE_REGISTRY_LOCK:
         items = list(_TRACE_REGISTRY.values())[-cap:]
     return [dict(item) for item in reversed(items)]
+
+
+def get_trace_registry_metadata() -> dict[str, Any]:
+    """Return explicit metadata about the volatile in-memory trace registry."""
+    with _TRACE_REGISTRY_LOCK:
+        return {
+            "contract_version": CONTRACT_VERSION,
+            "storage_mode": "IN_MEMORY_VOLATILE",
+            "persistent": False,
+            "max_entries": _TRACE_REGISTRY_MAX,
+            "current_entries": len(_TRACE_REGISTRY),
+            "evicted_count": _TRACE_EVICTED_COUNT,
+            "collision_count": _TRACE_COLLISION_COUNT,
+        }
 
 
 def generate_trace_id(
@@ -766,6 +825,8 @@ def validate_and_finalize_decision_payload(
 
     if not raw_trace_id:
         validation_errors.append("MISSING_TRACE_ID: trace_id is mandatory for auditability.")
+    elif not is_valid_trace_id(raw_trace_id):
+        validation_errors.append("INVALID_TRACE_ID: trace_id contains invalid whitespace/control characters or exceeds max length.")
 
     # 2. Symbol <-> Contract <-> Domain consistency
     validation_errors.extend(
