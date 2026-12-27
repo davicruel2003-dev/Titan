@@ -64,6 +64,8 @@ on:
       - dev/front-ac-render-free-quota-protection-2026-12-27
       - dev/front-ae-selective-accuracy-validation-2026-12-27
       - dev/front-af-independent-statistical-audit-2026-12-27
+      - dev/front-af-independent-statistical-audit-2026-12-27
+      - dev/front-ag-scientific-freeze-consolidation-2026-12-27
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
