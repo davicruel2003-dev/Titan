@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from numbers import Integral, Real
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -12,6 +14,8 @@ import numpy as np
 from .auto_paper import ASSUMED_PAYOUT_RATE
 from .chart_tools import describe, tool_report, usefulness
 from .quarantine import blocked_contexts, quarantine_rows
+from .candles import Candle, aggregate
+from .protocol import INTERVAL_MS
 from .safety import CANDLE_SOURCES
 from .scanner import trend_sign
 from .stats import wilson_interval
@@ -229,6 +233,110 @@ def _pnl(result: str) -> float:
     return 0.0
 
 
+def _epoch_ms(value) -> int | None:
+    """Converte um timestamp em milissegundos epoch (UTC) para int; inválido -> None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        number = float(value)
+        if not math.isfinite(number) or not number.is_integer():
+            return None
+        return int(number)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("-").isdigit():
+            return int(text)
+    return None
+
+
+def _closed_rows_at(candles, opened_at_ms: int, interval: str, *, require_known_source: bool) -> list[tuple[int, dict]]:
+    interval_ms = INTERVAL_MS.get(str(interval or ""))
+    cutoff_ms = _epoch_ms(opened_at_ms)
+    if interval_ms is None or cutoff_ms is None or cutoff_ms < 0:
+        return []
+    by_open: dict[int, dict] = {}
+    for candle in candles or []:
+        if not isinstance(candle, dict):
+            continue
+        if require_known_source and candle.get("source") not in CANDLE_SOURCES:
+            continue
+        if not candle.get("complete") or not candle.get("integrity_ok"):
+            continue
+        open_time_ms = _epoch_ms(candle.get("open_time_ms"))
+        if open_time_ms is None or open_time_ms < 0 or open_time_ms % interval_ms != 0:
+            continue
+        # Anti-lookahead: só entra candle cujo fechamento já era conhecido na entrada.
+        if open_time_ms + interval_ms > cutoff_ms:
+            continue
+        try:
+            values = {
+                "open": float(candle["open"]),
+                "high": float(candle["high"]),
+                "low": float(candle["low"]),
+                "close": float(candle["close"]),
+                "volume": float(candle.get("volume") or 0),
+            }
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not all(math.isfinite(v) for v in values.values()):
+            continue
+        if open_time_ms in by_open:
+            continue
+        values["_source"] = candle.get("source")
+        values["_received_at_ms"] = candle.get("received_at_ms")
+        by_open[open_time_ms] = values
+    return [(open_time_ms, by_open[open_time_ms]) for open_time_ms in sorted(by_open)]
+
+
+def _feature_candles_at(candles: list[dict], opened_at_ms: int, interval: str) -> list[dict]:
+    """Somente candles íntegros e completamente fechados no instante da entrada.
+
+    Exige open_time_ms + interval_ms <= opened_at_ms. Rejeita candles futuros,
+    em formação, incompletos, com timestamp inválido/negativo/desalinhado e
+    intervalos desconhecidos (fail-closed -> []). Devolve em ordem temporal
+    crescente, sem open_time_ms duplicado.
+    """
+    out = []
+    for _open_time_ms, values in _closed_rows_at(candles, opened_at_ms, interval, require_known_source=True):
+        out.append({key: values[key] for key in ("open", "high", "low", "close", "volume")})
+    return out
+
+
+def _shadow_closes_at(hub, symbol: str, opened_at_ms, interval: str) -> list[float]:
+    """Fechamentos que a revisão shadow pode usar: só M1 fechados até a entrada.
+
+    Os frames de 15m são reagregados a partir desses M1, então um balde de 15m
+    só aparece se já estava completo na entrada (mesma regra de aggregate).
+    """
+    rows = _closed_rows_at(hub.store.candles(symbol, "1m"), opened_at_ms, "1m", require_known_source=False)
+    if interval == "1m":
+        return [values["close"] for _t, values in rows]
+    if interval not in INTERVAL_MS:
+        return []
+    m1 = []
+    for open_time_ms, values in rows:
+        received = _epoch_ms(values.get("_received_at_ms"))
+        m1.append(
+            Candle(
+                symbol=symbol,
+                interval="1m",
+                open_time_ms=open_time_ms,
+                open=values["open"],
+                high=values["high"],
+                low=values["low"],
+                close=values["close"],
+                volume=values["volume"],
+                source=values.get("_source") or "REST_HISTORICAL",
+                received_at_ms=open_time_ms + INTERVAL_MS["1m"] if received is None else received,
+                complete=True,
+                integrity_ok=True,
+            )
+        )
+    return [float(c.close) for c in aggregate(m1, interval)]
+
+
 class Evolution:
     def __init__(self, store) -> None:
         self.store = store
@@ -328,20 +436,7 @@ class Evolution:
                 continue
             symbol = trade["symbol"]
             interval = trade.get("interval") or "1m"
-            candles = []
-            for candle in hub.store.candles(symbol, interval):
-                if candle.get("source") not in CANDLE_SOURCES or not candle.get("complete") or not candle.get("integrity_ok"):
-                    continue
-                if int(candle["open_time_ms"]) <= opened:
-                    candles.append(
-                        {
-                            "open": float(candle["open"]),
-                            "high": float(candle["high"]),
-                            "low": float(candle["low"]),
-                            "close": float(candle["close"]),
-                            "volume": float(candle.get("volume") or 0),
-                        }
-                    )
+            candles = _feature_candles_at(hub.store.candles(symbol, interval), opened, interval)
             expiry = f"{interval}:{int(trade.get('horizon') or 1)}"
             direction = trade.get("direction") or "COMPRA"
             ctx = describe(candles, symbol=symbol, expiry=expiry, method="auto", direction=direction, stats=stats)
@@ -398,8 +493,11 @@ class Evolution:
             blocked_wins = 0
             for trade in later:
                 symbol = trade["symbol"]
-                closes_1m = [float(c.close) for c in hub._frames(symbol, "1m")]
-                closes_15m = [float(c.close) for c in hub._frames(symbol, "15m")]
+                # Revisão histórica usa apenas candles fechados até a entrada do trade,
+                # nunca os frames atuais (que incluem candles posteriores à decisão).
+                opened_at_ms = trade.get("opened_at_ms")
+                closes_1m = _shadow_closes_at(hub, symbol, opened_at_ms, "1m")
+                closes_15m = _shadow_closes_at(hub, symbol, opened_at_ms, "15m")
                 fresh = True
                 blocked = rule_blocks(
                     rule["rule_key"],
