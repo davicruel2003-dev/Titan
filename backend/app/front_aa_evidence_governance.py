@@ -1034,5 +1034,13 @@ def build_evidence_center_payload(repo_root: Path | str | None = None) -> dict[s
         "fronts_registry": deepcopy(FRONTS_B_TO_Z_REGISTRY),
         "fronts_historical_notes": deepcopy(FRONTS_HISTORICAL_NOTES),
         "eight_core_questions": deepcopy(EIGHT_CORE_GOVERNANCE_QUESTIONS),
+        "front_ae_selective_accuracy_audit": _load_audited_front_ae_record(),
         "protected_files_integrity": verify_protected_files_integrity(repo_root),
     }
+
+
+def _load_audited_front_ae_record() -> dict[str, Any]:
+    """Carrega o registro auditado da Frente AE/AF (PR #100) sem criar dependência circular."""
+    from .front_af_independent_audit import build_audited_front_ae_evidence_record
+
+    return build_audited_front_ae_evidence_record()
