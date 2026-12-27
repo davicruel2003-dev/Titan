@@ -35,6 +35,10 @@ from .front_n_operational_domain_contract import (
     list_recent_traces,
     validate_and_finalize_decision_payload,
 )
+from .front_r_visual_predictive_layer import (
+    build_visual_predictive_layer,
+    normalize_timeframe,
+)
 from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
@@ -368,6 +372,29 @@ def build_app(
             "live_execution": attempt["live_execution"],
             "contract": attempt["contract"],
         }
+
+    @app.get("/api/visual-layer")
+    def visual_layer(symbol: str = "BTCUSDT.OTC", tf: str = "M1", domain: str | None = None):
+        tf_canonical, interval, _ = normalize_timeframe(tf)
+        candle_dicts = []
+        forming = None
+        last_src = None
+        hub = getattr(app.state, 'hub', None)
+        if hub is not None and symbol in ASSETS:
+            frames = hub._frames(symbol, interval)
+            candle_dicts = [c.to_dict() for c in frames]
+            if frames:
+                last_src = str(frames[-1].source)
+            if interval == "1m" and symbol in hub.builders:
+                forming = hub.builders[symbol].snapshot_forming()
+        return build_visual_predictive_layer(
+            symbol=symbol,
+            timeframe=tf_canonical,
+            candles=candle_dicts,
+            forming_candle=forming,
+            market_domain=domain,
+            data_source=last_src,
+        )
 
     @app.get("/api/domain-contract")
     def domain_contract():
