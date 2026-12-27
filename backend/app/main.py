@@ -385,7 +385,7 @@ def build_app(
             candle_dicts = [c.to_dict() for c in frames]
             if frames:
                 last_src = str(frames[-1].source)
-            if interval == "1m" and symbol in hub.builders:
+            if symbol in hub.builders:
                 forming = hub.builders[symbol].snapshot_forming()
         return build_visual_predictive_layer(
             symbol=symbol,

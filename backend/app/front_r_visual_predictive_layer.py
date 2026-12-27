@@ -93,6 +93,8 @@ def sanitize_closed_candles(
     timeframe: str = "M1",
     reference_ts_ms: int | None = None,
     forming_candle: dict[str, Any] | None = None,
+    expected_symbol: str | None = None,
+    expected_interval: str | None = None,
 ) -> dict[str, Any]:
     """Filtra, valida e ordena estritamente candles fechados (zero uso de candles incompletos)."""
     tf_canonical, interval, tf_ms = normalize_timeframe(timeframe)
@@ -101,8 +103,13 @@ def sanitize_closed_candles(
     incomplete_excluded = 0
     invalid_excluded = 0
     duplicates_removed = 0
+    symbol_mismatch_excluded = 0
+    timeframe_mismatch_excluded = 0
+    future_timestamp_excluded = 0
     out_of_order_detected = False
     gaps_detected = 0
+    norm_expected_sym = str(expected_symbol).strip().upper() if expected_symbol else None
+    norm_expected_int = str(expected_interval).strip().lower() if expected_interval else None
 
     if forming_candle is not None:
         incomplete_excluded += 1
@@ -115,8 +122,31 @@ def sanitize_closed_candles(
         if not isinstance(row, dict):
             invalid_excluded += 1
             continue
+        if norm_expected_sym is not None and row.get("symbol") is not None:
+            row_sym = str(row.get("symbol")).strip().upper()
+            if row_sym and row_sym != norm_expected_sym:
+                symbol_mismatch_excluded += 1
+                if "SYMBOL_MISMATCH_EXCLUDED" not in issues:
+                    issues.append("SYMBOL_MISMATCH_EXCLUDED")
+                continue
+
+        if norm_expected_int is not None and row.get("interval") is not None:
+            row_int = str(row.get("interval")).strip().lower()
+            if row_int and row_int != norm_expected_int:
+                timeframe_mismatch_excluded += 1
+                if "TIMEFRAME_MISMATCH_EXCLUDED" not in issues:
+                    issues.append("TIMEFRAME_MISMATCH_EXCLUDED")
+                continue
+
+        if row.get("integrity_ok") is False:
+            invalid_excluded += 1
+            if "INTEGRITY_FAILED_EXCLUDED" not in issues:
+                issues.append("INTEGRITY_FAILED_EXCLUDED")
+            continue
+
         is_closed_flag = row.get("is_closed", row.get("closed", True))
-        if is_closed_flag is False:
+        is_complete_flag = row.get("complete", True)
+        if is_closed_flag is False or is_complete_flag is False:
             incomplete_excluded += 1
             if "INCOMPLETE_CANDLE_EXCLUDED" not in issues:
                 issues.append("INCOMPLETE_CANDLE_EXCLUDED")
@@ -132,7 +162,7 @@ def sanitize_closed_candles(
         c = _safe_float(row.get("close", row.get("c")))
         v = _safe_float(row.get("volume", row.get("v", 0.0)))
         close_ts = _safe_int(row.get("close_time_ms", row.get("close_ts")))
-        if ts is None or o is None or h is None or l is None or c is None:
+        if ts is None or ts <= 0 or o is None or h is None or l is None or c is None:
             invalid_excluded += 1
             continue
         if o <= 0 or h <= 0 or l <= 0 or c <= 0 or h < max(o, c) - 1e-12 or l > min(o, c) + 1e-12 or h < l:
@@ -140,6 +170,19 @@ def sanitize_closed_candles(
             continue
 
         effective_close_ts = close_ts if close_ts is not None else (ts + tf_ms)
+        if effective_close_ts <= ts:
+            invalid_excluded += 1
+            if "INVALID_TIMESTAMP_EXCLUDED" not in issues:
+                issues.append("INVALID_TIMESTAMP_EXCLUDED")
+            continue
+
+        if reference_ts_ms is not None and ts > reference_ts_ms:
+            future_timestamp_excluded += 1
+            incomplete_excluded += 1
+            if "FUTURE_TIMESTAMP_EXCLUDED" not in issues:
+                issues.append("FUTURE_TIMESTAMP_EXCLUDED")
+            continue
+
         if reference_ts_ms is not None and effective_close_ts > reference_ts_ms:
             incomplete_excluded += 1
             if "INCOMPLETE_CANDLE_EXCLUDED" not in issues:
@@ -209,7 +252,15 @@ def sanitize_closed_candles(
         quality_status = "INSUFFICIENT_DATA"
     elif stale:
         quality_status = "STALE"
-    elif out_of_order_detected or duplicates_removed > 0 or gaps_detected > 0 or invalid_excluded > 0:
+    elif (
+        out_of_order_detected
+        or duplicates_removed > 0
+        or gaps_detected > 0
+        or invalid_excluded > 0
+        or symbol_mismatch_excluded > 0
+        or timeframe_mismatch_excluded > 0
+        or future_timestamp_excluded > 0
+    ):
         quality_status = "DEGRADED"
     else:
         quality_status = "OK"
@@ -224,6 +275,9 @@ def sanitize_closed_candles(
         "incomplete_excluded": incomplete_excluded,
         "invalid_excluded": invalid_excluded,
         "duplicates_removed": duplicates_removed,
+        "symbol_mismatch_excluded": symbol_mismatch_excluded,
+        "timeframe_mismatch_excluded": timeframe_mismatch_excluded,
+        "future_timestamp_excluded": future_timestamp_excluded,
         "out_of_order_detected": out_of_order_detected,
         "gaps_detected": gaps_detected,
         "stale": stale,
@@ -894,6 +948,8 @@ def build_visual_predictive_layer(
         timeframe=tf_canonical,
         reference_ts_ms=now_ms,
         forming_candle=forming_candle,
+        expected_symbol=symbol,
+        expected_interval=interval,
     )
     closed_candles = sanitized["closed_candles"]
 
@@ -953,16 +1009,69 @@ def build_visual_predictive_layer(
     )
 
     display_candles = closed_candles[-120:]
+    last_candle_open_ts = closed_candles[-1]["open_time_ms"] if closed_candles else None
+    last_candle_close_ts = closed_candles[-1]["close_time_ms"] if closed_candles else None
+    data_timestamp = last_candle_close_ts
+    quality_status = sanitized["quality_status"]
+    if quality_status in ("MISSING_DATA", "INSUFFICIENT_DATA"):
+        update_status = "UNAVAILABLE"
+        unavailable_reason = (
+            f"{quality_status}: {sanitized['closed_count']} candles fechados disponíveis (mínimo 12)."
+            if sanitized["closed_count"] > 0
+            else "MISSING_DATA: nenhum candle fechado disponível para o ativo/timeframe selecionado."
+        )
+    elif quality_status == "STALE":
+        update_status = "STALE"
+        unavailable_reason = None
+    elif quality_status == "DEGRADED":
+        update_status = "DEGRADED"
+        unavailable_reason = None
+    else:
+        update_status = "FRESH"
+        unavailable_reason = None
+
+    trace_id_val = contract.get("trace_id")
+    analysis_id = f"vis-{trace_id_val}" if trace_id_val else f"vis-{symbol}-{tf_canonical}-{now_ms}"
+    observability = {
+        "analysis_id": analysis_id,
+        "trace_id": trace_id_val,
+        "trace_available": bool(trace_id_val),
+        "trace_storage_mode": "IN_MEMORY_VOLATILE",
+        "trace_persistent": False,
+        "trace_limitation": "Registro de trace_id volátil em memória (sem persistência durável; descartado em restart).",
+        "symbol": symbol,
+        "timeframe": tf_canonical,
+        "market_domain": contract["market_domain"],
+        "contract_type": contract["contract_type"],
+        "data_timestamp": data_timestamp,
+        "last_candle_open_time_ms": last_candle_open_ts,
+        "last_candle_close_time_ms": last_candle_close_ts,
+        "analysis_timestamp_ms": now_ms,
+        "candles_used": sanitized["closed_count"],
+        "candles_displayed": len(display_candles),
+        "data_quality_status": quality_status,
+        "calculation_version": VISUAL_LAYER_VERSION,
+        "update_status": update_status,
+        "unavailable_reason": unavailable_reason,
+    }
 
     return {
         "layer_version": VISUAL_LAYER_VERSION,
+        "calculation_version": VISUAL_LAYER_VERSION,
         "contract_version": CONTRACT_VERSION,
+        "analysis_id": analysis_id,
         "symbol": symbol,
         "timeframe": tf_canonical,
         "interval": interval,
         "market_domain": contract["market_domain"],
         "contract_type": contract["contract_type"],
-        "trace_id": contract["trace_id"],
+        "trace_id": trace_id_val,
+        "data_timestamp": data_timestamp,
+        "candles_used": sanitized["closed_count"],
+        "data_quality_status": quality_status,
+        "update_status": update_status,
+        "unavailable_reason": unavailable_reason,
+        "observability": observability,
         "decision": "AGUARDAR",
         "render_target": "TITAN_INTERNAL_UI_ONLY",
         "xglobal_injection": False,
@@ -1003,6 +1112,9 @@ def build_visual_predictive_layer(
                 "incomplete_excluded": sanitized["incomplete_excluded"],
                 "invalid_excluded": sanitized["invalid_excluded"],
                 "duplicates_removed": sanitized["duplicates_removed"],
+                "symbol_mismatch_excluded": sanitized["symbol_mismatch_excluded"],
+                "timeframe_mismatch_excluded": sanitized["timeframe_mismatch_excluded"],
+                "future_timestamp_excluded": sanitized["future_timestamp_excluded"],
                 "out_of_order_detected": sanitized["out_of_order_detected"],
                 "gaps_detected": sanitized["gaps_detected"],
                 "stale": sanitized["stale"],
