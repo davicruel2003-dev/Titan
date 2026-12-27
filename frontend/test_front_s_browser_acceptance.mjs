@@ -564,13 +564,14 @@ async function main() {
 
     // 2. Resposta antiga atrasada chegando DEPOIS de resposta mais nova
     mode.scenario = "hold_once";
-    await cdp.eval("window.__TITAN_VISUAL_LAYER__.fetchNow(true)");
+    await cdp.eval("void window.__TITAN_VISUAL_LAYER__.fetchNow(true)");
+    await waitFor(() => Promise.resolve(mode.heldResponses.length >= 1));
     const updatingPill = await cdp.eval('document.getElementById("vr-quality-pill")?.textContent');
     assert.ok(updatingPill.includes("UPDATING") || updatingPill.includes("ATUALIZANDO"), "Estado de atualização deve estar visível: " + updatingPill);
 
     mode.candleCount = 50;
     mode.endOffsetMs = 120_000;
-    await cdp.eval("window.__TITAN_VISUAL_LAYER__.fetchNow(true)");
+    await cdp.eval("void window.__TITAN_VISUAL_LAYER__.fetchNow(true)");
     await waitFor(() => cdp.eval("window.__TITAN_VISUAL_LAYER__.getState().data?.candles_used === 50"));
     const newerTrace = await cdp.eval("window.__TITAN_VISUAL_LAYER__.getState().data.trace_id");
 
