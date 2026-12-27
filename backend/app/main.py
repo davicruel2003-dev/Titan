@@ -45,6 +45,7 @@ from .goal import build_goal
 from .simulation import build_simulation
 from .neon_persistence_guard import NeonPersistenceConfig, NeonPersistenceLifecycle
 from .store import Store
+from .ops_diagnostics import OpsDiagnosticsTracker, SECURITY_HEADERS, resolve_app_commit
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -53,8 +54,7 @@ SHELL_PATHS = {"/", "/sw.js", "/manifest.webmanifest", "/static/app.js", "/stati
 
 
 def app_commit() -> str:
-    commit = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()
-    return commit or "dev"
+    return resolve_app_commit()
 
 
 class SelectBody(BaseModel):
@@ -98,6 +98,7 @@ def build_app(
     else:
         neon_lifecycle.startup_status = "external_store_injected"
     db = store or Store(DATA)
+    ops_tracker = OpsDiagnosticsTracker(db.path)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -132,18 +133,32 @@ def build_app(
     app = FastAPI(title="TITAN VISION AI", lifespan=lifespan)
     app.add_middleware(PasswordGate)
 
+    app.state.ops_diagnostics = ops_tracker
+
     @app.middleware("http")
     async def shell_cache(request, call_next):
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            ops_tracker.record_error(request.url.path, type(exc).__name__, str(exc))
+            raise
         if request.url.path in SHELL_PATHS:
             response.headers["Cache-Control"] = "no-cache"
+        for header_name, header_val in SECURITY_HEADERS.items():
+            response.headers.setdefault(header_name, header_val)
         return response
 
     app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
 
     @app.get("/healthz")
     def healthz():
+        ops_tracker.record_healthcheck(True)
         return {"ok": True}
+
+    @app.get("/api/ops-diagnostics")
+    def ops_diagnostics():
+        """Diagnóstico operacional interno, econômico e sob demanda (protegido pelo PasswordGate)."""
+        return ops_tracker.snapshot(neon_status=neon_lifecycle.status())
 
     @app.get("/api/diagnostics/persistence")
     def diagnostics_persistence():
@@ -539,7 +554,9 @@ def build_app(
         os.close(fd)
         try:
             metadata = db.backup_to(snapshot_path)
+            ops_tracker.record_backup(metadata)
         except Exception as exc:
+            ops_tracker.record_error("/api/backup/sqlite", type(exc).__name__, str(exc))
             try:
                 os.unlink(snapshot_path)
             except FileNotFoundError:
@@ -601,6 +618,7 @@ def build_app(
     @app.websocket("/ws")
     async def ws(socket: WebSocket):
         await socket.accept()
+        ops_tracker.record_ws_connect()
         queue: asyncio.Queue = asyncio.Queue(maxsize=400)
         loop = asyncio.get_running_loop()
 
@@ -659,6 +677,7 @@ def build_app(
                 pass
             return
         finally:
+            ops_tracker.record_ws_disconnect()
             hub.remove_tick_listener(listener)
 
     # Ponte privada e somente leitura do Tampermonkey (protegida pelo PasswordGate acima).
