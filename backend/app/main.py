@@ -39,6 +39,7 @@ from .front_r_visual_predictive_layer import (
     build_visual_predictive_layer,
     normalize_timeframe,
 )
+from .front_aa_evidence_governance import build_evidence_center_payload
 from .service import Hub
 from .goal import build_goal
 from .simulation import build_simulation
@@ -395,6 +396,10 @@ def build_app(
             market_domain=domain,
             data_source=last_src,
         )
+
+    @app.get("/api/evidence-center")
+    def evidence_center():
+        return build_evidence_center_payload(repo_root=ROOT)
 
     @app.get("/api/domain-contract")
     def domain_contract():

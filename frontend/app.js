@@ -2280,6 +2280,7 @@ function deskHtml() {
     + '<p class="v2-abstention-reason" id="desk-abstention-reason">AGUARDAR — aguardando contrato operacional do backend.</p>'
     + '</section>'
     + visualLayerSectionHtml()
+    + evidenceCenterSectionHtml()
     + '<section class="v2-card equity-card" id="equity-card">'
     + '<div class="pf-top"><div class="pf-top-l"><b>Portfolio</b> <span class="k" id="desk-session">—</span></div>'
     + '<div class="pf-top-c"><span class="pf-pill check" id="portfolio-status-pill">CHECK</span><span class="pf-track"><i></i><i class="on"></i><i></i><i class="on"></i><i></i></span><span class="pf-asset" id="portfolio-asset-pill">$BTC</span></div>'
@@ -2510,6 +2511,9 @@ function bindDesk() {
     if (visualTf) { setVisualLayerTimeframe(visualTf); return; }
     const overlayKey = event.target.closest("[data-overlay]")?.dataset.overlay;
     if (overlayKey) { toggleVisualOverlay(overlayKey); return; }
+    if (event.target.closest("#ec-refresh-btn")) { await fetchEvidenceCenter({ manual: true }); return; }
+    const ecTab = event.target.closest("[data-ec-tab]")?.dataset.ecTab;
+    if (ecTab) { setEvidenceCenterTab(ecTab); return; }
     if (event.target.id === "go-sim") { await startSim(); }
   });
 }
@@ -2956,6 +2960,7 @@ function renderDesk() {
   if (!$("desk-root")) {
     $("desk").innerHTML = deskHtml();
     bindDesk();
+    fetchEvidenceCenter();
     mountLiveChart();
     startChoreography();
   }
@@ -3277,6 +3282,7 @@ function visualLayerSectionHtml() {
     + '<span class="vr-meta-pill" id="vr-domain-pill">XGLOBAL_OTC</span>'
     + '<span class="vr-meta-pill" id="vr-quality-pill">CARREGANDO</span>'
     + '</div></div>'
+    + '<div class="vr-descriptive-banner" id="vr-descriptive-banner" role="note">Ferramentas visuais descritivas (EMA9, EMA21, SMA50, canal, swings, estrutura, scanner e explicações) — sem validação de vantagem econômica e sem geração de ordens.</div>'
     + '<div class="vr-toolbar">'
     + '<div class="vr-tf-group" role="group" aria-label="Timeframe da camada visual">'
     + '<button type="button" class="vr-btn on" data-visual-tf="M1" aria-pressed="true">M1</button>'
@@ -3825,6 +3831,316 @@ window.__TITAN_VISUAL_LAYER__ = {
     visualLayerState.lastAcceptedTs = ts;
     visualLayerState.updateStatus = payload ? String(payload.update_status || "FRESH") : "UNAVAILABLE";
     renderVisualLayerPanel();
+  },
+};
+
+
+// =============================================================================
+// FRENTE AA — CENTRAL DE EVIDÊNCIAS E GOVERNANÇA (INTERNA TITAN, SEM XGLOBAL)
+// =============================================================================
+const evidenceCenterState = {
+  loading: false,
+  error: null,
+  data: null,
+  activeTab: "resumo",
+  lastFetchedAt: null,
+  requestSeq: 0,
+};
+
+function _ecEsc(val) {
+  return String(val == null ? "" : val)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function evidenceCenterSectionHtml() {
+  return '<section class="v2-card v2-evidence-card" id="front-aa-evidence-center" data-render-target="TITAN_INTERNAL_UI_ONLY" role="region" aria-label="Central de Evidências e Governança" aria-live="polite">'
+    + '<div class="ec-head">'
+    + '<div class="ec-title-group">'
+    + '<h2>Central de Evidências e Governança</h2>'
+    + '<span class="ec-badge ec-badge-wait" id="ec-decision-badge">DECISION: AGUARDAR</span>'
+    + '<span class="ec-badge ec-badge-scope" id="ec-scope-badge">WEB INTERNO · GRATUITO · SEM XGLOBAL</span>'
+    + '</div>'
+    + '<div class="ec-actions">'
+    + '<span class="ec-status-pill" id="ec-status-pill">CARREGANDO</span>'
+    + '<button type="button" class="ec-btn" id="ec-refresh-btn" aria-label="Atualizar Central de Evidências">Atualizar</button>'
+    + '</div></div>'
+    + '<div class="ec-tabs" role="tablist" aria-label="Seções da Central de Evidências">'
+    + '<button type="button" class="ec-tab on" role="tab" aria-selected="true" data-ec-tab="resumo">A–E Resumo Auditado</button>'
+    + '<button type="button" class="ec-tab" role="tab" aria-selected="false" data-ec-tab="prontidao">Contrato &amp; Prontidão</button>'
+    + '<button type="button" class="ec-tab" role="tab" aria-selected="false" data-ec-tab="frentes">Inventário B–Z</button>'
+    + '</div>'
+    + '<div class="ec-alert hidden" id="ec-error-box" role="alert"></div>'
+    + '<div class="ec-empty hidden" id="ec-empty-box" role="status">Nenhum registro auditado disponível no momento. Nenhum número foi inventado. Decisão mantida em AGUARDAR.</div>'
+    + '<div class="ec-body" id="ec-body"></div>'
+    + '<div class="ec-foot" id="ec-foot">REAL_ORDERS=0 · LIVE_EXECUTION=DISABLED · HOLDOUT=FROZEN_AND_UNTOUCHED · Sem paywall ou APK</div>'
+    + '</section>';
+}
+
+function setEvidenceCenterTab(tab) {
+  evidenceCenterState.activeTab = tab || "resumo";
+  const sec = $("front-aa-evidence-center");
+  if (sec) {
+    sec.querySelectorAll("[data-ec-tab]").forEach((btn) => {
+      const on = btn.dataset.ecTab === evidenceCenterState.activeTab;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+  }
+  renderEvidenceCenterPanel();
+}
+
+async function fetchEvidenceCenter(opts = {}) {
+  const seq = ++evidenceCenterState.requestSeq;
+  evidenceCenterState.loading = true;
+  evidenceCenterState.error = null;
+  renderEvidenceCenterPanel();
+  try {
+    const payload = await api("/api/evidence-center");
+    if (seq !== evidenceCenterState.requestSeq) return;
+    evidenceCenterState.data = payload && typeof payload === "object" ? payload : null;
+    evidenceCenterState.error = null;
+    evidenceCenterState.loading = false;
+    evidenceCenterState.lastFetchedAt = Date.now();
+    renderEvidenceCenterPanel();
+  } catch (err) {
+    if (seq !== evidenceCenterState.requestSeq) return;
+    evidenceCenterState.loading = false;
+    evidenceCenterState.data = null;
+    evidenceCenterState.error = String(err?.message || err || "Falha ao consultar /api/evidence-center");
+    renderEvidenceCenterPanel();
+  }
+}
+
+function _ecCostListHtml(title, items, badgeClass) {
+  const rows = (Array.isArray(items) ? items : []).map((it) => {
+    const valText = it.display != null
+      ? String(it.display)
+      : (it.value == null ? "UNKNOWN (nunca 0)" : String(it.value) + (it.unit ? " " + it.unit : ""));
+    return '<li><b>' + _ecEsc(it.name) + ':</b> <span class="ec-mono">' + _ecEsc(valText) + '</span>'
+      + (it.note ? ' <span class="ec-muted">(' + _ecEsc(it.note) + ')</span>' : '')
+      + '</li>';
+  }).join("");
+  return '<div class="ec-cost-box"><span class="ec-cost-tag ' + badgeClass + '">' + _ecEsc(title) + '</span><ul class="ec-list">' + (rows || '<li>Sem itens registrados.</li>') + '</ul></div>';
+}
+
+function renderEvidenceCenterPanel() {
+  const sec = $("front-aa-evidence-center");
+  if (!sec) return;
+  const pill = $("ec-status-pill");
+  const errBox = $("ec-error-box");
+  const emptyBox = $("ec-empty-box");
+  const body = $("ec-body");
+  const foot = $("ec-foot");
+  const decBadge = $("ec-decision-badge");
+
+  sec.setAttribute("aria-busy", evidenceCenterState.loading ? "true" : "false");
+
+  if (evidenceCenterState.loading) {
+    if (pill) pill.textContent = "CARREGANDO";
+    if (errBox) errBox.classList.add("hidden");
+    if (emptyBox) emptyBox.classList.add("hidden");
+    if (body) body.innerHTML = '<div class="ec-loading">Carregando registros auditados de /api/evidence-center...</div>';
+    return;
+  }
+
+  if (evidenceCenterState.error) {
+    if (pill) pill.textContent = "ERRO_API";
+    if (decBadge) decBadge.textContent = "DECISION: AGUARDAR";
+    if (errBox) {
+      errBox.textContent = "Erro ao carregar a Central de Evidências (" + evidenceCenterState.error + "). Nenhum dado foi fabricado. Decisão operacional mantida em AGUARDAR.";
+      errBox.classList.remove("hidden");
+    }
+    if (emptyBox) emptyBox.classList.add("hidden");
+    if (body) body.innerHTML = "";
+    return;
+  }
+
+  const d = evidenceCenterState.data;
+  const hasCore = Boolean(d && d.section_a_general_state && d.section_b_predictive_evidence && d.section_c_data_quality && d.section_d_costs && d.section_e_aguardar_reasons);
+  if (!hasCore) {
+    if (pill) pill.textContent = "SEM_DADOS";
+    if (errBox) errBox.classList.add("hidden");
+    if (emptyBox) emptyBox.classList.remove("hidden");
+    if (body) body.innerHTML = "";
+    return;
+  }
+
+  if (pill) pill.textContent = "AUDITADO";
+  if (errBox) errBox.classList.add("hidden");
+  if (emptyBox) emptyBox.classList.add("hidden");
+  if (decBadge) decBadge.textContent = "DECISION: " + String(d.decision || "AGUARDAR");
+
+  const tab = evidenceCenterState.activeTab || "resumo";
+  if (tab === "prontidao") {
+    const states = d.evidence_contract?.states || {};
+    const stateRows = Object.entries(states).map(([k, v]) =>
+      '<tr><td class="ec-mono">' + _ecEsc(k) + '</td><td><span class="ec-st ec-st-' + _ecEsc(String(v.status || "").toLowerCase()) + '">' + _ecEsc(v.status) + '</span></td><td>' + _ecEsc(v.summary) + '</td></tr>'
+    ).join("");
+    const rulesHtml = (d.evidence_contract?.non_equivalence_rules || []).map((r) =>
+      '<li>' + _ecEsc(r.rule) + '</li>'
+    ).join("");
+    const matrixRows = (d.readiness_matrix || []).map((m) =>
+      '<div class="ec-readiness-card">'
+      + '<div class="ec-readiness-head"><b class="ec-mono">' + _ecEsc(m.dimension) + '</b><span class="ec-mono ec-cls">' + _ecEsc(m.classification) + '</span></div>'
+      + '<p><b>Evidência:</b> ' + _ecEsc(m.evidence) + '</p>'
+      + '<p><b>Limitações:</b> ' + _ecEsc(m.limitations) + '</p>'
+      + '<p class="ec-muted"><b>Ref.:</b> ' + _ecEsc(m.reference_commit_or_date) + '</p>'
+      + '</div>'
+    ).join("");
+    if (body) {
+      body.innerHTML =
+        '<div class="ec-panel">'
+        + '<h3>Contrato de Evidências (7 Estados Independentes · Zero Promoção Automática)</h3>'
+        + '<div class="ec-table-wrap"><table class="ec-table"><thead><tr><th>Estado</th><th>Situação</th><th>Evidência</th></tr></thead><tbody>' + stateRows + '</tbody></table></div>'
+        + '<p class="ec-subttl">Regras de Não-Equivalência:</p><ul class="ec-list">' + rulesHtml + '</ul>'
+        + '</div>'
+        + '<div class="ec-panel">'
+        + '<h3>Matriz de Prontidão (Prontidão Web ≠ Prontidão Financeira)</h3>'
+        + '<div class="ec-readiness-grid">' + matrixRows + '</div>'
+        + '</div>';
+    }
+  } else if (tab === "frentes") {
+    const rows = (d.fronts_registry || []).map((f) =>
+      '<tr>'
+      + '<td class="ec-mono">Frente ' + _ecEsc(f.front_id) + '</td>'
+      + '<td class="ec-mono">#' + _ecEsc(f.pr_number) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(f.commit) + '</td>'
+      + '<td>' + _ecEsc(f.domain) + '</td>'
+      + '<td>' + _ecEsc(f.result) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(f.approval_status) + '</td>'
+      + '</tr>'
+    ).join("");
+    const noteF = d.fronts_historical_notes?.F ? '<p class="ec-muted"><b>Nota histórica (F):</b> ' + _ecEsc(d.fronts_historical_notes.F) + '</p>' : '';
+    if (body) {
+      body.innerHTML =
+        '<div class="ec-panel">'
+        + '<h3>Inventário Consolidado das Frentes B até Z (PR #74–#97)</h3>'
+        + noteF
+        + '<div class="ec-table-wrap"><table class="ec-table"><thead><tr><th>Frente</th><th>PR</th><th>Commit</th><th>Domínio</th><th>Resultado</th><th>Estado</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        + '</div>';
+    }
+  } else {
+    const a = d.section_a_general_state;
+    const b = d.section_b_predictive_evidence;
+    const c = d.section_c_data_quality;
+    const costs = d.section_d_costs;
+    const e = d.section_e_aguardar_reasons;
+    const lat = d.latency_methodological_correction || {};
+    const hypRows = (b.audited_highlights || []).map((h) =>
+      '<tr>'
+      + '<td class="ec-mono">' + _ecEsc(h.symbol) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.horizon) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.ev_gross_bps) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.ev_net_bps) + '</td>'
+      + '<td class="ec-mono">[' + _ecEsc(h.ci95_low_bps) + ', ' + _ecEsc(h.ci95_high_bps) + ']</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.ev_lcb_95_bps) + '</td>'
+      + '<td class="ec-mono">' + _ecEsc(h.positive_folds) + '/' + _ecEsc(h.n_folds) + '</td>'
+      + '</tr>'
+    ).join("");
+    const blockers = (e.objective_blockers || []).map((x) => '<li>' + _ecEsc(x) + '</li>').join("");
+    const dataLims = (c.limitations || []).map((x) => '<li>' + _ecEsc(x) + '</li>').join("");
+    const cats = costs.categories || {};
+
+    if (body) {
+      body.innerHTML =
+        '<div class="ec-grid">'
+        + '<div class="ec-panel" id="ec-section-a">'
+        + '<h3>A. Estado Geral</h3>'
+        + '<div class="ec-kv-grid">'
+        + '<div><span>Decisão operacional</span><b>' + _ecEsc(a.operational_decision) + '</b></div>'
+        + '<div><span>Segurança</span><b>' + _ecEsc(a.security_status) + '</b></div>'
+        + '<div><span>Último commit auditado</span><b class="ec-mono">' + _ecEsc(String(a.last_audited_commit || "").slice(0, 12)) + '</b></div>'
+        + '<div><span>Testes técnicos</span><b>' + _ecEsc(a.tests_status) + '</b></div>'
+        + '<div><span>Validação econômica</span><b>' + _ecEsc(a.economic_validation_status) + '</b></div>'
+        + '</div></div>'
+
+        + '<div class="ec-panel" id="ec-section-e">'
+        + '<h3>E. Motivos de AGUARDAR</h3>'
+        + '<p class="ec-warn-line">Critérios de aprovação: <b>' + _ecEsc(e.approval_criteria_passed) + '/' + _ecEsc(e.approval_criteria_total) + ' atendidos</b> · <b>' + _ecEsc(e.approval_criteria_failed) + ' reprovados</b></p>'
+        + '<ul class="ec-list">' + blockers + '</ul>'
+        + '</div>'
+        + '</div>'
+
+        + '<div class="ec-panel" id="ec-section-b">'
+        + '<h3>B. Evidência Preditiva (24 Hipóteses Auditadas)</h3>'
+        + '<div class="ec-kpi-strip">'
+        + '<span>Avaliadas: <b>' + _ecEsc(b.hypotheses_evaluated) + '</b></span>'
+        + '<span>Aprovadas: <b>' + _ecEsc(b.hypotheses_approved) + '</b></span>'
+        + '<span>Rejeitadas: <b>' + _ecEsc(b.hypotheses_rejected) + '</b></span>'
+        + '<span>EV_LCB_95 &gt; 0: <b>' + _ecEsc(b.ev_lcb_95_positive_count) + '/24</b></span>'
+        + '<span>BH/FDR: <b>' + _ecEsc(b.bh_fdr_approved_count) + '/24</b></span>'
+        + '<span>Bonferroni: <b>' + _ecEsc(b.bonferroni_approved_count) + '/24</b></span>'
+        + '<span>Folds positivos: <b>' + _ecEsc(b.positive_folds_count) + '/' + _ecEsc(b.total_folds_evaluated) + '</b></span>'
+        + '</div>'
+        + '<p class="ec-muted">' + _ecEsc(b.directional_vs_volatility_note) + '</p>'
+        + '<div class="ec-table-wrap"><table class="ec-table"><thead><tr><th>Ativo</th><th>Hor.</th><th>EV Bruto</th><th>EV Líq.</th><th>IC95% (bps)</th><th>EV_LCB_95</th><th>Folds</th></tr></thead><tbody>' + hypRows + '</tbody></table></div>'
+        + '</div>'
+
+        + '<div class="ec-grid">'
+        + '<div class="ec-panel" id="ec-section-c">'
+        + '<h3>C. Qualidade dos Dados</h3>'
+        + '<div class="ec-kv-grid">'
+        + '<div><span>Cobertura</span><b>' + _ecEsc(c.historical_coverage) + '</b></div>'
+        + '<div><span>OBSERVED / STALE</span><b class="ec-mono">' + _ecEsc(c.bars_observed) + ' / ' + _ecEsc(c.bars_stale) + '</b></div>'
+        + '<div><span>MISSING / INVALID</span><b class="ec-mono">' + _ecEsc(c.bars_missing) + ' / ' + _ecEsc(c.bars_invalid) + '</b></div>'
+        + '<div><span>Domínio / Cutoff</span><b class="ec-mono">' + _ecEsc(c.domain) + ' · ' + _ecEsc(c.cutoff) + '</b></div>'
+        + '<div><span>Origem</span><b>' + _ecEsc(c.source) + '</b></div>'
+        + '<div><span>Causalidade (MAX_ABS_DIFF)</span><b class="ec-mono">' + _ecEsc(c.causality_max_abs_diff) + '</b></div>'
+        + '</div>'
+        + '<ul class="ec-list">' + dataLims + '</ul>'
+        + '</div>'
+
+        + '<div class="ec-panel" id="ec-section-d">'
+        + '<h3>D. Custos (UNKNOWN nunca exibido como 0)</h3>'
+        + '<p class="ec-muted"><b>Convenção spread:</b> ' + _ecEsc(costs.spread_convention) + '</p>'
+        + _ecCostListHtml("KNOWN", cats.KNOWN, "ec-tag-known")
+        + _ecCostListHtml("OBSERVED", cats.OBSERVED, "ec-tag-obs")
+        + _ecCostListHtml("DERIVED", cats.DERIVED, "ec-tag-der")
+        + _ecCostListHtml("UNKNOWN", cats.UNKNOWN, "ec-tag-unk")
+        + _ecCostListHtml("UNAVAILABLE", cats.UNAVAILABLE, "ec-tag-unav")
+        + '</div>'
+        + '</div>'
+
+        + '<div class="ec-panel" id="ec-latency-correction">'
+        + '<h3>Esclarecimento Metodológico da Latência (Frente AA sobre Frente Z)</h3>'
+        + '<div class="ec-kpi-strip">'
+        + '<span>latency_measurement_status: <b class="ec-mono">' + _ecEsc(lat.latency_measurement_status) + '</b></span>'
+        + '<span>tested_discrete_delays: <b class="ec-mono">[' + _ecEsc((lat.tested_discrete_delays || []).join(", ")) + ']</b></span>'
+        + '<span>all_tested_delay_scenarios_economically_negative: <b class="ec-mono">' + _ecEsc(String(lat.all_tested_delay_scenarios_economically_negative)) + '</b></span>'
+        + '<span>continuous_latency_threshold: <b class="ec-mono">' + _ecEsc(lat.continuous_latency_threshold) + '</b></span>'
+        + '</div>'
+        + '<p class="ec-muted">' + _ecEsc(lat.explanation) + '</p>'
+        + '</div>';
+    }
+  }
+
+  if (foot) {
+    foot.textContent = "versão=" + String(d.center_version || "1.0.0-front-aa")
+      + " · REAL_ORDERS=" + String(d.lock_state?.REAL_ORDERS ?? 0)
+      + " · LIVE_EXECUTION=" + String(d.lock_state?.LIVE_EXECUTION || "DISABLED")
+      + " · HOLDOUT=" + String(d.lock_state?.HOLDOUT || "FROZEN_AND_UNTOUCHED")
+      + " · XGLOBAL_DEPENDENCY_ENABLED=False · Gratuito/Web";
+  }
+}
+
+window.__TITAN_EVIDENCE_CENTER__ = {
+  getState: () => ({ ...evidenceCenterState }),
+  fetchNow: fetchEvidenceCenter,
+  setTab: setEvidenceCenterTab,
+  renderWithPayload: (payload) => {
+    evidenceCenterState.data = payload;
+    evidenceCenterState.error = null;
+    evidenceCenterState.loading = false;
+    renderEvidenceCenterPanel();
+  },
+  renderError: (msg) => {
+    evidenceCenterState.data = null;
+    evidenceCenterState.error = String(msg || "Erro de API");
+    evidenceCenterState.loading = false;
+    renderEvidenceCenterPanel();
   },
 };
 
