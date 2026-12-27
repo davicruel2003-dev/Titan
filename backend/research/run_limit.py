@@ -177,7 +177,7 @@ def _fit_model(kind: str, x_train, y_train, x_test):
         return proba[:, classes.index(1)]
     from sklearn.linear_model import LogisticRegression
 
-    model = LogisticRegression(max_iter=300, alpha=1.0)
+    model = LogisticRegression(max_iter=300, C=1.0, solver="lbfgs")
     model.fit(x_train, y_train.astype(int))
     return model.predict_proba(x_test)[:, 1]
 
