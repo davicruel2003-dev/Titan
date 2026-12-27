@@ -4161,11 +4161,35 @@ function startPoll() {
   setInterval(() => { if (!state.streamUp) refresh().catch(() => {}); }, 1000);
 }
 let streamAttempt = 0;
+let streamSocket = null;
+let streamRetryTimer = null;
+let streamRetryMs = 1000;
+const STREAM_RETRY_MIN_MS = 1000;
+const STREAM_RETRY_MAX_MS = 15000;
+function scheduleStreamReconnect() {
+  if (streamRetryTimer) return;
+  const delay = streamRetryMs;
+  streamRetryMs = Math.min(streamRetryMs * 2, STREAM_RETRY_MAX_MS);
+  streamRetryTimer = setTimeout(connectStream, delay);
+}
 function connectStream() {
   const attempt = ++streamAttempt;
+  if (streamRetryTimer) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+  if (streamSocket) {
+    try { streamSocket.onclose = null; streamSocket.onerror = null; streamSocket.close(); } catch (err) { /* socket já fechado */ }
+    streamSocket = null;
+  }
   let socket;
-  try { socket = new WebSocket(streamUrl()); } catch (err) { startPoll(); return; }
-  socket.onopen = () => { if (attempt === streamAttempt) state.streamUp = true; };
+  try { socket = new WebSocket(streamUrl()); } catch (err) { startPoll(); scheduleStreamReconnect(); return; }
+  streamSocket = socket;
+  socket.onopen = () => {
+    if (attempt !== streamAttempt) return;
+    state.streamUp = true;
+    streamRetryMs = STREAM_RETRY_MIN_MS;
+  };
   socket.onmessage = (event) => {
     if (attempt !== streamAttempt) return;
     let msg;
@@ -4173,11 +4197,16 @@ function connectStream() {
     if (msg.type === "tick") { onTick(msg); return; }
     scheduleStateRefresh();
   };
+  socket.onerror = () => {
+    if (attempt !== streamAttempt) return;
+    try { socket.close(); } catch (err) { /* socket já fechado */ }
+  };
   socket.onclose = () => {
     if (attempt !== streamAttempt) return;
+    streamSocket = null;
     state.streamUp = false;
     startPoll();
-    setTimeout(connectStream, 1000);
+    scheduleStreamReconnect();
   };
 }
 connectStream();

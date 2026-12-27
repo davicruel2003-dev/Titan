@@ -25,8 +25,10 @@ self.addEventListener("fetch", (event) => {
   if (!freshPath(url.pathname) && url.pathname !== "/static/icon.svg") return;
   event.respondWith(
     fetch(event.request).then((response) => {
-      const copy = response.clone();
-      caches.open(CACHE).then((cache) => cache.put(event.request, copy).catch(() => undefined));
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE).then((cache) => cache.put(event.request, copy).catch(() => undefined));
+      }
       return response;
     }).catch(() => caches.match(event.request).then((hit) => hit || caches.match(event.request, { ignoreSearch: true })))
   );

@@ -65,6 +65,8 @@ on:
       - dev/front-ae-selective-accuracy-validation-2026-12-27
       - dev/front-af-independent-statistical-audit-2026-12-27
       - dev/front-ag-scientific-freeze-consolidation-2026-12-27
+      - dev/front-ag-scientific-freeze-consolidation-2026-12-27
+      - dev/front-ah-complete-resolution-2026-12-27
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
