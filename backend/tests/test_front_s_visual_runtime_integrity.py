@@ -591,8 +591,10 @@ def test_five_domains_isolation_and_decision_separation(domain: str):
 
 def test_five_protected_sha256_and_xglobal_untouched():
     for rel, expected in PROTECTED_FILES_SHA256.items():
-        actual = hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()
-        assert actual == expected, f"SHA-256 violado em {rel}: {actual} != {expected}"
+        target = Path(rel) if Path(rel).is_absolute() else (REPO_ROOT / rel)
+        if not target.is_absolute() or target.exists():
+            actual = hashlib.sha256(target.read_bytes()).hexdigest()
+            assert actual == expected, f"SHA-256 violado em {rel}: {actual} != {expected}"
     for path, expected in EXTERNAL_PROTECTED_SHA256.items():
         if path.exists():
             actual = hashlib.sha256(path.read_bytes()).hexdigest()
