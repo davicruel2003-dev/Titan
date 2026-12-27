@@ -24,10 +24,13 @@ from .probability import monte_carlo
 from .analysis import build_analysis
 from .safety import ASSETS, UNKNOWN_ASSET_MESSAGE, safety_snapshot
 from .front_n_operational_domain_contract import (
+    CONTRACT_VERSION,
     build_runtime_decision_contract,
     evaluate_execution_attempt,
+    get_decision_trace,
     get_domain_authorization_matrix,
     get_front_n_guardrails,
+    list_recent_traces,
     validate_and_finalize_decision_payload,
 )
 from .service import Hub
@@ -208,6 +211,7 @@ def build_app(
             frames = [c for c in frames if session_day(c.open_time_ms) == day]
         now_ms = int(time.time() * 1000)
         last_src = str(frames[-1].source) if frames else "XGLOBAL_OBSERVATION"
+        candle_dicts = [c.to_dict() for c in frames]
         candle_contract = build_runtime_decision_contract(
             symbol=symbol,
             timeframe=interval,
@@ -218,18 +222,20 @@ def build_app(
             decision_timestamp=now_ms,
             requested_decision="AGUARDAR",
             now_ms=now_ms,
+            candles=candle_dicts,
         )
         return {
+            **candle_contract["operational_contract"],
             "symbol": symbol,
             "interval": interval,
-            "market_domain": candle_contract["market_domain"],
-            "contract_type": candle_contract["contract_type"],
-            "cost_status": candle_contract["cost_status"],
-            "market_validation_status": candle_contract["market_validation_status"],
-            "data_source": candle_contract["data_source"],
             "market_label": candle_contract["market_label"],
+            "operational_contract": candle_contract["operational_contract"],
+            "contract_version": candle_contract["contract_version"],
+            "candle_status": candle_contract["candle_status"],
+            "real_orders": 0,
+            "live_execution": "DISABLED",
             "source_note": "Candles da XGlobal. Histórico REST não é marcado como ao vivo.",
-            "candles": [c.to_dict() for c in frames],
+            "candles": candle_dicts,
             "forming": app.state.hub.builders[symbol].snapshot_forming() if interval == "1m" else None,
         }
 
@@ -364,9 +370,35 @@ def build_app(
     @app.get("/api/domain-contract")
     def domain_contract():
         return {
+            "contract_version": CONTRACT_VERSION,
             "guardrails": get_front_n_guardrails(),
             "domain_authorization_matrix": get_domain_authorization_matrix(),
         }
+
+    @app.get("/api/traces")
+    def list_traces(limit: int = 50):
+        return {
+            "contract_version": CONTRACT_VERSION,
+            "traces": list_recent_traces(limit),
+            "real_orders": 0,
+            "live_execution": "DISABLED",
+        }
+
+    @app.get("/api/traces/{trace_id}")
+    def get_trace_by_id(trace_id: str):
+        rec = get_decision_trace(trace_id)
+        if rec is None:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "found": False,
+                    "trace_id": trace_id,
+                    "decision": "AGUARDAR",
+                    "real_orders": 0,
+                    "live_execution": "DISABLED",
+                },
+            )
+        return {"found": True, **rec}
 
     @app.post("/api/decisions/validate")
     def validate_decision_endpoint(body: dict):

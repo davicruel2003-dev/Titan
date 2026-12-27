@@ -16,6 +16,8 @@ const state = {
   m1Loaded: false,
   forming: null,
   refreshGen: 0,
+  latestDecisionTs: {},
+  apiError: null,
   streamUp: false,
   lastTickAt: {},
   relayMs: null,
@@ -96,7 +98,51 @@ function letter(ms) {
   return { Sun: "D", Mon: "S", Tue: "T", Wed: "Q", Thu: "Q", Fri: "S", Sat: "S" }[name] || "·";
 }
 
+function acceptPayloadDecisions(nextPayload) {
+  if (!nextPayload || typeof nextPayload !== "object") return nextPayload;
+  const prevDecisions = (state.payload && state.payload.decisions) || {};
+  const nextDecisions = nextPayload.decisions && typeof nextPayload.decisions === "object" ? { ...nextPayload.decisions } : {};
+  const merged = {};
+  const symbols = new Set([...Object.keys(prevDecisions), ...Object.keys(nextDecisions)]);
+  for (const sym of symbols) {
+    const inc = nextDecisions[sym];
+    const prev = prevDecisions[sym];
+    const incTs = Number(inc?.decision_timestamp ?? inc?.decided_at_ms ?? NaN);
+    const lastAcceptedTs = Number(state.latestDecisionTs[sym] ?? NaN);
+    if (inc && Number.isFinite(incTs)) {
+      if (Number.isFinite(lastAcceptedTs) && incTs < lastAcceptedTs) {
+        if (prev) merged[sym] = prev;
+        continue;
+      }
+      state.latestDecisionTs[sym] = incTs;
+      merged[sym] = inc;
+    } else if (inc) {
+      merged[sym] = inc;
+    } else if (prev) {
+      merged[sym] = prev;
+    }
+  }
+  return { ...nextPayload, decisions: merged };
+}
+
 function rowFor(symbol) {
+  if (state.apiError) {
+    return {
+      symbol,
+      market_domain: "UNKNOWN",
+      contract_type: "UNKNOWN_CONTRACT",
+      market_validation_status: "DATA_BLOCKED",
+      cost_status: "DATA_BLOCKED",
+      data_source: "API_UNAVAILABLE",
+      timeframe: state.interval,
+      horizon: state.horizon,
+      decision: "AGUARDAR",
+      suggestion: "AGUARDAR",
+      decision_reason: `AGUARDAR — API indisponível (${state.apiError}).`,
+      reason: `AGUARDAR — API indisponível (${state.apiError}).`,
+      trace_id: "",
+    };
+  }
   const rows = state.payload?.probabilities?.rows || [];
   const row = rows.find((item) => item.symbol === symbol) || {};
   const decision = state.payload?.decisions?.[symbol];
@@ -1353,7 +1399,7 @@ function patchOperar() {
   set("signal-symbol", formatMarketLabel(state.symbol, contractDomain));
   set(
     "signal-contract",
-    `Contrato: ${contractType} · Timeframe: ${row.timeframe || state.interval} · Validação: ${valStatus} · Custos: ${costStatus}${row.trace_id ? ` · Trace: ${row.trace_id}` : ""}`
+    `Contrato: ${contractType} · Timeframe: ${row.timeframe || state.interval} · Horizonte: ${row.horizon ?? state.horizon} · Fonte: ${row.data_source || "UNKNOWN"} · Validação: ${valStatus} · Custos: ${costStatus} · Trace: ${row.trace_id || "AUSENTE"}`
   );
   set("signal-word", guess.suggestion);
   const liveDec = state.payload?.decisions?.[state.symbol];
@@ -2814,8 +2860,18 @@ function go(name) {
 async function refresh() {
   const gen = ++state.refreshGen;
   const prev = state.symbol;
-  state.payload = await api("/api/state");
+  let nextPayload;
+  try {
+    nextPayload = await api("/api/state");
+  } catch (err) {
+    if (gen !== state.refreshGen) return;
+    state.apiError = String(err?.message || "API indisponível");
+    render();
+    throw err;
+  }
   if (gen !== state.refreshGen) return;
+  state.apiError = null;
+  state.payload = acceptPayloadDecisions(nextPayload);
   if (state.payload.selected) state.symbol = state.payload.selected;
   applyChartFocus();
   if (state.symbol !== prev) {
@@ -2880,7 +2936,7 @@ function openAssets() {
   $("sheet-title").textContent = "Trocar ativo";
   $("sheet-body").innerHTML = ASSETS.map((symbol) => {
     const r = rowFor(symbol);
-    const label = formatMarketLabel(symbol, r?.market_domain || "XGLOBAL_OTC");
+    const label = formatMarketLabel(symbol, r?.market_domain || "UNKNOWN");
     return `<button type="button" class="tool" data-symbol="${symbol}">${label}</button>`;
   }).join("");
   $("sheet").classList.remove("hidden");
