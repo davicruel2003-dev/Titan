@@ -60,6 +60,7 @@ on:
       - dev/front-x-bookticker-coverage-economic-cost-validation-2026-12-27
       - dev/front-y-full-90d-bookticker-coverage-2026-12-27
       - dev/front-z-economic-robustness-uncertain-costs-2026-12-27
+      - dev/front-aa-final-evidence-governance-web-readiness-2026-12-27
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -156,6 +157,7 @@ jobs:
           node frontend/test_front_r_browser_acceptance.mjs
           node frontend/test_front_s_visual_runtime_integrity.mjs
           node frontend/test_front_s_browser_acceptance.mjs
+          node frontend/test_front_aa_evidence_center_browser.mjs
       - name: Validar integridade, custos e causalidade da Frente X
         env:
           PYTHONPATH: backend
@@ -174,6 +176,12 @@ jobs:
           APP_PASSWORD: teste-ci-sem-segredo
           TITAN_CONNECT: "0"
         run: python -m pytest -q backend/tests/test_front_z_economic_robustness.py
+      - name: Validar consolidacao de evidencias, governanca e prontidao web da Frente AA
+        env:
+          PYTHONPATH: backend
+          APP_PASSWORD: teste-ci-sem-segredo
+          TITAN_CONNECT: "0"
+        run: python -m pytest -q backend/tests/test_front_aa_evidence_governance.py
       - name: Executar suite completa
         env:
           PYTHONPATH: backend
