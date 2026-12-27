@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,29 @@ from .front_m_market_domain_transferability import (
 # ---------------------------------------------------------------------------
 
 FRONT_ID = "FRONT_N"
+CONTRACT_VERSION = "1.1.0-front-o"
+
+CANDLE_STATUS_VALID = "VALID"
+CANDLE_STATUS_STALE = "STALE"
+CANDLE_STATUS_DUPLICATE = "DUPLICATE"
+CANDLE_STATUS_OUT_OF_ORDER = "OUT_OF_ORDER"
+CANDLE_STATUS_EMPTY = "EMPTY"
+CANDLE_STATUS_UNCHECKED = "UNCHECKED"
+
+_TIMEFRAME_MS: dict[str, int] = {
+    "1m": 60_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "30m": 1_800_000,
+    "1h": 3_600_000,
+    "4h": 14_400_000,
+    "1d": 86_400_000,
+}
+
+# Bounded in-memory trace registry (no DB/disk persistence — Section 9 observability)
+_TRACE_REGISTRY_MAX = 500
+_TRACE_REGISTRY_LOCK = threading.Lock()
+_TRACE_REGISTRY: OrderedDict[str, dict[str, Any]] = OrderedDict()
 FRONT_NAME = "CONTRATO OPERACIONAL DE MERCADO, RASTREABILIDADE E BLOQUEIO END-TO-END"
 BASE_COMMIT = "08e86d4fb586dbd17db3efed8bbfa3dbf672f80e"
 
@@ -523,6 +548,146 @@ def check_domain_source_consistency(
     return errors
 
 
+def validate_candle_quality(
+    payload: dict[str, Any],
+    *,
+    timeframe: str,
+    source_ts_ms: int | None,
+    available_ts_ms: int | None,
+    decision_ts_ms: int | None,
+) -> tuple[str, list[str]]:
+    """Validate candle freshness, duplicates, and monotonic ordering without zero-filling."""
+    errors: list[str] = []
+    status = CANDLE_STATUS_UNCHECKED
+
+    raw_candles = payload.get("candles")
+    raw_timestamps = payload.get("candle_timestamps")
+    candle_count = payload.get("candle_count")
+
+    ts_list: list[int] | None = None
+    if isinstance(raw_candles, list):
+        ts_list = []
+        for item in raw_candles:
+            if isinstance(item, dict) and item.get("open_time_ms") is not None:
+                parsed = _parse_timestamp_ms(item.get("open_time_ms"))
+                if parsed is not None:
+                    ts_list.append(parsed)
+            elif isinstance(item, (int, float)):
+                parsed = _parse_timestamp_ms(item)
+                if parsed is not None:
+                    ts_list.append(parsed)
+    elif isinstance(raw_timestamps, list):
+        ts_list = []
+        for item in raw_timestamps:
+            parsed = _parse_timestamp_ms(item)
+            if parsed is not None:
+                ts_list.append(parsed)
+
+    if (isinstance(raw_candles, list) and len(raw_candles) == 0) or (isinstance(candle_count, int) and candle_count == 0):
+        status = CANDLE_STATUS_EMPTY
+        errors.append("EMPTY_CANDLES: no candles available for decision.")
+    elif ts_list is not None:
+        if len(ts_list) == 0:
+            status = CANDLE_STATUS_EMPTY
+            errors.append("EMPTY_CANDLES: no valid candle timestamps available.")
+        else:
+            seen: set[int] = set()
+            has_dup = False
+            has_ooo = False
+            for idx, ts in enumerate(ts_list):
+                if ts in seen:
+                    has_dup = True
+                seen.add(ts)
+                if idx > 0 and ts < ts_list[idx - 1]:
+                    has_ooo = True
+            if has_dup:
+                status = CANDLE_STATUS_DUPLICATE
+                errors.append("DUPLICATE_CANDLE_TIMESTAMP: duplicate candle open_time_ms detected.")
+            elif has_ooo:
+                status = CANDLE_STATUS_OUT_OF_ORDER
+                errors.append("OUT_OF_ORDER_CANDLE_TIMESTAMP: candles are not monotonically ordered.")
+            else:
+                status = CANDLE_STATUS_VALID
+
+    # Staleness / delayed candle check
+    if payload.get("candle_stale") is True:
+        status = CANDLE_STATUS_STALE
+        errors.append("STALE_CANDLE: candle explicitly flagged as delayed/stale.")
+    elif source_ts_ms is not None and decision_ts_ms is not None:
+        tf_ms = _TIMEFRAME_MS.get(str(timeframe or "").strip().lower(), 60_000)
+        raw_max_age = payload.get("max_candle_age_ms")
+        if isinstance(raw_max_age, (int, float)) and raw_max_age > 0:
+            max_age_ms = int(raw_max_age)
+        else:
+            max_age_ms = max(3 * tf_ms, 180_000)
+        age_ms = decision_ts_ms - source_ts_ms
+        avail_delay_ms = (available_ts_ms - source_ts_ms) if available_ts_ms is not None else 0
+        if age_ms > max_age_ms or avail_delay_ms > max_age_ms:
+            status = CANDLE_STATUS_STALE
+            errors.append(
+                f"STALE_CANDLE: candle delay ({max(age_ms, avail_delay_ms)}ms) exceeds max_candle_age_ms ({max_age_ms}ms)."
+            )
+        elif status == CANDLE_STATUS_UNCHECKED:
+            status = CANDLE_STATUS_VALID
+
+    return status, errors
+
+
+def record_decision_trace(result: dict[str, Any]) -> None:
+    """Store a bounded in-memory audit record indexed by trace_id (zero DB persistence)."""
+    tid = str(result.get("trace_id") or "").strip()
+    if not tid:
+        return
+    record = {
+        "trace_id": tid,
+        "contract_version": result.get("contract_version") or CONTRACT_VERSION,
+        "symbol": result.get("symbol"),
+        "market_domain": result.get("market_domain"),
+        "contract_type": result.get("contract_type"),
+        "timeframe": result.get("timeframe"),
+        "horizon": result.get("horizon"),
+        "data_source": result.get("data_source"),
+        "source_timestamp": result.get("source_timestamp"),
+        "available_timestamp": result.get("available_timestamp"),
+        "decision_timestamp": result.get("decision_timestamp"),
+        "candle_status": result.get("candle_status", CANDLE_STATUS_UNCHECKED),
+        "market_validation_status": result.get("market_validation_status"),
+        "cost_status": result.get("cost_status"),
+        "execution_simulation_status": result.get("execution_simulation_status"),
+        "evidence_status": result.get("evidence_status"),
+        "decision": result.get("decision"),
+        "decision_reason": result.get("decision_reason"),
+        "contract_valid": result.get("contract_valid"),
+        "validation_errors": list(result.get("validation_errors") or []),
+        "block_reasons": list(result.get("block_reasons") or []),
+        "real_orders": REAL_ORDERS,
+        "live_execution": LIVE_EXECUTION,
+    }
+    with _TRACE_REGISTRY_LOCK:
+        _TRACE_REGISTRY[tid] = record
+        _TRACE_REGISTRY.move_to_end(tid)
+        while len(_TRACE_REGISTRY) > _TRACE_REGISTRY_MAX:
+            _TRACE_REGISTRY.popitem(last=False)
+
+
+def get_decision_trace(trace_id: str) -> dict[str, Any] | None:
+    """Reconstruct a finalized decision trail from the in-memory trace registry."""
+    tid = str(trace_id or "").strip()
+    if not tid:
+        return None
+    with _TRACE_REGISTRY_LOCK:
+        rec = _TRACE_REGISTRY.get(tid)
+        return dict(rec) if rec is not None else None
+
+
+def list_recent_traces(limit: int = 50) -> list[dict[str, Any]]:
+    """Return recent decision traces in reverse chronological order (in-memory only)."""
+    cap = max(1, min(int(limit), _TRACE_REGISTRY_MAX))
+    with _TRACE_REGISTRY_LOCK:
+        items = list(_TRACE_REGISTRY.values())[-cap:]
+    return [dict(item) for item in reversed(items)]
+
+
 def generate_trace_id(
     symbol: str,
     timeframe: str,
@@ -621,6 +786,16 @@ def validate_and_finalize_decision_payload(
             now_ms=now_ms,
         )
     )
+
+    # 4b. Candle quality, staleness, duplicate, and out-of-order validation
+    candle_status, candle_errors = validate_candle_quality(
+        out,
+        timeframe=raw_timeframe,
+        source_ts_ms=_parse_timestamp_ms(out.get("source_timestamp")),
+        available_ts_ms=_parse_timestamp_ms(out.get("available_timestamp")),
+        decision_ts_ms=_parse_timestamp_ms(out.get("decision_timestamp")),
+    )
+    validation_errors.extend(candle_errors)
 
     # 5. Cost contract validation
     cost_eval = evaluate_cost_contract(
@@ -736,6 +911,8 @@ def validate_and_finalize_decision_payload(
     out["validation_errors"] = validation_errors
     out["block_reasons"] = list(dict.fromkeys(block_reasons + [e.split(":")[0] for e in validation_errors]))
     out["operational_contract"] = canonical_contract
+    out["contract_version"] = CONTRACT_VERSION
+    out["candle_status"] = candle_status
     out["real_orders"] = REAL_ORDERS
     out["live_execution"] = LIVE_EXECUTION
 
@@ -751,6 +928,7 @@ def validate_and_finalize_decision_payload(
     if "reason" in out and not out.get("reason"):
         out["reason"] = decision_reason
 
+    record_decision_trace(out)
     return out
 
 
@@ -769,6 +947,8 @@ def build_runtime_decision_contract(
     requested_decision: str = DECISION_AGUARDAR,
     trace_id: str | None = None,
     now_ms: int | None = None,
+    candles: list[dict[str, Any]] | None = None,
+    candle_count: int | None = None,
 ) -> dict[str, Any]:
     """Build and validate a canonical runtime contract for TITAN backend endpoints.
 
@@ -823,6 +1003,10 @@ def build_runtime_decision_contract(
         "decision": requested_decision,
         "trace_id": tid,
     }
+    if candles is not None:
+        raw_payload["candles"] = candles
+    if candle_count is not None:
+        raw_payload["candle_count"] = candle_count
     return validate_and_finalize_decision_payload(raw_payload, now_ms=ref_now, strict_runtime=True)
 
 
