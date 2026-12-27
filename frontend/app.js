@@ -3247,8 +3247,16 @@ const visualLayerState = {
   domain: "",
   data: null,
   error: null,
+  loading: false,
+  updateStatus: "UNAVAILABLE",
   gen: 0,
+  fetchCount: 0,
   lastKey: "",
+  lastCandleSig: "",
+  lastAcceptedTs: null,
+  staleResponsesRejected: 0,
+  contextMismatchRejected: 0,
+  abortController: null,
   toggles: {
     moving_averages: true,
     trend_channel: true,
@@ -3320,6 +3328,45 @@ function visualLayerSectionHtml() {
     + '</div></div></section>';
 }
 
+function _visualContextKey(sym, tf, dom) {
+  return String(sym || "") + "|" + String(tf || "M1") + "|" + String(dom || "");
+}
+
+function _visualCandleSignature(sym) {
+  const list = Array.isArray(state.candles) ? state.candles : [];
+  const last = list.length ? list[list.length - 1] : null;
+  if (!last || (last.symbol && last.symbol !== sym)) return "0";
+  return String(list.length) + ":" + String(last.open_time_ms ?? "") + ":" + String(last.close ?? "");
+}
+
+function _visualPayloadTimestamp(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const direct = Number(payload.data_timestamp ?? payload.observability?.data_timestamp);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const candles = payload.visualization?.candles;
+  if (Array.isArray(candles) && candles.length) {
+    const last = candles[candles.length - 1];
+    const ts = Number(last?.close_time_ms ?? last?.open_time_ms);
+    if (Number.isFinite(ts) && ts > 0) return ts;
+  }
+  return null;
+}
+
+function _vrFmtTsSp(ms) {
+  const num = Number(ms);
+  if (!Number.isFinite(num) || num <= 0) return "—";
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).format(new Date(num)) + " BRT";
+  } catch {
+    return String(num);
+  }
+}
+
 function clearVisualLayerOverlays() {
   const svg = $("visual-layer-svg");
   if (svg) svg.innerHTML = "";
@@ -3327,13 +3374,19 @@ function clearVisualLayerOverlays() {
 
 function setVisualLayerTimeframe(tf) {
   const norm = ["M1", "M5", "M15"].includes(String(tf).toUpperCase()) ? String(tf).toUpperCase() : "M1";
-  if (visualLayerState.tf === norm && visualLayerState.data) {
+  if (visualLayerState.tf === norm && visualLayerState.data && !visualLayerState.error) {
     renderVisualLayerPanel();
     return;
   }
   visualLayerState.tf = norm;
   visualLayerState.data = null;
-  visualLayerState.lastKey = "";
+  visualLayerState.error = null;
+  visualLayerState.lastAcceptedTs = null;
+  visualLayerState.loading = true;
+  visualLayerState.updateStatus = "UPDATING";
+  const sym = String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC");
+  visualLayerState.symbol = sym;
+  visualLayerState.lastKey = _visualContextKey(sym, norm, visualLayerState.domain);
   clearVisualLayerOverlays();
   renderVisualLayerPanel();
   fetchVisualLayer(true);
@@ -3348,12 +3401,23 @@ function toggleVisualOverlay(key) {
 function syncVisualLayerForDesk(contractRow) {
   const sym = String(state.symbol || contractRow?.symbol || "BTCUSDT.OTC");
   const dom = String(contractRow?.market_domain || "");
-  const key = sym + "|" + visualLayerState.tf + "|" + dom;
+  const key = _visualContextKey(sym, visualLayerState.tf, dom);
+  const candleSig = _visualCandleSignature(sym);
   if (key !== visualLayerState.lastKey) {
     visualLayerState.symbol = sym;
     visualLayerState.domain = dom;
     visualLayerState.lastKey = key;
+    visualLayerState.lastCandleSig = candleSig;
+    visualLayerState.data = null;
+    visualLayerState.error = null;
+    visualLayerState.lastAcceptedTs = null;
+    visualLayerState.loading = true;
+    visualLayerState.updateStatus = "UPDATING";
     clearVisualLayerOverlays();
+    renderVisualLayerPanel();
+    fetchVisualLayer(true);
+  } else if (candleSig !== visualLayerState.lastCandleSig && candleSig !== "0") {
+    visualLayerState.lastCandleSig = candleSig;
     fetchVisualLayer(false);
   } else {
     renderVisualLayerPanel();
@@ -3361,21 +3425,93 @@ function syncVisualLayerForDesk(contractRow) {
 }
 
 async function fetchVisualLayer(force) {
-  const sym = String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC");
-  const tf = visualLayerState.tf || "M1";
-  const dom = visualLayerState.domain || "";
+  const reqSym = String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC");
+  const reqTf = visualLayerState.tf || "M1";
+  const reqDom = visualLayerState.domain || "";
+  const reqKey = _visualContextKey(reqSym, reqTf, reqDom);
+  visualLayerState.symbol = reqSym;
+  visualLayerState.lastKey = reqKey;
+
+  if (visualLayerState.abortController) {
+    try { visualLayerState.abortController.abort(); } catch {}
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  visualLayerState.abortController = controller;
+
   const gen = ++visualLayerState.gen;
-  const qs = "symbol=" + encodeURIComponent(sym) + "&tf=" + encodeURIComponent(tf) + (dom ? "&domain=" + encodeURIComponent(dom) : "");
+  visualLayerState.fetchCount += 1;
+  visualLayerState.loading = true;
+  visualLayerState.updateStatus = "UPDATING";
+  renderVisualLayerPanel();
+
+  const qs = "symbol=" + encodeURIComponent(reqSym) + "&tf=" + encodeURIComponent(reqTf) + (reqDom ? "&domain=" + encodeURIComponent(reqDom) : "");
   try {
-    const payload = await api("/api/visual-layer?" + qs);
-    if (gen !== visualLayerState.gen) return;
+    const payload = await api("/api/visual-layer?" + qs, controller ? { signal: controller.signal } : undefined);
+    const currentKey = _visualContextKey(
+      String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC"),
+      visualLayerState.tf || "M1",
+      visualLayerState.domain || ""
+    );
+    if (gen !== visualLayerState.gen) {
+      visualLayerState.staleResponsesRejected += 1;
+      return;
+    }
+    if (currentKey !== reqKey) {
+      visualLayerState.contextMismatchRejected += 1;
+      return;
+    }
+    if (!payload || typeof payload !== "object" || !payload.causal_features || typeof payload.causal_features !== "object") {
+      visualLayerState.data = null;
+      visualLayerState.loading = false;
+      visualLayerState.lastAcceptedTs = null;
+      visualLayerState.error = "Resposta vazia ou inválida do endpoint visual.";
+      visualLayerState.updateStatus = "ERROR";
+      clearVisualLayerOverlays();
+      renderVisualLayerPanel();
+      return;
+    }
+    const payloadSym = String(payload.symbol || "");
+    const payloadTf = String(payload.timeframe || "").toUpperCase();
+    const payloadDom = String(payload.market_domain || "");
+    if (payloadSym !== reqSym || payloadTf !== reqTf || (reqDom && payloadDom && payloadDom !== reqDom)) {
+      visualLayerState.contextMismatchRejected += 1;
+      return;
+    }
+    const incomingTs = _visualPayloadTimestamp(payload);
+    if (incomingTs != null && visualLayerState.lastAcceptedTs != null && incomingTs < visualLayerState.lastAcceptedTs) {
+      visualLayerState.staleResponsesRejected += 1;
+      visualLayerState.loading = false;
+      renderVisualLayerPanel();
+      return;
+    }
     visualLayerState.data = payload;
     visualLayerState.error = null;
+    visualLayerState.loading = false;
+    if (incomingTs != null) {
+      visualLayerState.lastAcceptedTs = incomingTs;
+    }
+    const dqStatus = String(payload.data_quality_status || payload.causal_features?.data_quality?.status || "INSUFFICIENT_DATA");
+    visualLayerState.updateStatus = String(
+      payload.update_status
+      || (dqStatus === "OK" ? "FRESH" : dqStatus === "STALE" ? "STALE" : dqStatus === "DEGRADED" ? "DEGRADED" : "UNAVAILABLE")
+    );
     renderVisualLayerPanel();
   } catch (err) {
-    if (gen !== visualLayerState.gen) return;
+    if (err && err.name === "AbortError") return;
+    const currentKey = _visualContextKey(
+      String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC"),
+      visualLayerState.tf || "M1",
+      visualLayerState.domain || ""
+    );
+    if (gen !== visualLayerState.gen || currentKey !== reqKey) {
+      visualLayerState.staleResponsesRejected += 1;
+      return;
+    }
     visualLayerState.data = null;
+    visualLayerState.loading = false;
+    visualLayerState.lastAcceptedTs = null;
     visualLayerState.error = String(err?.message || "Endpoint visual indisponível");
+    visualLayerState.updateStatus = "ERROR";
     clearVisualLayerOverlays();
     renderVisualLayerPanel();
   }
@@ -3577,8 +3713,16 @@ function renderVisualLayerPanel() {
   _vrSet("vr-decision-badge", "AGUARDAR");
 
   if (!payload) {
-    _vrSet("vr-quality-pill", visualLayerState.error ? "INDISPONÍVEL" : "SEM DADOS");
-    _vrSet("vr-scanner-status", "INSUFFICIENT_DATA");
+    const isUpdating = Boolean(visualLayerState.loading && !visualLayerState.error);
+    const isError = Boolean(visualLayerState.error);
+    const pillText = isUpdating ? "ATUALIZANDO..." : isError ? "ERRO · INDISPONÍVEL" : "SEM DADOS";
+    const statusCode = isUpdating ? "UPDATING" : isError ? "ERROR" : "INSUFFICIENT_DATA";
+    const fallbackReason = isUpdating
+      ? "Atualizando análise causal para " + String(state.symbol || visualLayerState.symbol || "—") + " (" + String(visualLayerState.tf) + ")..."
+      : (visualLayerState.error || "Sem candles fechados suficientes para overlays causais neste recorte.");
+
+    _vrSet("vr-quality-pill", pillText);
+    _vrSet("vr-scanner-status", statusCode);
     _vrSet("vr-scan-trend", "INSUFFICIENT_DATA");
     _vrSet("vr-scan-regime", "INSUFFICIENT_DATA");
     _vrSet("vr-scan-slope", "—");
@@ -3587,12 +3731,30 @@ function renderVisualLayerPanel() {
     _vrSet("vr-scan-align", "INSUFFICIENT_DATA");
     _vrSet("vr-scan-sup", "—");
     _vrSet("vr-scan-res", "—");
-    _vrSet("vr-scan-qual", visualLayerState.error || "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-qual", isError ? visualLayerState.error : statusCode);
     const empty = $("visual-layer-empty");
-    if (empty) empty.classList.remove("hidden");
+    if (empty) {
+      empty.textContent = fallbackReason + " Decisão mantida em AGUARDAR.";
+      empty.classList.remove("hidden");
+    }
     const waitEl = $("vr-scan-wait");
-    if (waitEl) waitEl.innerHTML = _vrListHtml([visualLayerState.error || "Sem candles fechados suficientes."], "AGUARDAR");
-    _vrSet("vr-exp-why", "AGUARDAR — dados insuficientes ou endpoint visual indisponível; decisão mantida em AGUARDAR.");
+    if (waitEl) waitEl.innerHTML = _vrListHtml([fallbackReason], "AGUARDAR");
+    _vrSet("vr-exp-trace", String(visualLayerState.tf) + " · " + String(visualLayerState.domain || "DATA_BLOCKED") + " · " + statusCode);
+    _vrSet("vr-exp-why", "AGUARDAR — " + fallbackReason);
+    const idEl = $("vr-exp-identified");
+    if (idEl) idEl.innerHTML = _vrListHtml([], isUpdating ? "Atualizando elementos..." : "Nenhum elemento confirmado.");
+    const agEl = $("vr-exp-agree");
+    if (agEl) agEl.innerHTML = _vrListHtml([], "Sem concordância direcional.");
+    const dvEl = $("vr-exp-diverge");
+    if (dvEl) dvEl.innerHTML = _vrListHtml([], "Sem divergências registradas.");
+    const msEl = $("vr-exp-missing");
+    if (msEl) msEl.innerHTML = _vrListHtml([fallbackReason], "Sem pendências.");
+    _vrSet(
+      "vr-exp-foot",
+      "trace_id=AUSENTE · estado=" + statusCode
+        + " · influência preditiva=DESABILITADA · REAL_ORDERS=0"
+    );
+    clearVisualLayerOverlays();
     return;
   }
 
@@ -3601,7 +3763,8 @@ function renderVisualLayerPanel() {
   const r4 = cf.r4_scanner || {};
   const r5 = cf.r5_explanation || {};
 
-  _vrSet("vr-quality-pill", String(dq.status || "INSUFFICIENT_DATA") + " (" + String(dq.closed_count ?? 0) + " fechados)");
+  const updBadge = visualLayerState.loading ? "UPDATING" : String(payload.update_status || visualLayerState.updateStatus || dq.status || "INSUFFICIENT_DATA");
+  _vrSet("vr-quality-pill", String(dq.status || "INSUFFICIENT_DATA") + " · " + updBadge + " (" + String(payload.candles_used ?? dq.closed_count ?? 0) + " fechados)");
   _vrSet("vr-scanner-status", String(r4.status || "INSUFFICIENT_DATA"));
   _vrSet("vr-scan-trend", String(r4.trend || "INSUFFICIENT_DATA"));
   _vrSet("vr-scan-regime", String(r4.market_regime || "INSUFFICIENT_DATA"));
@@ -3626,9 +3789,13 @@ function renderVisualLayerPanel() {
   if (dvEl) dvEl.innerHTML = _vrListHtml(r5.diverging_elements, "Sem divergências registradas.");
   const msEl = $("vr-exp-missing");
   if (msEl) msEl.innerHTML = _vrListHtml([].concat(r5.missing_data || [], r5.blocking_conditions || []), "Sem pendências.");
+  const tsLabel = _vrFmtTsSp(payload.data_timestamp ?? payload.observability?.data_timestamp);
   _vrSet(
     "vr-exp-foot",
     "trace_id=" + String(r5.trace_id || payload.trace_id || "AUSENTE")
+      + " · candles=" + String(payload.candles_used ?? dq.closed_count ?? 0)
+      + " · dados=" + tsLabel
+      + " · versão=" + String(payload.calculation_version || payload.layer_version || "front-r-visual-v1")
       + " · custos=" + String(r5.cost_status || "DATA_BLOCKED")
       + " · influência preditiva=DESABILITADA · REAL_ORDERS=0"
   );
@@ -3637,14 +3804,26 @@ function renderVisualLayerPanel() {
 }
 
 window.__TITAN_VISUAL_LAYER__ = {
-  getState: () => ({ ...visualLayerState, toggles: { ...visualLayerState.toggles } }),
+  getState: () => ({
+    ...visualLayerState,
+    abortController: null,
+    toggles: { ...visualLayerState.toggles },
+  }),
   setTimeframe: setVisualLayerTimeframe,
   toggleOverlay: toggleVisualOverlay,
   clearOverlays: clearVisualLayerOverlays,
+  fetchNow: fetchVisualLayer,
+  syncForDesk: syncVisualLayerForDesk,
   renderWithPayload: (payload) => {
     visualLayerState.data = payload;
     visualLayerState.error = null;
+    visualLayerState.loading = false;
     if (payload?.timeframe) visualLayerState.tf = payload.timeframe;
+    if (payload?.symbol) visualLayerState.symbol = payload.symbol;
+    if (payload?.market_domain) visualLayerState.domain = payload.market_domain;
+    const ts = _visualPayloadTimestamp(payload);
+    visualLayerState.lastAcceptedTs = ts;
+    visualLayerState.updateStatus = payload ? String(payload.update_status || "FRESH") : "UNAVAILABLE";
     renderVisualLayerPanel();
   },
 };
