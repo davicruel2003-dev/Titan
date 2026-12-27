@@ -35,47 +35,41 @@
 - **Arquivos inventariados na Binance Vision UM Futures:** `270/270` disponíveis (`0` ausentes, `0` duplicatas no inventário).
 - **Reconciliação inicial contra artefatos da Frente X:** `99` ativo-dias já reconstruídos (`18,921 GB`), `7` ativo-dias já baixados aguardando reconstrução (`1,618 GB`), `164` ativo-dias pendentes de download (`29,672 GB`) = **`171` ativo-dias pendentes** (`31,291 GB` de ZIPs brutos).
 - **Resolução da divergência de volumes da Frente X:** o diretório `/workspace/gb123-front-x-data/raw/` ocupava `20G` (`97` ZIPs, incluindo 5 ZIPs de `ETHUSDT` baixados antes do encerramento do lote), enquanto os `99` ativo-dias reconstruídos somavam `18,921 GB` porque parte dos ZIPs já existia em `/workspace/gb122-front-w-data/raw/daily_l1_extra`, `/workspace/gb107-front-h-data` e `/workspace/gb108-front-i-data`. Todos os artefatos originais foram preservados sem descarte.
-- **Estimativa pré-ingestão:** disco livre inicial `75.006 GB`, necessidade projetada `19.705 GB`, projeção livre após ingestão `55.301 GB` (margem mínima `5.0 GB`, guarda de disco `True`), `8` vCPUs, `4` workers paralelos, RAM pico estimado `1.4 GB`.
-- **Estado final do manifesto (`/workspace/gb124-front-y-data/manifest_270d.json`):** `{'AUDITED': 164, 'DEFERRED': 106}`.
+- **Estimativa pré-ingestão:** disco livre inicial `70.692 GB`, necessidade projetada `15.421 GB`, projeção livre após ingestão `55.271 GB` (margem mínima `5.0 GB`, guarda de disco `True`), `8` vCPUs, `4` workers paralelos, RAM pico estimado `1.4 GB`.
+- **Estado final do manifesto (`/workspace/gb124-front-y-data/manifest_270d.json`):** `{'AUDITED': 270}`.
 
 ## 3. Resultado dos 171 Ativo-Dias Pendentes e Matriz de Cobertura (90 dias × 3 ativos)
 
-- **Total reconstruído e auditado:** **`164/270`** ativo-dias (`164/270` no estado `AUDITED`, `106` pendentes/diferidos).
-- **Meta 270/270 atingida:** `False`.
+- **Total reconstruído e auditado:** **`270/270`** ativo-dias (`270/270` no estado `AUDITED`, `0` pendentes/diferidos).
+- **Meta 270/270 atingida:** `True`.
 - **Checksums oficiais `.CHECKSUM` verificados:** `100%` dos ativo-dias ingeridos (`all_official_checksums_matched = True`).
-- **Volume total de ZIPs brutos preservados (fora do Git):** `31.725 GB`.
-- **Total de eventos brutos `bookTicker` processados:** `3,665,764,428`.
+- **Volume total de ZIPs brutos preservados (fora do Git):** `50.211 GB`.
+- **Total de eventos brutos `bookTicker` processados:** `5,611,577,427`.
 
 ### Resumo por Ativo (L1 90d vs Candles M1 182d da Frente W)
 
 | Ativo | Inv. | Baix. | Chk OK | Reconst. | Audit. | Barras Esp. (90d) | `OBSERVED` | `STALE` | `MISSING` | `INVALID` | Cobertura Efetiva (90d) | L1 vs 182d Candles |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `BTCUSDT` | 90 | 62 | 62 | 62 | 62 | 129,600 | 89,172 | 108 | 40,320 | 0 | 68.8056% | 34.07% (62/182d) |
-| `ETHUSDT` | 90 | 54 | 54 | 54 | 54 | 129,600 | 77,747 | 13 | 51,840 | 0 | 59.9900% | 29.67% (54/182d) |
-| `SOLUSDT` | 90 | 48 | 48 | 48 | 48 | 129,600 | 69,107 | 13 | 60,480 | 0 | 53.3233% | 26.37% (48/182d) |
-| **TOTAL** | **270** | **164** | **164** | **164** | **164** | **388,800** | **236,026** | **134** | **152,640** | **0** | **60.7063%** | **Não confundir 90d L1 com 182d candles** |
-
-### Pendências Exatas (se cobertura < 270/270)
-
-- **`BTCUSDT` (28 pendentes):** 2024-02-18, 2024-02-19, 2024-02-20, 2024-02-21, 2024-02-22, 2024-02-23, 2024-02-24, 2024-02-25, 2024-02-26, 2024-02-27, 2024-02-28, 2024-02-29, 2024-03-15, 2024-03-16, 2024-03-17, 2024-03-18, 2024-03-19, 2024-03-20, 2024-03-21, 2024-03-22, 2024-03-23, 2024-03-24, 2024-03-25, 2024-03-26, 2024-03-27, 2024-03-28, 2024-03-29, 2024-03-30
-- **`ETHUSDT` (36 pendentes):** 2024-02-17, 2024-02-18, 2024-02-19, 2024-02-20, 2024-02-21, 2024-02-22, 2024-02-23, 2024-02-24, 2024-02-25, 2024-02-26, 2024-02-27, 2024-02-28, 2024-02-29, 2024-03-08, 2024-03-09, 2024-03-10, 2024-03-11, 2024-03-12, 2024-03-13, 2024-03-14, 2024-03-15, 2024-03-16, 2024-03-17, 2024-03-18, 2024-03-19, 2024-03-20, 2024-03-21, 2024-03-22, 2024-03-23, 2024-03-24, 2024-03-25, 2024-03-26, 2024-03-27, 2024-03-28, 2024-03-29, 2024-03-30
-- **`SOLUSDT` (42 pendentes):** 2024-02-17, 2024-02-18, 2024-02-19, 2024-02-20, 2024-02-21, 2024-02-22, 2024-02-23, 2024-02-24, 2024-02-25, 2024-02-26, 2024-02-27, 2024-02-28, 2024-02-29, 2024-03-01, 2024-03-02, 2024-03-04, 2024-03-05, 2024-03-06, 2024-03-07, 2024-03-08, 2024-03-09, 2024-03-10, 2024-03-11, 2024-03-12, 2024-03-13, 2024-03-14, 2024-03-15, 2024-03-16, 2024-03-17, 2024-03-18, 2024-03-19, 2024-03-20, 2024-03-21, 2024-03-22, 2024-03-23, 2024-03-24, 2024-03-25, 2024-03-26, 2024-03-27, 2024-03-28, 2024-03-29, 2024-03-30
+| `BTCUSDT` | 90 | 90 | 90 | 90 | 90 | 129,600 | 129,450 | 150 | 0 | 0 | 99.8843% | 49.45% (90/182d) |
+| `ETHUSDT` | 90 | 90 | 90 | 90 | 90 | 129,600 | 129,450 | 150 | 0 | 0 | 99.8843% | 49.45% (90/182d) |
+| `SOLUSDT` | 90 | 90 | 90 | 90 | 90 | 129,600 | 129,450 | 150 | 0 | 0 | 99.8843% | 49.45% (90/182d) |
+| **TOTAL** | **270** | **270** | **270** | **270** | **270** | **388,800** | **388,350** | **450** | **0** | **0** | **99.8843%** | **Não confundir 90d L1 com 182d candles** |
 
 ### Auditoria de Eventos Brutos por Ativo
 
 | Ativo | Eventos Brutos | Eventos Ordenados | Fora de Ordem | Duplicados Exatos | Inválidos | Futuros Rejeitados | Pós-Cutoff Rejeitados |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `BTCUSDT` | 1,638,073,630 | 1,637,459,068 | 374,170,138 | 0 | 0 | 614,562 | 0 |
-| `ETHUSDT` | 1,438,999,141 | 1,438,769,408 | 337,104,276 | 0 | 0 | 229,733 | 0 |
-| `SOLUSDT` | 588,691,657 | 588,616,588 | 36,675,696 | 0 | 0 | 75,069 | 0 |
+| `BTCUSDT` | 2,290,661,494 | 2,289,929,581 | 449,082,198 | 0 | 0 | 731,913 | 0 |
+| `ETHUSDT` | 2,198,888,549 | 2,198,314,969 | 618,024,505 | 0 | 0 | 573,580 | 0 |
+| `SOLUSDT` | 1,122,027,384 | 1,121,728,741 | 36,675,696 | 0 | 0 | 298,643 | 0 |
 
 ## 4. Distribuição de Spread L1 Observado e Taxonomia de Custos
 
 | Ativo | `n_obs` | Média (bps) | Mediana | P75 | P90 | P95 | P99 | Máx (bps) | Dias Úteis (Média) | Fins de Semana (Média) | Custo Mín. Obs. RT (8 / 10 bps) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `BTCUSDT` | 89,172 | 0.02265 | 0.02274 | 0.02343 | 0.02406 | 0.02496 | 0.02556 | 16.70341 | 0.02318 | 0.02124 | `8.02265` / `10.02265` |
-| `ETHUSDT` | 77,747 | 0.04163 | 0.04123 | 0.04366 | 0.04469 | 0.04503 | 0.04555 | 8.46126 | 0.04205 | 0.04045 | `8.04163` / `10.04163` |
-| `SOLUSDT` | 69,107 | 0.12843 | 0.10237 | 0.10685 | 0.11463 | 0.12319 | 0.82739 | 41.54318 | 0.13353 | 0.11469 | `8.12843` / `10.12843` |
+| `BTCUSDT` | 129,450 | 0.02125 | 0.01966 | 0.02325 | 0.02392 | 0.02453 | 0.02551 | 16.70341 | 0.02174 | 0.01997 | `8.02125` / `10.02125` |
+| `ETHUSDT` | 129,450 | 0.03752 | 0.03637 | 0.04250 | 0.04423 | 0.04481 | 0.04546 | 8.46126 | 0.03795 | 0.03639 | `8.03752` / `10.03752` |
+| `SOLUSDT` | 129,450 | 0.11136 | 0.09477 | 0.10328 | 0.10952 | 0.11869 | 0.76375 | 41.54318 | 0.11650 | 0.09801 | `8.11136` / `10.11136` |
 
 ### Separação Rigorosa de Custos
 - **`KNOWN`:** taxas taker documentadas Binance Futures (`8,0 bps` RT base; `10,0 bps` RT sensibilidade).
@@ -86,38 +80,38 @@
 
 ## 5. Reavaliação das Frentes T, U, W e X (Horizontes M1–H1, Purged Walk-Forward 5 Folds, BH/FDR e Bonferroni)
 
-- **Escala comparativa:** Frente T/U = `21.600` barras M1; Frente W = `34.560`; Frente X = `142.560`; **Frente Y = `236,160` barras M1** (`10.93x` vs T/U, `6.83x` vs W, `1.66x` vs X).
+- **Escala comparativa:** Frente T/U = `21.600` barras M1; Frente W = `34.560`; Frente X = `142.560`; **Frente Y = `388,800` barras M1** (`18.0x` vs T/U, `11.25x` vs W, `2.73x` vs X).
 
 | Ativo | Horizonte | `n_obs` | EV Líq. (bps) | IC 95% (MBB) | `EV_LCB_95 > 0` | `p_raw` | BH/FDR `q` | Bonferroni `p` | Folds Positivos (5) |
 |---|---|---:|---:|---|---:|---:|---:|---:|---:|
-| `BTCUSDT` | `M1` | 88,483 | -8.0425 | `[-8.0901, -7.9986]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `M2` | 88,481 | -8.2386 | `[-8.3107, -8.1648]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `M3` | 88,479 | -8.2783 | `[-8.3595, -8.1852]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `M5` | 88,475 | -8.2514 | `[-8.3770, -8.1511]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `M10` | 88,465 | -8.3635 | `[-8.5244, -8.2348]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `M15` | 88,456 | -8.3523 | `[-8.5272, -8.1356]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `M30` | 88,426 | -8.4039 | `[-8.6643, -8.1176]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `BTCUSDT` | `H1` | 88,367 | -8.0340 | `[-8.4152, -7.5887]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M1` | 77,105 | -8.0462 | `[-8.1059, -7.9969]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M2` | 77,103 | -8.2667 | `[-8.3467, -8.1886]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M3` | 77,101 | -8.2824 | `[-8.3782, -8.1860]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M5` | 77,097 | -8.1893 | `[-8.3279, -8.0586]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M10` | 77,087 | -8.2986 | `[-8.4956, -8.1030]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M15` | 77,077 | -8.2671 | `[-8.4710, -7.9885]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `M30` | 77,047 | -8.1777 | `[-8.5398, -7.7536]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `ETHUSDT` | `H1` | 76,987 | -7.9423 | `[-8.3973, -7.4333]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M1` | 68,847 | -8.0872 | `[-8.1984, -7.9919]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M2` | 68,845 | -8.4994 | `[-8.6428, -8.3562]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M3` | 68,843 | -8.5858 | `[-8.7745, -8.4000]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M5` | 68,839 | -8.4574 | `[-8.6915, -8.2606]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M10` | 68,829 | -8.7943 | `[-9.0820, -8.4820]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M15` | 68,819 | -8.9086 | `[-9.2879, -8.5636]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `M30` | 68,789 | -8.8489 | `[-9.2784, -8.3176]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
-| `SOLUSDT` | `H1` | 68,729 | -8.3074 | `[-8.9565, -7.5701]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M1` | 128,562 | -8.0641 | `[-8.1101, -8.0273]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M2` | 128,561 | -8.2113 | `[-8.2667, -8.1477]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M3` | 128,560 | -8.2343 | `[-8.3200, -8.1670]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M5` | 128,558 | -8.2523 | `[-8.3446, -8.1572]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M10` | 128,554 | -8.3868 | `[-8.5212, -8.2584]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M15` | 128,549 | -8.3255 | `[-8.4860, -8.1648]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `M30` | 128,534 | -8.3349 | `[-8.5998, -8.0514]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `BTCUSDT` | `H1` | 128,504 | -8.0175 | `[-8.3737, -7.6664]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M1` | 128,624 | -8.1138 | `[-8.1591, -8.0654]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M2` | 128,623 | -8.2823 | `[-8.3500, -8.2211]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M3` | 128,622 | -8.2905 | `[-8.3769, -8.2155]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M5` | 128,620 | -8.2719 | `[-8.3707, -8.1686]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M10` | 128,615 | -8.4239 | `[-8.5662, -8.2727]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M15` | 128,610 | -8.3570 | `[-8.5401, -8.1678]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `M30` | 128,595 | -8.3096 | `[-8.5947, -7.9963]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `ETHUSDT` | `H1` | 128,565 | -8.1405 | `[-8.5460, -7.7192]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M1` | 129,034 | -8.2195 | `[-8.3003, -8.1394]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M2` | 129,033 | -8.4996 | `[-8.6328, -8.3844]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M3` | 129,032 | -8.4787 | `[-8.6154, -8.3413]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M5` | 129,030 | -8.4693 | `[-8.6597, -8.3083]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M10` | 129,025 | -8.5931 | `[-8.8358, -8.3143]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M15` | 129,020 | -8.6396 | `[-8.9369, -8.3472]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `M30` | 129,005 | -8.6875 | `[-9.0598, -8.2494]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
+| `SOLUSDT` | `H1` | 128,976 | -8.4195 | `[-8.9879, -7.8482]` | `False` | 1.000000 | 1.000000 | 1.000000 | `0/5` |
 
 ### Respostas Objetivas às 7 Perguntas Obrigatórias da Seção 7
 
-1. **A ampliação alterou alguma conclusão das Frentes T, U, W e X?** `NAO` — Com 164/270 ativo-dias reconstruídos, nenhuma conclusão das Frentes T, U, W ou X foi alterada: não há vantagem econômica líquida positiva após custos observáveis.
+1. **A ampliação alterou alguma conclusão das Frentes T, U, W e X?** `NAO` — Com 270/270 ativo-dias reconstruídos, nenhuma conclusão das Frentes T, U, W ou X foi alterada: não há vantagem econômica líquida positiva após custos observáveis.
 2. **Existe alguma hipótese com `EV_LCB_95 > 0`?** `False` (`0/24`).
 3. **Existe alguma hipótese que sobreviva a BH/FDR e Bonferroni?** `False` (`0/24`).
 4. **O resultado permanece estável entre os 5 folds?** `ESTAVEL_NEGATIVO` — 0/120 folds positivos no Purged Walk-Forward (5 folds com embargo de 60 barras): estabilidade consistente de EV líquido negativo.
@@ -136,11 +130,11 @@
 
 | Arquivo Protegido | SHA-256 | Integridade |
 |---|---|---|
-| `backend/app/http_auth.py` | `None` | `OK` |
-| `render.yaml` | `None` | `OK` |
-| `backend/requirements.txt` | `None` | `OK` |
-| `/workspace/titan-archive/studies/2026-12-19-holdout-freeze.json` | `None` | `OK` |
-| `/workspace/gb70-audit/union_obs.json` | `None` | `OK` |
+| `backend/app/http_auth.py` | `12274c81d812adb60d12c1eed9070679cb1d33fcd29fab9913098e085d35591e` | `OK` |
+| `render.yaml` | `f066ab8731ecebcdb509eac0dfcc18c7944263423e08318d5ca7263e91635e46` | `OK` |
+| `backend/requirements.txt` | `be5eb2c8280a95f7124949426e053e8af4b0c522109a70f21dceed0b8d01778e` | `OK` |
+| `/workspace/titan-archive/studies/2026-12-19-holdout-freeze.json` | `feaa47ec47ae708205ce804cb0535390d04e97e9f7e48a9bf40004e5f67375af` | `OK` |
+| `/workspace/gb70-audit/union_obs.json` | `0e4ac7c90ebc76db748f890911ce3e0488315d87af48410a8f8d1eb6adeb4551` | `OK` |
 
 ## 8. Limitações Remanescentes e Confirmações Obrigatórias
 
