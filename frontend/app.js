@@ -2279,6 +2279,7 @@ function deskHtml() {
     + '</div>'
     + '<p class="v2-abstention-reason" id="desk-abstention-reason">AGUARDAR — aguardando contrato operacional do backend.</p>'
     + '</section>'
+    + visualLayerSectionHtml()
     + '<section class="v2-card equity-card" id="equity-card">'
     + '<div class="pf-top"><div class="pf-top-l"><b>Portfolio</b> <span class="k" id="desk-session">—</span></div>'
     + '<div class="pf-top-c"><span class="pf-pill check" id="portfolio-status-pill">CHECK</span><span class="pf-track"><i></i><i class="on"></i><i></i><i class="on"></i><i></i></span><span class="pf-asset" id="portfolio-asset-pill">$BTC</span></div>'
@@ -2343,6 +2344,7 @@ function patchDesk() {
   set("desk-data-source", String(contractRow.data_source || "UNKNOWN"));
   set("desk-trace-id", String(contractRow.trace_id || "AUSENTE"));
   set("desk-abstention-reason", contractGuard.reason || contractRow.decision_reason || "AGUARDAR — sem autorização operacional.");
+  syncVisualLayerForDesk(contractRow);
   const hasVeto = log[0] && /E<=0|cooldown|quarentena|stop diário|limite|bloqueado/.test(log[0].reason || "");
   if (banner) {
     banner.className = "v2-alert-bar " + (!on ? "state-off" : hasVeto ? "state-veto" : openTrades.length ? "state-on" : "state-scan");
@@ -2504,6 +2506,10 @@ function bindDesk() {
     const symbol = event.target.closest("[data-symbol]")?.dataset.symbol;
     if (symbol) { state.manualAsset = true; await chooseSymbol(symbol); paintBestBadge(); return; }
     if (event.target.closest("#auto-toggle")) { await setAuto(!autoBook().enabled); return; }
+    const visualTf = event.target.closest("[data-visual-tf]")?.dataset.visualTf;
+    if (visualTf) { setVisualLayerTimeframe(visualTf); return; }
+    const overlayKey = event.target.closest("[data-overlay]")?.dataset.overlay;
+    if (overlayKey) { toggleVisualOverlay(overlayKey); return; }
     if (event.target.id === "go-sim") { await startSim(); }
   });
 }
@@ -3229,6 +3235,419 @@ function bootRoute() {
   });
   $("sheet-close").onclick = () => $("sheet").classList.add("hidden");
 }
+
+
+// ============================================================================
+// FRENTE R — Camada Visual Preditiva, Overlays Causais e Scanner Interno TITAN
+// Renderização estritamente exclusiva no TITAN (ZERO injeção na XGlobal).
+// ============================================================================
+const visualLayerState = {
+  tf: "M1",
+  symbol: "",
+  domain: "",
+  data: null,
+  error: null,
+  gen: 0,
+  lastKey: "",
+  toggles: {
+    moving_averages: true,
+    trend_channel: true,
+    swings: true,
+  },
+};
+
+function visualLayerSectionHtml() {
+  return '<section class="v2-card v2-visual-card" id="front-r-visual-section" data-render-target="TITAN_INTERNAL_UI_ONLY" aria-label="Camada Visual Preditiva TITAN">'
+    + '<div class="vr-head">'
+    + '<div class="vr-title-group">'
+    + '<b>Camada Visual TITAN (R1–R5)</b>'
+    + '<span class="vr-badge vr-badge-titan" id="vr-scope-badge">SOMENTE TITAN · SEM XGLOBAL</span>'
+    + '<span class="vr-badge vr-badge-wait" id="vr-decision-badge">AGUARDAR</span>'
+    + '</div>'
+    + '<div class="vr-meta-group">'
+    + '<span class="vr-meta-pill" id="vr-symbol-pill">' + state.symbol + '</span>'
+    + '<span class="vr-meta-pill" id="vr-domain-pill">XGLOBAL_OTC</span>'
+    + '<span class="vr-meta-pill" id="vr-quality-pill">CARREGANDO</span>'
+    + '</div></div>'
+    + '<div class="vr-toolbar">'
+    + '<div class="vr-tf-group" role="group" aria-label="Timeframe da camada visual">'
+    + '<button type="button" class="vr-btn on" data-visual-tf="M1" aria-pressed="true">M1</button>'
+    + '<button type="button" class="vr-btn" data-visual-tf="M5" aria-pressed="false">M5</button>'
+    + '<button type="button" class="vr-btn" data-visual-tf="M15" aria-pressed="false">M15</button>'
+    + '</div>'
+    + '<div class="vr-toggle-group" role="group" aria-label="Controles de overlays">'
+    + '<button type="button" class="vr-toggle on" data-overlay="moving_averages" aria-pressed="true">R1 Médias</button>'
+    + '<button type="button" class="vr-toggle on" data-overlay="trend_channel" aria-pressed="true">R2 Canal</button>'
+    + '<button type="button" class="vr-toggle on" data-overlay="swings" aria-pressed="true">R3 Topos/Fundos</button>'
+    + '</div></div>'
+    + '<div class="vr-chart-box">'
+    + '<svg id="visual-layer-svg" class="vr-svg" viewBox="0 0 640 220" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Gráfico causal com overlays R1, R2 e R3"></svg>'
+    + '<div class="vr-empty hidden" id="visual-layer-empty">Dados insuficientes para overlays causais neste recorte. Decisão mantida em AGUARDAR.</div>'
+    + '</div>'
+    + '<div class="vr-legend" id="visual-layer-legend">'
+    + '<span><i style="background:#38E8FF"></i>EMA 9</span>'
+    + '<span><i style="background:#F59E0B"></i>EMA 21</span>'
+    + '<span><i style="background:#A78BFA"></i>SMA 50</span>'
+    + '<span><i style="background:#36F2B3"></i>Canal Causal / Fundo (SL)</span>'
+    + '<span><i style="background:#FF3366"></i>Topo Causal (SH)</span>'
+    + '</div>'
+    + '<div class="vr-panels">'
+    + '<div class="vr-subpanel" id="visual-scanner-panel">'
+    + '<div class="vr-subhead"><b>R4 · Scanner Gráfico Interno</b><span class="k" id="vr-scanner-status">—</span></div>'
+    + '<div class="vr-scan-grid">'
+    + '<div><span class="k">Tendência</span><b id="vr-scan-trend">—</b></div>'
+    + '<div><span class="k">Regime</span><b id="vr-scan-regime">—</b></div>'
+    + '<div><span class="k">Inclinação</span><b id="vr-scan-slope">—</b></div>'
+    + '<div><span class="k">Volatilidade</span><b id="vr-scan-vol">—</b></div>'
+    + '<div><span class="k">Estrutura</span><b id="vr-scan-struct">—</b></div>'
+    + '<div><span class="k">Alinhamento</span><b id="vr-scan-align">—</b></div>'
+    + '<div><span class="k">Suporte próx.</span><b id="vr-scan-sup">—</b></div>'
+    + '<div><span class="k">Resistência próx.</span><b id="vr-scan-res">—</b></div>'
+    + '<div><span class="k">Qualidade dados</span><b id="vr-scan-qual">—</b></div>'
+    + '</div>'
+    + '<div class="vr-wait-box"><span class="k">Condições de AGUARDAR</span><ul id="vr-scan-wait" class="vr-list"></ul></div>'
+    + '</div>'
+    + '<div class="vr-subpanel" id="visual-explanation-panel">'
+    + '<div class="vr-subhead"><b>R5 · Explicação Visual Rastreável</b><span class="k" id="vr-exp-trace">—</span></div>'
+    + '<p class="vr-why" id="vr-exp-why">AGUARDAR — aguardando avaliação causal da camada visual.</p>'
+    + '<div class="vr-exp-cols">'
+    + '<div><span class="k">Identificados</span><ul id="vr-exp-identified" class="vr-list"></ul></div>'
+    + '<div><span class="k">Concordam</span><ul id="vr-exp-agree" class="vr-list"></ul></div>'
+    + '<div><span class="k">Divergem</span><ul id="vr-exp-diverge" class="vr-list"></ul></div>'
+    + '<div><span class="k">Ausentes / Impedimentos</span><ul id="vr-exp-missing" class="vr-list"></ul></div>'
+    + '</div>'
+    + '<div class="vr-trace-foot" id="vr-exp-foot">Influência preditiva: DESABILITADA · REAL_ORDERS=0</div>'
+    + '</div></div></section>';
+}
+
+function clearVisualLayerOverlays() {
+  const svg = $("visual-layer-svg");
+  if (svg) svg.innerHTML = "";
+}
+
+function setVisualLayerTimeframe(tf) {
+  const norm = ["M1", "M5", "M15"].includes(String(tf).toUpperCase()) ? String(tf).toUpperCase() : "M1";
+  if (visualLayerState.tf === norm && visualLayerState.data) {
+    renderVisualLayerPanel();
+    return;
+  }
+  visualLayerState.tf = norm;
+  visualLayerState.data = null;
+  visualLayerState.lastKey = "";
+  clearVisualLayerOverlays();
+  renderVisualLayerPanel();
+  fetchVisualLayer(true);
+}
+
+function toggleVisualOverlay(key) {
+  if (!Object.prototype.hasOwnProperty.call(visualLayerState.toggles, key)) return;
+  visualLayerState.toggles[key] = !visualLayerState.toggles[key];
+  renderVisualLayerPanel();
+}
+
+function syncVisualLayerForDesk(contractRow) {
+  const sym = String(state.symbol || contractRow?.symbol || "BTCUSDT.OTC");
+  const dom = String(contractRow?.market_domain || "");
+  const key = sym + "|" + visualLayerState.tf + "|" + dom;
+  if (key !== visualLayerState.lastKey) {
+    visualLayerState.symbol = sym;
+    visualLayerState.domain = dom;
+    visualLayerState.lastKey = key;
+    clearVisualLayerOverlays();
+    fetchVisualLayer(false);
+  } else {
+    renderVisualLayerPanel();
+  }
+}
+
+async function fetchVisualLayer(force) {
+  const sym = String(state.symbol || visualLayerState.symbol || "BTCUSDT.OTC");
+  const tf = visualLayerState.tf || "M1";
+  const dom = visualLayerState.domain || "";
+  const gen = ++visualLayerState.gen;
+  const qs = "symbol=" + encodeURIComponent(sym) + "&tf=" + encodeURIComponent(tf) + (dom ? "&domain=" + encodeURIComponent(dom) : "");
+  try {
+    const payload = await api("/api/visual-layer?" + qs);
+    if (gen !== visualLayerState.gen) return;
+    visualLayerState.data = payload;
+    visualLayerState.error = null;
+    renderVisualLayerPanel();
+  } catch (err) {
+    if (gen !== visualLayerState.gen) return;
+    visualLayerState.data = null;
+    visualLayerState.error = String(err?.message || "Endpoint visual indisponível");
+    clearVisualLayerOverlays();
+    renderVisualLayerPanel();
+  }
+}
+
+function _vrEsc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function _vrListHtml(items, fallbackText) {
+  const list = Array.isArray(items) && items.length ? items : [fallbackText];
+  return list.map((item) => "<li>" + _vrEsc(item) + "</li>").join("");
+}
+
+function _vrFmtBps(v) {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  const num = Number(v);
+  return (num > 0 ? "+" : "") + num.toFixed(2) + " bps";
+}
+
+function renderVisualLayerSvg(payload) {
+  const svg = $("visual-layer-svg");
+  const empty = $("visual-layer-empty");
+  if (!svg) return;
+  svg.innerHTML = "";
+  const candles = payload?.visualization?.candles || [];
+  if (!candles.length) {
+    if (empty) empty.classList.remove("hidden");
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+
+  const W = 640;
+  const H = 220;
+  const padL = 10;
+  const padR = 54;
+  const padT = 14;
+  const padB = 18;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const overlays = payload?.visualization?.overlays || {};
+  const tgl = visualLayerState.toggles;
+  let minP = Infinity;
+  let maxP = -Infinity;
+  const extend = (v) => {
+    const n = Number(v);
+    if (Number.isFinite(n)) {
+      if (n < minP) minP = n;
+      if (n > maxP) maxP = n;
+    }
+  };
+  candles.forEach((c) => { extend(c.high); extend(c.low); });
+  if (tgl.trend_channel) {
+    (overlays.trend_channel?.upper || []).forEach((p) => extend(p.value));
+    (overlays.trend_channel?.lower || []).forEach((p) => extend(p.value));
+  }
+  if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+    minP = 0; maxP = 1;
+  }
+  const margin = (maxP - minP) * 0.06 || 1e-6;
+  minP -= margin;
+  maxP += margin;
+
+  const n = candles.length;
+  const stepX = plotW / Math.max(n, 1);
+  const toX = (i) => padL + (i + 0.5) * stepX;
+  const toY = (p) => padT + ((maxP - p) / (maxP - minP)) * plotH;
+  const tsToIdx = new Map();
+  candles.forEach((c, idx) => tsToIdx.set(c.open_time_ms, idx));
+
+  const parts = [];
+  // Grade horizontal sutil
+  for (let g = 0; g <= 3; g++) {
+    const y = padT + (plotH * g) / 3;
+    const px = maxP - ((maxP - minP) * g) / 3;
+    parts.push('<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#1e2536" stroke-width="1" />');
+    parts.push('<text x="' + (W - padR + 4) + '" y="' + (y + 3).toFixed(1) + '" fill="#64748b" font-size="9" font-family="monospace">' + px.toFixed(px > 100 ? 1 : 4) + '</text>');
+  }
+
+  // R2: Canal de Tendência Causal
+  if (tgl.trend_channel && overlays.trend_channel) {
+    const up = (overlays.trend_channel.upper || []).filter((p) => tsToIdx.has(p.open_time_ms));
+    const lo = (overlays.trend_channel.lower || []).filter((p) => tsToIdx.has(p.open_time_ms));
+    const mi = (overlays.trend_channel.middle || []).filter((p) => tsToIdx.has(p.open_time_ms));
+    if (up.length >= 2 && lo.length >= 2) {
+      const polyPts = up.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1))
+        .concat(lo.slice().reverse().map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)))
+        .join(" ");
+      parts.push('<g data-overlay-layer="trend_channel">');
+      parts.push('<polygon points="' + polyPts + '" fill="rgba(54,242,179,0.08)" />');
+      parts.push('<polyline fill="none" stroke="#36F2B3" stroke-width="1.3" points="' + up.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)).join(" ") + '" />');
+      parts.push('<polyline fill="none" stroke="#36F2B3" stroke-width="1.3" points="' + lo.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)).join(" ") + '" />');
+      if (mi.length >= 2) {
+        parts.push('<polyline fill="none" stroke="#94A3B8" stroke-width="1" stroke-dasharray="4 3" points="' + mi.map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1)).join(" ") + '" />');
+      }
+      parts.push("</g>");
+    }
+  }
+
+  // Candles fechados
+  const bodyW = Math.max(2, Math.min(8, stepX * 0.62));
+  parts.push('<g data-overlay-layer="candles">');
+  candles.forEach((c, idx) => {
+    const x = toX(idx);
+    const yH = toY(c.high);
+    const yL = toY(c.low);
+    const yO = toY(c.open);
+    const yC = toY(c.close);
+    const up = c.close >= c.open;
+    const col = up ? "#22c55e" : "#ef4444";
+    const top = Math.min(yO, yC);
+    const bh = Math.max(1.2, Math.abs(yC - yO));
+    parts.push('<line x1="' + x.toFixed(1) + '" y1="' + yH.toFixed(1) + '" x2="' + x.toFixed(1) + '" y2="' + yL.toFixed(1) + '" stroke="' + col + '" stroke-width="1" />');
+    parts.push('<rect x="' + (x - bodyW / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bodyW.toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + col + '" />');
+  });
+  parts.push("</g>");
+
+  // R1: Médias Móveis Visuais
+  if (tgl.moving_averages && overlays.moving_averages) {
+    parts.push('<g data-overlay-layer="moving_averages">');
+    const maSpecs = [
+      ["ema_9", "#38E8FF", "1.6"],
+      ["ema_21", "#F59E0B", "1.5"],
+      ["sma_50", "#A78BFA", "1.4"],
+    ];
+    maSpecs.forEach(([key, color, sw]) => {
+      const pts = (overlays.moving_averages[key] || [])
+        .filter((p) => tsToIdx.has(p.open_time_ms))
+        .map((p) => toX(tsToIdx.get(p.open_time_ms)).toFixed(1) + "," + toY(p.value).toFixed(1));
+      if (pts.length >= 2) {
+        parts.push('<polyline fill="none" stroke="' + color + '" stroke-width="' + sw + '" points="' + pts.join(" ") + '" />');
+      }
+    });
+    parts.push("</g>");
+  }
+
+  // R3: Topos e Fundos Causais + Regiões S/R
+  if (tgl.swings && overlays.swings) {
+    parts.push('<g data-overlay-layer="swings">');
+    (overlays.swings.resistance_levels || []).slice(0, 2).forEach((lv) => {
+      const y = toY(lv.price);
+      if (y >= padT && y <= H - padB) {
+        parts.push('<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="rgba(255,51,102,0.45)" stroke-width="1" stroke-dasharray="3 3" />');
+      }
+    });
+    (overlays.swings.support_levels || []).slice(0, 2).forEach((lv) => {
+      const y = toY(lv.price);
+      if (y >= padT && y <= H - padB) {
+        parts.push('<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="rgba(54,242,179,0.45)" stroke-width="1" stroke-dasharray="3 3" />');
+      }
+    });
+    (overlays.swings.swing_highs || []).forEach((sh) => {
+      if (!tsToIdx.has(sh.open_time_ms)) return;
+      const x = toX(tsToIdx.get(sh.open_time_ms));
+      const y = toY(sh.price);
+      parts.push('<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="3.2" fill="#FF3366" />');
+      parts.push('<text x="' + x.toFixed(1) + '" y="' + Math.max(10, y - 5).toFixed(1) + '" text-anchor="middle" fill="#FF3366" font-size="8" font-family="monospace">SH</text>');
+    });
+    (overlays.swings.swing_lows || []).forEach((sl) => {
+      if (!tsToIdx.has(sl.open_time_ms)) return;
+      const x = toX(tsToIdx.get(sl.open_time_ms));
+      const y = toY(sl.price);
+      parts.push('<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="3.2" fill="#36F2B3" />');
+      parts.push('<text x="' + x.toFixed(1) + '" y="' + Math.min(H - 4, y + 11).toFixed(1) + '" text-anchor="middle" fill="#36F2B3" font-size="8" font-family="monospace">SL</text>');
+    });
+    parts.push("</g>");
+  }
+
+  svg.innerHTML = parts.join("");
+}
+
+function _vrSet(id, val) {
+  const el = $(id);
+  if (el) el.textContent = String(val ?? "");
+}
+
+function renderVisualLayerPanel() {
+  const sec = $("front-r-visual-section");
+  if (!sec) return;
+  sec.querySelectorAll("[data-visual-tf]").forEach((btn) => {
+    const active = btn.dataset.visualTf === visualLayerState.tf;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  sec.querySelectorAll("[data-overlay]").forEach((btn) => {
+    const on = Boolean(visualLayerState.toggles[btn.dataset.overlay]);
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+
+  const payload = visualLayerState.data;
+  _vrSet("vr-symbol-pill", payload?.symbol || state.symbol || "—");
+  _vrSet("vr-domain-pill", payload?.market_domain || visualLayerState.domain || "DATA_BLOCKED");
+  _vrSet("vr-decision-badge", "AGUARDAR");
+
+  if (!payload) {
+    _vrSet("vr-quality-pill", visualLayerState.error ? "INDISPONÍVEL" : "SEM DADOS");
+    _vrSet("vr-scanner-status", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-trend", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-regime", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-slope", "—");
+    _vrSet("vr-scan-vol", "—");
+    _vrSet("vr-scan-struct", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-align", "INSUFFICIENT_DATA");
+    _vrSet("vr-scan-sup", "—");
+    _vrSet("vr-scan-res", "—");
+    _vrSet("vr-scan-qual", visualLayerState.error || "INSUFFICIENT_DATA");
+    const empty = $("visual-layer-empty");
+    if (empty) empty.classList.remove("hidden");
+    const waitEl = $("vr-scan-wait");
+    if (waitEl) waitEl.innerHTML = _vrListHtml([visualLayerState.error || "Sem candles fechados suficientes."], "AGUARDAR");
+    _vrSet("vr-exp-why", "AGUARDAR — dados insuficientes ou endpoint visual indisponível; decisão mantida em AGUARDAR.");
+    return;
+  }
+
+  const cf = payload.causal_features || {};
+  const dq = cf.data_quality || {};
+  const r4 = cf.r4_scanner || {};
+  const r5 = cf.r5_explanation || {};
+
+  _vrSet("vr-quality-pill", String(dq.status || "INSUFFICIENT_DATA") + " (" + String(dq.closed_count ?? 0) + " fechados)");
+  _vrSet("vr-scanner-status", String(r4.status || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-trend", String(r4.trend || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-regime", String(r4.market_regime || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-slope", _vrFmtBps(r4.slope_bps_per_bar));
+  _vrSet("vr-scan-vol", _vrFmtBps(r4.volatility_bps));
+  _vrSet("vr-scan-struct", String(r4.price_structure || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-align", String(r4.alignment_status || "INSUFFICIENT_DATA"));
+  _vrSet("vr-scan-sup", _vrFmtBps(r4.nearest_support_bps));
+  _vrSet("vr-scan-res", _vrFmtBps(r4.nearest_resistance_bps));
+  _vrSet("vr-scan-qual", String(dq.status || "INSUFFICIENT_DATA"));
+
+  const waitEl = $("vr-scan-wait");
+  if (waitEl) waitEl.innerHTML = _vrListHtml(r4.wait_conditions, "Decisão operacional mantida em AGUARDAR.");
+
+  _vrSet("vr-exp-trace", String(r5.timeframe || payload.timeframe) + " · " + String(r5.market_domain || payload.market_domain));
+  _vrSet("vr-exp-why", String(r5.why_aguardar || "AGUARDAR — contrato operacional ativo."));
+  const idEl = $("vr-exp-identified");
+  if (idEl) idEl.innerHTML = _vrListHtml(r5.identified_elements, "Nenhum elemento confirmado.");
+  const agEl = $("vr-exp-agree");
+  if (agEl) agEl.innerHTML = _vrListHtml(r5.agreeing_elements, "Sem concordância direcional.");
+  const dvEl = $("vr-exp-diverge");
+  if (dvEl) dvEl.innerHTML = _vrListHtml(r5.diverging_elements, "Sem divergências registradas.");
+  const msEl = $("vr-exp-missing");
+  if (msEl) msEl.innerHTML = _vrListHtml([].concat(r5.missing_data || [], r5.blocking_conditions || []), "Sem pendências.");
+  _vrSet(
+    "vr-exp-foot",
+    "trace_id=" + String(r5.trace_id || payload.trace_id || "AUSENTE")
+      + " · custos=" + String(r5.cost_status || "DATA_BLOCKED")
+      + " · influência preditiva=DESABILITADA · REAL_ORDERS=0"
+  );
+
+  renderVisualLayerSvg(payload);
+}
+
+window.__TITAN_VISUAL_LAYER__ = {
+  getState: () => ({ ...visualLayerState, toggles: { ...visualLayerState.toggles } }),
+  setTimeframe: setVisualLayerTimeframe,
+  toggleOverlay: toggleVisualOverlay,
+  clearOverlays: clearVisualLayerOverlays,
+  renderWithPayload: (payload) => {
+    visualLayerState.data = payload;
+    visualLayerState.error = null;
+    if (payload?.timeframe) visualLayerState.tf = payload.timeframe;
+    renderVisualLayerPanel();
+  },
+};
 
 bootRoute();
 refresh().catch(() => render());

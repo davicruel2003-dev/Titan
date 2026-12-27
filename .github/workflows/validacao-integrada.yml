@@ -51,6 +51,7 @@ on:
       - dev/front-o-independent-e2e-acceptance-audit-2026-12-26
       - dev/front-p-browser-visual-resilience-trace-audit-2026-12-26
       - dev/front-q-consolidated-integration-release-readiness-2026-12-26
+      - dev/front-r-visual-predictive-layer-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -98,6 +99,7 @@ on:
       - dev/front-o-independent-e2e-acceptance-audit-2026-12-26
       - dev/front-p-browser-visual-resilience-trace-audit-2026-12-26
       - dev/front-q-consolidated-integration-release-readiness-2026-12-26
+      - dev/front-r-visual-predictive-layer-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
@@ -134,6 +136,8 @@ jobs:
           node frontend/test_front_p_resilience.mjs
           node frontend/test_front_p_browser_acceptance.mjs
           node frontend/test_front_q_product_acceptance.mjs
+          node frontend/test_front_r_visual_layer.mjs
+          node frontend/test_front_r_browser_acceptance.mjs
       - name: Executar suite completa
         env:
           PYTHONPATH: backend
