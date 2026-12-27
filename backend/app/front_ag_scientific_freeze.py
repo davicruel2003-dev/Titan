@@ -21,6 +21,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .front_af_independent_audit import AUDITED_FRONT_AE_CONFIGURATIONS
+
 FRONT_AG_VERSION = "1.0.0-front-ag"
 FRONT_AG_BRANCH = "dev/front-ag-scientific-freeze-consolidation-2026-12-27"
 FRONT_AG_BASE_BRANCH = "dev/front-af-independent-statistical-audit-2026-12-27"
@@ -59,90 +61,42 @@ UNIFIED_READINESS_STATE_ORDER: tuple[str, ...] = (
 # SEÇÃO 3 — CONGELAMENTO FORMAL DO CICLO DE PESQUISA PREDITIVA (C0–C4)
 # =============================================================================
 
-CONSOLIDATED_CONFIG_CLASSIFICATIONS: dict[str, dict[str, Any]] = {
-    "C0_BASELINE": {
-        "classification": "BASELINE",
-        "coverage_pct": 100.0,
-        "decided_signals": 82520,
-        "hit_rate_pct": 50.3175,
-        "delta_pp_vs_baseline": 0.0,
-        "ev_net_bps": -7.9438,
-        "ev_net_lcb95_bps": -8.2889,
-        "economically_approved": False,
-        "predictive_promotion_allowed": False,
-        "audit_reference": "PR #100 (1198ca43) / PR #101 (23b495e9)",
-    },
-    "C1_QUALITY": {
-        "classification": "NÃO COMPROVADA",
-        "coverage_pct": 99.839,
-        "decided_signals": 82388,
-        "hit_rate_pct": 50.3192,
-        "delta_pp_vs_baseline": 0.0017,
-        "ci95_delta_pp": [-0.0093, 0.0136],
-        "p_one_sided_superiority": 0.405743,
-        "p_adj_bh_one_sided": 1.0,
-        "p_two_sided": 0.811486,
-        "p_adj_bh_two_sided": 0.811486,
-        "ev_net_bps": -7.9438,
-        "ev_net_lcb95_bps": -8.2932,
-        "economically_approved": False,
-        "predictive_promotion_allowed": False,
-        "audit_reference": "PR #100 (1198ca43) / PR #101 (23b495e9)",
-    },
-    "C2_UNCERTAINTY": {
-        "classification": "NÃO COMPROVADA",
-        "coverage_pct": 1.4609,
-        "decided_signals": 1207,
-        "hit_rate_pct": 48.9644,
-        "delta_pp_vs_baseline": -1.3531,
-        "ci95_delta_pp": [-3.6229, 0.8104],
-        "p_one_sided_superiority": 0.878901,
-        "p_adj_bh_one_sided": 1.0,
-        "p_two_sided": 0.244694,
-        "p_adj_bh_two_sided": 0.326259,
-        "ev_net_bps": -8.5906,
-        "ev_net_lcb95_bps": -11.3358,
-        "economically_approved": False,
-        "predictive_promotion_allowed": False,
-        "coverage_warning": "100% dos sinais concentrados em H1; 0 sinais em BTCUSDT, M5, M15, Fold 1 e Fold 4.",
-        "audit_reference": "PR #100 (1198ca43) / PR #101 (23b495e9)",
-    },
-    "C3_STRUCTURAL": {
-        "classification": "REPROVADA",
-        "coverage_pct": 33.2474,
-        "decided_signals": 27442,
-        "hit_rate_pct": 48.2253,
-        "delta_pp_vs_baseline": -2.0922,
-        "ci95_delta_pp": [-2.5542, -1.6553],
-        "p_one_sided_superiority": 1.0,
-        "p_adj_bh_one_sided": 1.0,
-        "p_two_sided": 0.002497,
-        "p_adj_bh_two_sided": 0.009988,
-        "ev_net_bps": -8.8147,
-        "ev_net_lcb95_bps": -9.3183,
-        "economically_approved": False,
-        "predictive_promotion_allowed": False,
-        "audit_reference": "PR #100 (1198ca43) / PR #101 (23b495e9)",
-    },
-    "C4_COMBINED": {
-        "classification": "REPROVADA",
-        "coverage_pct": 0.3667,
-        "decided_signals": 303,
-        "hit_rate_pct": 45.5446,
-        "delta_pp_vs_baseline": -4.7729,
-        "ci95_delta_pp": [-10.5129, -0.2041],
-        "p_one_sided_superiority": 0.977528,
-        "p_adj_bh_one_sided": 1.0,
-        "p_two_sided": 0.047441,
-        "p_adj_bh_two_sided": 0.094882,
-        "ev_net_bps": -10.3519,
-        "ev_net_lcb95_bps": -16.0389,
-        "economically_approved": False,
-        "predictive_promotion_allowed": False,
-        "coverage_warning": "100% dos sinais concentrados em H1; 0 sinais em BTCUSDT, M5, M15, Fold 1 e Fold 4.",
-        "audit_reference": "PR #100 (1198ca43) / PR #101 (23b495e9)",
-    },
+_COVERAGE_WARNINGS: dict[str, str] = {
+    "C2_UNCERTAINTY": "100% dos sinais concentrados em H1; 0 sinais em BTCUSDT, M5, M15, Fold 1 e Fold 4.",
+    "C4_COMBINED": "100% dos sinais concentrados em H1; 0 sinais em BTCUSDT, M5, M15, Fold 1 e Fold 4.",
 }
+
+
+def _build_consolidated_config_classifications() -> dict[str, dict[str, Any]]:
+    """Deriva C0–C4 diretamente de AUDITED_FRONT_AE_CONFIGURATIONS (fonte única de verdade, sem drift numérico)."""
+    out: dict[str, dict[str, Any]] = {}
+    for cfg_name, src in AUDITED_FRONT_AE_CONFIGURATIONS.items():
+        entry: dict[str, Any] = {
+            "classification": src["classification"],
+            "coverage_pct": round(float(src["coverage"]) * 100.0, 4),
+            "decided_signals": int(src["effective_denominator_decided"]),
+            "hit_rate_pct": round(float(src["hit_rate"]) * 100.0, 4),
+            "delta_pp_vs_baseline": float(src["delta_vs_baseline_pp"]),
+            "ev_net_bps": float(src["net_ev_observed_bps"]),
+            "ev_net_lcb95_bps": float(src["ev_lcb_95_observed_bps"]),
+            "economically_approved": False,
+            "predictive_promotion_allowed": False,
+            "audit_reference": "PR #100 (1198ca43) / PR #101 (23b495e9)",
+        }
+        if cfg_name != "C0_BASELINE":
+            ci = src["delta_ci_95_two_sided_pp"]
+            entry["ci95_delta_pp"] = [float(ci["lcb"]), float(ci["ucb"])]
+            entry["p_one_sided_superiority"] = float(src["p_one_sided_superiority"])
+            entry["p_adj_bh_one_sided"] = float(src["p_adj_bh_fdr_one_sided_superiority"])
+            entry["p_two_sided"] = float(src["p_two_sided"])
+            entry["p_adj_bh_two_sided"] = float(src["p_adj_bh_fdr_two_sided"])
+        if cfg_name in _COVERAGE_WARNINGS:
+            entry["coverage_warning"] = _COVERAGE_WARNINGS[cfg_name]
+        out[cfg_name] = entry
+    return out
+
+
+CONSOLIDATED_CONFIG_CLASSIFICATIONS: dict[str, dict[str, Any]] = _build_consolidated_config_classifications()
 
 NON_PROMOTION_POLICY: dict[str, Any] = {
     "policy_id": "TITAN-NON-PROMOTION-POLICY-V1",
