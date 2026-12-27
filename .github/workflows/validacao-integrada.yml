@@ -50,6 +50,7 @@ on:
       - dev/front-n-operational-domain-contract-ui-safety-2026-12-26
       - dev/front-o-independent-e2e-acceptance-audit-2026-12-26
       - dev/front-p-browser-visual-resilience-trace-audit-2026-12-26
+      - dev/front-q-consolidated-integration-release-readiness-2026-12-26
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -96,6 +97,7 @@ on:
       - dev/front-n-operational-domain-contract-ui-safety-2026-12-26
       - dev/front-o-independent-e2e-acceptance-audit-2026-12-26
       - dev/front-p-browser-visual-resilience-trace-audit-2026-12-26
+      - dev/front-q-consolidated-integration-release-readiness-2026-12-26
   workflow_dispatch:
 
 # Evita acumular suítes antigas quando novos commits chegam ao mesmo PR.
@@ -131,6 +133,7 @@ jobs:
           node frontend/test_front_o_e2e_acceptance.mjs
           node frontend/test_front_p_resilience.mjs
           node frontend/test_front_p_browser_acceptance.mjs
+          node frontend/test_front_q_product_acceptance.mjs
       - name: Executar suite completa
         env:
           PYTHONPATH: backend
