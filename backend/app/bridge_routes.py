@@ -329,6 +329,40 @@ def validate_heartbeat(body: Any) -> dict[str, Any]:
 COMMAND_KEYS = {"command", "message"}
 
 
+def _scan_forbidden_candles(body: Any) -> None:
+    """Mesma varredura de chaves/textos proibidos, com teto de nós proporcional ao lote de candles."""
+    stack = [body]
+    seen = 0
+    while stack:
+        seen += 1
+        if seen > 400_000:
+            raise Rejected(400, "PAYLOAD_TOO_COMPLEX")
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, val in node.items():
+                kl = str(key).lower()
+                if kl == "real_orders" and val == 0 and not isinstance(val, bool):
+                    continue
+                if kl in ("live_execution", "live") and (val is False or (isinstance(val, str) and val.upper() == "DISABLED")):
+                    continue
+                if kl == "read_only" and val is True:
+                    continue
+                if FORBIDDEN_KEY_RE.search(kl) or LIVE_KEY_RE.search(kl) or "order" in kl or "buy" in kl or "sell" in kl:
+                    raise Rejected(403, "FORBIDDEN_KEY:" + str(key)[:40])
+                stack.append(val)
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, str):
+            low = node.lower()
+            for pat in FORBIDDEN_TEXT:
+                if pat in low:
+                    raise Rejected(403, "CODE_PATTERN_REJECTED")
+            if re.search(r"\bon[a-z]+\s*=", low):
+                raise Rejected(403, "HANDLER_REJECTED")
+        elif isinstance(node, float) and not math.isfinite(node):
+            raise Rejected(400, "NUMBER_INVALID")
+
+
 def build_router() -> APIRouter:
     router = APIRouter(prefix="/api/bridge", tags=["bridge"])
 
@@ -465,5 +499,40 @@ def build_router() -> APIRouter:
                 "heartbeat_count": STATE.heartbeat_count,
                 **SAFETY,
             }
+
+    @router.post("/candles")
+    async def post_candles(request: Request):
+        """Ingestão SOMENTE LEITURA de candles observados, para TODOS os ativos OTC válidos (sem teto de 10)."""
+        from .all_assets_scanner import IngestRejected, ingest_bridge_candles
+
+        raw = await request.body()
+        if len(raw) > 4_000_000:
+            return JSONResponse(status_code=413, content={"ok": False, "reason": "BODY_TOO_LARGE", **SAFETY})
+        try:
+            body = json.loads(raw or b"null")
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse(status_code=400, content={"ok": False, "reason": "JSON_INVALID", **SAFETY})
+        try:
+            _scan_forbidden_candles(body)
+        except Rejected as exc:
+            return _error(exc)
+        hub = getattr(request.app.state, "hub", None)
+        if hub is None:
+            return JSONResponse(status_code=503, content={"ok": False, "reason": "STORE_UNAVAILABLE", **SAFETY})
+        try:
+            result = ingest_bridge_candles(hub.store, body)
+        except IngestRejected as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "reason": exc.reason, **SAFETY})
+        result.update(SAFETY)
+        return result
+
+    @router.get("/assets")
+    def bridge_assets(request: Request):
+        from .all_assets_scanner import bridge_assets_status
+
+        hub = getattr(request.app.state, "hub", None)
+        if hub is None:
+            return JSONResponse(status_code=503, content={"ok": False, "reason": "STORE_UNAVAILABLE", **SAFETY})
+        return {"ok": True, **bridge_assets_status(hub), **SAFETY}
 
     return router

@@ -518,7 +518,26 @@ def build_app(
 
     @app.get("/api/scanner")
     def scanner_state():
-        return app.state.hub.scanner.view()
+        from .all_assets_scanner import rank_open_assets
+
+        payload = dict(app.state.hub.scanner.view())
+        payload["top_ranked"] = rank_open_assets(app.state.hub, "all")
+        return payload
+
+    @app.get("/api/scanner/top-ranked")
+    def scanner_top_ranked(limit: str | None = None):
+        from .all_assets_scanner import rank_open_assets
+
+        try:
+            return rank_open_assets(app.state.hub, limit)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="limit inválido: use um inteiro >= 0 ou 'all'")
+
+    @app.get("/api/scanner/top-one")
+    def scanner_top_one():
+        from .all_assets_scanner import rank_open_assets
+
+        return rank_open_assets(app.state.hub, alias_top_one=True)
 
     @app.get("/api/filter-monitor")
     def filter_monitor():
