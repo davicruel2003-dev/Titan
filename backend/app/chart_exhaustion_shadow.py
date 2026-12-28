@@ -1,10 +1,18 @@
 """
-Causal Chart Exhaustion & Walk-Forward Calibrated Logit Shadow Tool (1m & 15m).
+Causal Chart Exhaustion & Walk-Forward Calibrated Logit Shadow Tool (1m & 15m)
+with Explainable Anti-Loss Level 1 Brake (Level 2 Inversion strictly OFF).
 
 Strictly SHADOW-ONLY module built from closed OHLCV candles with:
 - Zero future leakage (future_perturbation max_diff == 0.0).
 - Zero synthetic data in production.
 - Zero external ML dependencies (pure Python + math).
+- Explainable Anti-Loss Level 1 (brake/abstain only):
+  - 1m: VETO_SHORT_AMPLITUDE_LT_6BP (atr_bps < 6.0)
+        VETO_TAKER_ALIGNED_BREAKOUT (aligned strong breakout against reversion)
+  - 15m: VETO_TRENDING_ER_VR_REGIME (er14 >= 0.45 and vr4 >= 1.05)
+         VETO_LOSS_CLUSTER_COOLDOWN (causal consec_losses >= 2)
+  - Parallel selective tag: htf_trend_aligned (EMA50/100 alignment)
+  - Level 2 inversion strictly OFF (reproved across 100% of 23 OOS error clusters).
 - Live SQLite persistence in shadow_learning.db (table chart_exhaustion_shadow_signals)
   measuring C[t], O[t+1], C[t+1], and adverse observed_slippage_bps.
 - Operational contract locked:
@@ -28,6 +36,33 @@ DEFAULT_TAU = 0.60
 DEFAULT_MIN_TRAIN_BARS = 200
 DEFAULT_MAX_TRAIN_BARS = 1000
 MIN_HISTORY_BARS = 105
+
+# Explainable Anti-Loss Level 1 constants (Level 2 inversion strictly OFF)
+ANTI_LOSS_LEVEL1_ENABLED = True
+ANTI_LOSS_LEVEL2_INVERSION_ENABLED = False
+ANTI_LOSS_LEVEL2_REJECTION_REASON = "LEVEL2_INVERSION_REPROVED_ALL_23_CLUSTERS_OOS"
+
+VETO_SHORT_AMPLITUDE_LT_6BP = "VETO_SHORT_AMPLITUDE_LT_6BP"
+VETO_TAKER_ALIGNED_BREAKOUT = "VETO_TAKER_ALIGNED_BREAKOUT"
+VETO_TRENDING_ER_VR_REGIME = "VETO_TRENDING_ER_VR_REGIME"
+VETO_LOSS_CLUSTER_COOLDOWN = "VETO_LOSS_CLUSTER_COOLDOWN"
+
+ALL_VETO_REASONS: tuple[str, ...] = (
+    VETO_SHORT_AMPLITUDE_LT_6BP,
+    VETO_TAKER_ALIGNED_BREAKOUT,
+    VETO_TRENDING_ER_VR_REGIME,
+    VETO_LOSS_CLUSTER_COOLDOWN,
+)
+
+# Exact validated thresholds from GB-170 walk-forward study
+MIN_ATR_BPS_1M = 6.0
+BREAKOUT_TAKER_ALIGNED_MIN = 0.35
+BREAKOUT_BODY_RATIO_MIN = 0.65
+BREAKOUT_CLOSE_EXTREME_MIN = 0.85
+BREAKOUT_RNG_ATR_MIN = 1.50
+TRENDING_ER14_MIN = 0.45
+TRENDING_VR4_MIN = 1.05
+LOSS_CLUSTER_CONSEC_MIN = 2
 
 SHADOW_GUARDRAILS: dict[str, Any] = {
     "shadow_only": True,
@@ -74,6 +109,9 @@ CREATE TABLE IF NOT EXISTS chart_exhaustion_shadow_signals (
   tau REAL NOT NULL,
   trained_samples INTEGER NOT NULL DEFAULT 0,
   reason TEXT NOT NULL,
+  anti_loss_veto_reason TEXT,
+  anti_loss_allowed INTEGER NOT NULL DEFAULT 1,
+  htf_trend_aligned INTEGER NOT NULL DEFAULT 0,
   close_price_t REAL NOT NULL,
   next_open_price REAL,
   exit_close_price REAL,
@@ -86,9 +124,17 @@ CREATE TABLE IF NOT EXISTS chart_exhaustion_shadow_signals (
   settled_at_ms INTEGER,
   UNIQUE (symbol, domain, interval, target_open_time_ms)
 );
-CREATE INDEX IF NOT EXISTS idx_chart_exhaustion_interval_settled
+CREATE INDEX IF NOT EXISTS idx_chart_exh_lookup
+  ON chart_exhaustion_shadow_signals (symbol, domain, interval, basis_open_time_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_chart_exh_interval_settled
   ON chart_exhaustion_shadow_signals (interval, settled_at_ms);
 """
+
+_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("anti_loss_veto_reason", "TEXT"),
+    ("anti_loss_allowed", "INTEGER NOT NULL DEFAULT 1"),
+    ("htf_trend_aligned", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 def _ema_series(values: Sequence[float], span: int) -> list[float]:
@@ -102,15 +148,16 @@ def _ema_series(values: Sequence[float], span: int) -> list[float]:
     return out
 
 
-def compute_causal_chart_features(candles: Sequence[dict[str, Any]]) -> list[dict[str, float]]:
+def _compute_causal_series(
+    candles: Sequence[dict[str, Any]],
+) -> tuple[list[dict[str, float]], list[dict[str, float | None]]]:
     """
-    Compute 17 strictly causal OHLCV chart features for each closed candle.
-    Each candle dict must contain: open, high, low, close, volume (float-convertible).
-    Every feature at index t depends ONLY on candles[0..t].
+    Compute 17 strictly causal OHLCV chart features AND causal anti-loss diagnostics
+    for each closed candle. Every value at index t depends ONLY on candles[0..t].
     """
     n = len(candles)
     if n == 0:
-        return []
+        return [], []
 
     O = [float(c["open"]) for c in candles]
     H = [float(c["high"]) for c in candles]
@@ -209,12 +256,18 @@ def compute_causal_chart_features(candles: Sequence[dict[str, Any]]) -> list[dic
         else:
             streak[i] = 0.0
 
-    rows: list[dict[str, float]] = []
+    feat_rows: list[dict[str, float]] = []
+    diag_rows: list[dict[str, float | None]] = []
     for i in range(n):
         atr_i = max(atr14[i], 1e-12)
         atr_pct_i = atr_i / max(C[i], 1e-12)
+        atr_bps_i = atr_pct_i * 10_000.0
         rng_i = max(H[i] - L[i], 1e-12)
         body_i = C[i] - O[i]
+        body_ratio_i = abs(body_i) / rng_i
+        rng_atr_i = rng_i / atr_i
+        htf_slope_i = (ema50[i] - ema100[i]) / atr_i
+
         er_i = 0.0
         if i >= 14:
             path = prefix_ad[i + 1] - prefix_ad[i + 1 - 14]
@@ -231,20 +284,43 @@ def compute_causal_chart_features(candles: Sequence[dict[str, Any]]) -> list[dic
                 vwap = (prefix_tpv[i + 1] - prefix_tpv[i + 1 - 20]) / sv
                 dist_vwap_i = (C[i] - vwap) / atr_i
 
-        rows.append(
+        candle_sign = 1.0 if C[i] > O[i] else (-1.0 if C[i] < O[i] else 0.0)
+        if candle_sign > 0.0:
+            close_at_extreme = (C[i] - L[i]) / rng_i
+        elif candle_sign < 0.0:
+            close_at_extreme = (H[i] - C[i]) / rng_i
+        else:
+            close_at_extreme = 0.0
+
+        # Optional taker buy base volume (if provided by exchange kline or caller)
+        raw_taker = candles[i].get("taker_buy_base_vol")
+        if raw_taker is None:
+            raw_taker = candles[i].get("taker_buy_volume")
+        taker_aligned: float | None = None
+        if raw_taker is not None:
+            try:
+                tbv = float(raw_taker)
+                if math.isfinite(tbv):
+                    ratio = max(0.0, min(1.0, tbv / max(V[i], 1e-12))) if V[i] > 0.0 else 0.5
+                    taker_imb = 2.0 * ratio - 1.0
+                    taker_aligned = taker_imb * candle_sign
+            except (TypeError, ValueError):
+                taker_aligned = None
+
+        feat_rows.append(
             {
                 "z_ret": ret1[i] / max(atr_pct_i, 1e-9),
                 "z_ret_std": ret1[i] / max(ret_std20[i], 1e-9) if ret_std20[i] > 1e-9 else 0.0,
                 "dist_ema20": (C[i] - ema20[i]) / atr_i,
                 "dist_ema50": (C[i] - ema50[i]) / atr_i,
                 "ema_trend_slope": (ema20[i] - ema50[i]) / atr_i,
-                "htf_trend_slope": (ema50[i] - ema100[i]) / atr_i,
+                "htf_trend_slope": htf_slope_i,
                 "rsi14": rsi14[i],
                 "signed_body": body_i / rng_i,
-                "body_ratio": abs(body_i) / rng_i,
+                "body_ratio": body_ratio_i,
                 "upper_wick": (H[i] - max(O[i], C[i])) / rng_i,
                 "lower_wick": (min(O[i], C[i]) - L[i]) / rng_i,
-                "rng_atr": rng_i / atr_i,
+                "rng_atr": rng_atr_i,
                 "streak": streak[i],
                 "er14": er_i,
                 "vr4": vr_i,
@@ -252,7 +328,105 @@ def compute_causal_chart_features(candles: Sequence[dict[str, Any]]) -> list[dic
                 "dist_vwap20": dist_vwap_i,
             }
         )
-    return rows
+        diag_rows.append(
+            {
+                "atr_bps": atr_bps_i,
+                "body_ratio": body_ratio_i,
+                "rng_atr": rng_atr_i,
+                "er14": er_i,
+                "vr4": vr_i,
+                "htf_trend_slope": htf_slope_i,
+                "candle_sign": candle_sign,
+                "close_at_extreme": close_at_extreme,
+                "taker_aligned_with_candle": taker_aligned,
+            }
+        )
+    return feat_rows, diag_rows
+
+
+def compute_causal_chart_features(candles: Sequence[dict[str, Any]]) -> list[dict[str, float]]:
+    """
+    Compute 17 strictly causal OHLCV chart features for each closed candle.
+    Each candle dict must contain: open, high, low, close, volume (float-convertible).
+    Every feature at index t depends ONLY on candles[0..t].
+    """
+    feats, _ = _compute_causal_series(candles)
+    return feats
+
+
+def compute_causal_anti_loss_diagnostics(candles: Sequence[dict[str, Any]]) -> list[dict[str, float | None]]:
+    """
+    Compute strictly causal root-cause diagnostics for Explainable Anti-Loss Level 1.
+    Every value at index t depends ONLY on candles[0..t].
+    """
+    _, diags = _compute_causal_series(candles)
+    return diags
+
+
+def evaluate_explainable_anti_loss(
+    *,
+    interval: str,
+    direction: str,
+    diagnostics: dict[str, float | None],
+    consec_losses: int = 0,
+) -> dict[str, Any]:
+    """
+    Explainable Anti-Loss Level 1 Brake (purely causal, brake/abstain only).
+    Level 2 (direction inversion) is strictly OFF because it failed OOS in 100% of 23 clusters.
+    """
+    consec = max(0, int(consec_losses))
+    if direction not in ("CALL", "PUT"):
+        return {
+            "anti_loss_allowed": True,
+            "anti_loss_veto_reason": None,
+            "htf_trend_aligned": False,
+            "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+            "level2_rejection_reason": ANTI_LOSS_LEVEL2_REJECTION_REASON,
+            "consec_losses": consec,
+        }
+
+    sig_dir = 1.0 if direction == "CALL" else -1.0
+    htf_slope = float(diagnostics.get("htf_trend_slope") or 0.0)
+    htf_trend_aligned = (sig_dir * htf_slope) >= 0.0
+
+    veto_reason: str | None = None
+    if interval == "1m":
+        atr_bps = float(diagnostics.get("atr_bps") or 0.0)
+        body_ratio = float(diagnostics.get("body_ratio") or 0.0)
+        taker_aligned = diagnostics.get("taker_aligned_with_candle")
+        if atr_bps < MIN_ATR_BPS_1M:
+            veto_reason = VETO_SHORT_AMPLITUDE_LT_6BP
+        elif taker_aligned is not None:
+            if float(taker_aligned) >= BREAKOUT_TAKER_ALIGNED_MIN and body_ratio >= BREAKOUT_BODY_RATIO_MIN:
+                veto_reason = VETO_TAKER_ALIGNED_BREAKOUT
+        else:
+            # Strictly causal OHLCV breakout proxy when exchange taker volume is not in the candle row
+            close_ext = float(diagnostics.get("close_at_extreme") or 0.0)
+            rng_atr = float(diagnostics.get("rng_atr") or 0.0)
+            candle_sign = float(diagnostics.get("candle_sign") or 0.0)
+            if (
+                body_ratio >= BREAKOUT_BODY_RATIO_MIN
+                and close_ext >= BREAKOUT_CLOSE_EXTREME_MIN
+                and rng_atr >= BREAKOUT_RNG_ATR_MIN
+                and (sig_dir * candle_sign) < 0.0
+            ):
+                veto_reason = VETO_TAKER_ALIGNED_BREAKOUT
+    elif interval == "15m":
+        er14 = float(diagnostics.get("er14") or 0.0)
+        vr4 = float(diagnostics.get("vr4") or 1.0)
+        if er14 >= TRENDING_ER14_MIN and vr4 >= TRENDING_VR4_MIN:
+            veto_reason = VETO_TRENDING_ER_VR_REGIME
+        elif consec >= LOSS_CLUSTER_CONSEC_MIN:
+            veto_reason = VETO_LOSS_CLUSTER_COOLDOWN
+
+    return {
+        "anti_loss_allowed": veto_reason is None,
+        "anti_loss_veto_reason": veto_reason,
+        "htf_trend_aligned": htf_trend_aligned,
+        "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+        "level2_rejection_reason": ANTI_LOSS_LEVEL2_REJECTION_REASON,
+        "consec_losses": consec,
+    }
 
 
 @dataclass
@@ -271,18 +445,19 @@ class CausalChartExhaustionModel:
 
     def fit(self, feature_rows: Sequence[dict[str, float]], labels: Sequence[int]) -> "CausalChartExhaustionModel":
         n = len(feature_rows)
-        if n < 50 or n != len(labels):
-            raise ValueError("Need at least 50 aligned samples to fit causal model.")
+        if n == 0 or len(labels) != n:
+            raise ValueError("feature_rows and labels must be non-empty and equal length")
         d = len(self.feature_names)
+
         X = [[float(row[k]) for k in self.feature_names] for row in feature_rows]
-        y = [1.0 if int(v) == 1 else 0.0 for v in labels]
+        y = [1.0 if int(lbl) == 1 else 0.0 for lbl in labels]
 
         means = [sum(X[i][j] for i in range(n)) / n for j in range(d)]
-        stds = []
+        stds: list[float] = []
         for j in range(d):
             var = sum((X[i][j] - means[j]) ** 2 for i in range(n)) / n
-            sd = math.sqrt(var)
-            stds.append(sd if sd >= 1e-8 else 1.0)
+            s = math.sqrt(max(var, 0.0))
+            stds.append(s if s > 1e-8 else 1.0)
 
         Xn = [
             [max(-5.0, min(5.0, (X[i][j] - means[j]) / stds[j])) for j in range(d)]
@@ -290,9 +465,7 @@ class CausalChartExhaustionModel:
         ]
 
         w = [0.0] * d
-        p_bar = max(1e-4, min(1.0 - 1e-4, sum(y) / n))
-        b = math.log(p_bar / (1.0 - p_bar))
-
+        b = 0.0
         for _ in range(self.steps):
             gw = [0.0] * d
             gb = 0.0
@@ -334,9 +507,11 @@ def predict_shadow_chart_signal(
     tau: float = DEFAULT_TAU,
     min_train_bars: int = DEFAULT_MIN_TRAIN_BARS,
     max_train_bars: int = DEFAULT_MAX_TRAIN_BARS,
+    consec_losses: int = 0,
 ) -> dict[str, Any]:
     """
-    Strictly causal shadow prediction for the latest closed candle candles[-1].
+    Strictly causal shadow prediction for the latest closed candle candles[-1],
+    annotated with Explainable Anti-Loss Level 1 brake and HTF trend alignment tag.
     Trains ONLY on past closed pairs (t -> t+1) where t+1 <= len(candles) - 1,
     never looking beyond candles[-1].
     """
@@ -346,16 +521,22 @@ def predict_shadow_chart_signal(
         "interval": interval,
         "tau": float(tau),
         "direction": "ABSTAIN",
+        "level1_direction": "ABSTAIN",
         "p_up": 0.5,
         "confidence": 0.5,
         "trained_samples": 0,
+        "anti_loss_allowed": True,
+        "anti_loss_veto_reason": None,
+        "htf_trend_aligned": False,
+        "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+        "consec_losses": max(0, int(consec_losses)),
         "reason": "READY",
     }
     if len(candles) < MIN_HISTORY_BARS + min_train_bars:
         base["reason"] = "INSUFFICIENT_HISTORY"
         return base
 
-    feats = compute_causal_chart_features(candles)
+    feats, diags = _compute_causal_series(candles)
     train_rows: list[dict[str, float]] = []
     train_y: list[int] = []
     last_idx = len(candles) - 1
@@ -380,15 +561,34 @@ def predict_shadow_chart_signal(
     direction = "CALL" if p_up >= tau else ("PUT" if p_up <= (1.0 - tau) else "ABSTAIN")
     conf = p_up if direction == "CALL" else ((1.0 - p_up) if direction == "PUT" else max(p_up, 1.0 - p_up))
 
+    latest_diag = diags[last_idx]
+    al = evaluate_explainable_anti_loss(
+        interval=interval,
+        direction=direction,
+        diagnostics=latest_diag,
+        consec_losses=consec_losses,
+    )
+    level1_direction = direction if (direction != "ABSTAIN" and al["anti_loss_allowed"]) else "ABSTAIN"
+
     return {
         **base,
         "direction": direction,
+        "level1_direction": level1_direction,
         "p_up": round(p_up, 6),
         "confidence": round(conf, 6),
         "trained_samples": model.trained_samples,
+        "anti_loss_allowed": bool(al["anti_loss_allowed"]),
+        "anti_loss_veto_reason": al["anti_loss_veto_reason"],
+        "htf_trend_aligned": bool(al["htf_trend_aligned"]),
+        "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+        "consec_losses": int(al["consec_losses"]),
         "latest_features": {
             k: round(feats[last_idx][k], 6)
             for k in ("z_ret", "dist_ema20", "dist_vwap20", "rng_atr", "er14", "vr4")
+        },
+        "anti_loss_diagnostics": {
+            k: (round(float(v), 6) if v is not None else None)
+            for k, v in latest_diag.items()
         },
         "reason": "SIGNAL_EMITTED" if direction != "ABSTAIN" else "BELOW_CONFIDENCE_TAU",
     }
@@ -422,9 +622,31 @@ def _ev_at_payout(hit_rate: float | None, payout: float) -> float | None:
     return round(hit_rate * payout - (1.0 - hit_rate), 6)
 
 
-def _summarize_rows(rows: Sequence[sqlite3.Row]) -> dict[str, Any]:
+def _row_int(row: sqlite3.Row, key: str, default: int) -> int:
+    try:
+        v = row[key]
+        return default if v is None else int(v)
+    except (IndexError, KeyError):
+        return default
+
+
+def _row_str_or_none(row: sqlite3.Row, key: str) -> str | None:
+    try:
+        v = row[key]
+        return None if v is None else str(v)
+    except (IndexError, KeyError):
+        return None
+
+
+def _summarize_rows(
+    rows: Sequence[sqlite3.Row],
+    *,
+    require_anti_loss_allowed: bool = False,
+    require_htf_aligned: bool = False,
+) -> dict[str, Any]:
     pending = 0
     abstained = 0
+    vetoed = 0
     hits = 0
     losses = 0
     ties = 0
@@ -436,6 +658,14 @@ def _summarize_rows(rows: Sequence[sqlite3.Row]) -> dict[str, Any]:
     for r in rows:
         direction = str(r["direction"])
         if direction == "ABSTAIN":
+            abstained += 1
+            continue
+        if require_anti_loss_allowed and _row_int(r, "anti_loss_allowed", 1) != 1:
+            vetoed += 1
+            abstained += 1
+            continue
+        if require_htf_aligned and _row_int(r, "htf_trend_aligned", 0) != 1:
+            vetoed += 1
             abstained += 1
             continue
         if r["settled_at_ms"] is None:
@@ -479,6 +709,7 @@ def _summarize_rows(rows: Sequence[sqlite3.Row]) -> dict[str, Any]:
         "losses": losses,
         "ties": ties,
         "abstained": abstained,
+        "vetoed": vetoed,
         "pending": pending,
         "hit_rate": round(hr, 6) if hr is not None else None,
         "wilson_lcb_95": round(lcb, 6) if lcb is not None else None,
@@ -497,10 +728,48 @@ def _summarize_rows(rows: Sequence[sqlite3.Row]) -> dict[str, Any]:
     }
 
 
+def _build_scoreboard(
+    rows: Sequence[sqlite3.Row],
+    *,
+    require_anti_loss_allowed: bool = False,
+    require_htf_aligned: bool = False,
+) -> dict[str, Any]:
+    by_interval: dict[str, Any] = {}
+    for iv in SUPPORTED_INTERVALS:
+        iv_rows = [r for r in rows if r["interval"] == iv]
+        by_interval[iv] = {
+            **_summarize_rows(
+                iv_rows,
+                require_anti_loss_allowed=require_anti_loss_allowed,
+                require_htf_aligned=require_htf_aligned,
+            ),
+            "by_direction": {
+                "CALL": _summarize_rows(
+                    [r for r in iv_rows if r["direction"] == "CALL"],
+                    require_anti_loss_allowed=require_anti_loss_allowed,
+                    require_htf_aligned=require_htf_aligned,
+                ),
+                "PUT": _summarize_rows(
+                    [r for r in iv_rows if r["direction"] == "PUT"],
+                    require_anti_loss_allowed=require_anti_loss_allowed,
+                    require_htf_aligned=require_htf_aligned,
+                ),
+            },
+        }
+    return {
+        "overall": _summarize_rows(
+            rows,
+            require_anti_loss_allowed=require_anti_loss_allowed,
+            require_htf_aligned=require_htf_aligned,
+        ),
+        "by_interval": by_interval,
+    }
+
+
 class ChartExhaustionShadowTracker:
     """
     Persists and settles strictly causal 1m & 15m chart-exhaustion shadow signals
-    in shadow_learning.db (table chart_exhaustion_shadow_signals).
+    with Explainable Anti-Loss Level 1 annotations in shadow_learning.db.
     """
 
     def __init__(
@@ -519,7 +788,53 @@ class ChartExhaustionShadowTracker:
         self.max_train_bars = int(max_train_bars)
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._ensure_anti_loss_columns()
             self._conn.commit()
+
+    def _ensure_anti_loss_columns(self) -> None:
+        existing = {
+            str(r[1])
+            for r in self._conn.execute("PRAGMA table_info(chart_exhaustion_shadow_signals)").fetchall()
+        }
+        for col, ddl in _MIGRATION_COLUMNS:
+            if col not in existing:
+                self._conn.execute(
+                    f"ALTER TABLE chart_exhaustion_shadow_signals ADD COLUMN {col} {ddl}"
+                )
+
+    def _causal_consec_losses(
+        self,
+        *,
+        symbol: str,
+        domain: str,
+        interval: str,
+        basis_open_time_ms: int,
+    ) -> int:
+        """
+        Strictly causal consecutive loss counter: only inspects already-settled
+        non-ABSTAIN rows whose target_open_time_ms <= basis_open_time_ms.
+        """
+        rows = self._conn.execute(
+            """SELECT hit_close_to_close
+               FROM chart_exhaustion_shadow_signals
+               WHERE symbol=? AND domain=? AND interval=?
+                 AND direction IN ('CALL', 'PUT')
+                 AND settled_at_ms IS NOT NULL
+                 AND target_open_time_ms <= ?
+               ORDER BY basis_open_time_ms DESC, id DESC
+               LIMIT 25""",
+            (symbol, domain, interval, int(basis_open_time_ms)),
+        ).fetchall()
+        consec = 0
+        for row in rows:
+            hc = row["hit_close_to_close"]
+            if hc is None:
+                continue
+            if int(hc) == 0:
+                consec += 1
+            else:
+                break
+        return consec
 
     def process_series(
         self,
@@ -598,19 +913,27 @@ class ChartExhaustionShadowTracker:
             ).fetchone()
 
             if exists is None:
+                consec_losses = self._causal_consec_losses(
+                    symbol=symbol,
+                    domain=domain,
+                    interval=interval,
+                    basis_open_time_ms=basis_t,
+                )
                 pred = predict_shadow_chart_signal(
                     candles,
                     interval=interval,
                     tau=self.tau,
                     min_train_bars=self.min_train_bars,
                     max_train_bars=self.max_train_bars,
+                    consec_losses=consec_losses,
                 )
                 self._conn.execute(
                     """INSERT OR IGNORE INTO chart_exhaustion_shadow_signals (
                            symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
                            direction, p_up, confidence, tau, trained_samples, reason,
+                           anti_loss_veto_reason, anti_loss_allowed, htf_trend_aligned,
                            close_price_t, created_at_ms
-                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         symbol,
                         domain,
@@ -623,6 +946,9 @@ class ChartExhaustionShadowTracker:
                         float(pred["tau"]),
                         int(pred.get("trained_samples", 0)),
                         str(pred["reason"]),
+                        pred.get("anti_loss_veto_reason"),
+                        1 if pred.get("anti_loss_allowed", True) else 0,
+                        1 if pred.get("htf_trend_aligned", False) else 0,
                         float(last["close"]),
                         now_ms,
                     ),
@@ -641,65 +967,69 @@ class ChartExhaustionShadowTracker:
     def status(self, *, limit_recent: int = 25) -> dict[str, Any]:
         rows = self._fetch_all_rows()
 
-        by_interval: dict[str, Any] = {}
-        for iv in SUPPORTED_INTERVALS:
-            iv_rows = [r for r in rows if r["interval"] == iv]
-            by_interval[iv] = {
-                **_summarize_rows(iv_rows),
-                "by_direction": {
-                    "CALL": _summarize_rows([r for r in iv_rows if r["direction"] == "CALL"]),
-                    "PUT": _summarize_rows([r for r in iv_rows if r["direction"] == "PUT"]),
-                },
-            }
+        unfiltered = _build_scoreboard(rows)
+        level1_filtered = _build_scoreboard(rows, require_anti_loss_allowed=True)
+        htf_selective = _build_scoreboard(
+            rows,
+            require_anti_loss_allowed=True,
+            require_htf_aligned=True,
+        )
 
-        by_direction = {
-            "CALL": _summarize_rows([r for r in rows if r["direction"] == "CALL"]),
-            "PUT": _summarize_rows([r for r in rows if r["direction"] == "PUT"]),
-        }
+        veto_counts: dict[str, int] = {reason: 0 for reason in ALL_VETO_REASONS}
+        for r in rows:
+            vr = _row_str_or_none(r, "anti_loss_veto_reason")
+            if vr:
+                veto_counts[vr] = veto_counts.get(vr, 0) + 1
 
         symbols = sorted({str(r["symbol"]) for r in rows})
         by_symbol: dict[str, Any] = {}
         for sym in symbols:
             sym_rows = [r for r in rows if r["symbol"] == sym]
             by_symbol[sym] = {
-                **_summarize_rows(sym_rows),
+                "overall": _summarize_rows(sym_rows),
+                "level1_filtered": _summarize_rows(sym_rows, require_anti_loss_allowed=True),
+                "htf_selective": _summarize_rows(
+                    sym_rows,
+                    require_anti_loss_allowed=True,
+                    require_htf_aligned=True,
+                ),
                 "by_interval": {
                     iv: _summarize_rows([r for r in sym_rows if r["interval"] == iv])
                     for iv in SUPPORTED_INTERVALS
                 },
-                "by_direction": {
-                    "CALL": _summarize_rows([r for r in sym_rows if r["direction"] == "CALL"]),
-                    "PUT": _summarize_rows([r for r in sym_rows if r["direction"] == "PUT"]),
-                },
             }
 
-        recent: list[dict[str, Any]] = []
-        for r in rows[: max(1, min(int(limit_recent), 200))]:
-            recent.append(
-                {
-                    "symbol": r["symbol"],
-                    "domain": r["domain"],
-                    "interval": r["interval"],
-                    "basis_open_time_ms": r["basis_open_time_ms"],
-                    "target_open_time_ms": r["target_open_time_ms"],
-                    "direction": r["direction"],
-                    "p_up": r["p_up"],
-                    "confidence": r["confidence"],
-                    "tau": r["tau"],
-                    "trained_samples": r["trained_samples"],
-                    "reason": r["reason"],
-                    "close_price_t": r["close_price_t"],
-                    "next_open_price": r["next_open_price"],
-                    "exit_close_price": r["exit_close_price"],
-                    "observed_slippage_bps": r["observed_slippage_bps"],
-                    "outcome_close_to_close": r["outcome_close_to_close"],
-                    "hit_close_to_close": r["hit_close_to_close"],
-                    "outcome_open_to_close": r["outcome_open_to_close"],
-                    "hit_open_to_close": r["hit_open_to_close"],
-                    "created_at_ms": r["created_at_ms"],
-                    "settled_at_ms": r["settled_at_ms"],
-                }
-            )
+        recent = [
+            {
+                "id": int(r["id"]),
+                "symbol": str(r["symbol"]),
+                "domain": str(r["domain"]),
+                "interval": str(r["interval"]),
+                "basis_open_time_ms": int(r["basis_open_time_ms"]),
+                "target_open_time_ms": int(r["target_open_time_ms"]),
+                "direction": str(r["direction"]),
+                "p_up": float(r["p_up"]),
+                "confidence": float(r["confidence"]),
+                "tau": float(r["tau"]),
+                "trained_samples": int(r["trained_samples"]),
+                "reason": str(r["reason"]),
+                "anti_loss_allowed": bool(_row_int(r, "anti_loss_allowed", 1)),
+                "anti_loss_veto_reason": _row_str_or_none(r, "anti_loss_veto_reason"),
+                "htf_trend_aligned": bool(_row_int(r, "htf_trend_aligned", 0)),
+                "close_price_t": float(r["close_price_t"]),
+                "next_open_price": float(r["next_open_price"]) if r["next_open_price"] is not None else None,
+                "exit_close_price": float(r["exit_close_price"]) if r["exit_close_price"] is not None else None,
+                "observed_slippage_bps": (
+                    float(r["observed_slippage_bps"]) if r["observed_slippage_bps"] is not None else None
+                ),
+                "outcome_close_to_close": r["outcome_close_to_close"],
+                "hit_close_to_close": r["hit_close_to_close"],
+                "outcome_open_to_close": r["outcome_open_to_close"],
+                "hit_open_to_close": r["hit_open_to_close"],
+                "settled_at_ms": r["settled_at_ms"],
+            }
+            for r in rows[: max(0, int(limit_recent))]
+        ]
 
         return {
             **SHADOW_GUARDRAILS,
@@ -710,49 +1040,96 @@ class ChartExhaustionShadowTracker:
             "min_train_bars": self.min_train_bars,
             "feature_count": len(FEATURE_NAMES),
             "feature_names": list(FEATURE_NAMES),
+            "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+            "anti_loss_policy": {
+                "level1_enabled": ANTI_LOSS_LEVEL1_ENABLED,
+                "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+                "level2_rejection_reason": ANTI_LOSS_LEVEL2_REJECTION_REASON,
+                "rules": {
+                    "1m": [VETO_SHORT_AMPLITUDE_LT_6BP, VETO_TAKER_ALIGNED_BREAKOUT],
+                    "15m": [VETO_TRENDING_ER_VR_REGIME, VETO_LOSS_CLUSTER_COOLDOWN],
+                },
+                "thresholds": {
+                    "1m_min_atr_bps": MIN_ATR_BPS_1M,
+                    "1m_breakout_taker_aligned_min": BREAKOUT_TAKER_ALIGNED_MIN,
+                    "1m_breakout_body_ratio_min": BREAKOUT_BODY_RATIO_MIN,
+                    "15m_trending_er14_min": TRENDING_ER14_MIN,
+                    "15m_trending_vr4_min": TRENDING_VR4_MIN,
+                    "15m_loss_cluster_consec_min": LOSS_CLUSTER_CONSEC_MIN,
+                },
+                "selective_tag": "htf_trend_aligned",
+            },
             "total_rows": len(rows),
-            "overall": _summarize_rows(rows),
-            "by_interval": by_interval,
-            "by_direction": by_direction,
+            "overall": unfiltered["overall"],
+            "by_interval": unfiltered["by_interval"],
+            "by_direction": {
+                "CALL": _summarize_rows([r for r in rows if r["direction"] == "CALL"]),
+                "PUT": _summarize_rows([r for r in rows if r["direction"] == "PUT"]),
+            },
+            "unfiltered_scoreboard": unfiltered,
+            "level1_filtered_scoreboard": level1_filtered,
+            "htf_selective_scoreboard": htf_selective,
+            "anti_loss_veto_counts_by_reason": veto_counts,
             "by_symbol": by_symbol,
             "recent_signals": recent,
         }
 
     def compact_summary(self) -> dict[str, Any]:
-        """Compact summary embedded in /api/shadow/status without breaking existing contracts."""
-        rows = self._fetch_all_rows()
-        overall = _summarize_rows(rows)
-        by_iv: dict[str, Any] = {}
-        for iv in SUPPORTED_INTERVALS:
-            iv_rows = [r for r in rows if r["interval"] == iv]
-            iv_sum = _summarize_rows(iv_rows)
-            call_sum = _summarize_rows([r for r in iv_rows if r["direction"] == "CALL"])
-            put_sum = _summarize_rows([r for r in iv_rows if r["direction"] == "PUT"])
-            by_iv[iv] = {
-                "n": iv_sum["n"],
-                "hit_rate": iv_sum["hit_rate"],
-                "wilson_lcb_95": iv_sum["wilson_lcb_95"],
-                "ev_85": iv_sum["ev_85"],
-                "ev_88": iv_sum["ev_88"],
-                "open_to_close_hit_rate": iv_sum["open_to_close_hit_rate"],
-                "avg_observed_slippage_bps": iv_sum["avg_observed_slippage_bps"],
-                "CALL": {"n": call_sum["n"], "hit_rate": call_sum["hit_rate"]},
-                "PUT": {"n": put_sum["n"], "hit_rate": put_sum["hit_rate"]},
-            }
+        """Compact summary embedded into GET /api/shadow/status."""
+        st = self.status(limit_recent=0)
+        ov = st["overall"]
+        l1 = st["level1_filtered_scoreboard"]["overall"]
+        htf = st["htf_selective_scoreboard"]["overall"]
         return {
             "status": STATUS_LABEL,
-            "module": "chart_exhaustion_logit_shadow",
-            "supported_intervals": list(SUPPORTED_INTERVALS),
-            "tau": self.tau,
-            "n": overall["n"],
-            "hit_rate": overall["hit_rate"],
-            "wilson_lcb_95": overall["wilson_lcb_95"],
-            "ev_85": overall["ev_85"],
-            "ev_88": overall["ev_88"],
-            "avg_observed_slippage_bps": overall["avg_observed_slippage_bps"],
-            "pending": overall["pending"],
-            "abstained": overall["abstained"],
-            "by_interval": by_iv,
+            "module": st["module"],
+            "supported_intervals": st["supported_intervals"],
+            "tau": st["tau"],
+            "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
+            "n": ov["n"],
+            "hit_rate": ov["hit_rate"],
+            "wilson_lcb_95": ov["wilson_lcb_95"],
+            "ev_85": ov["ev_85"],
+            "ev_88": ov["ev_88"],
+            "avg_observed_slippage_bps": ov["avg_observed_slippage_bps"],
+            "pending": ov["pending"],
+            "abstained": ov["abstained"],
+            "level1_filtered": {
+                "n": l1["n"],
+                "hit_rate": l1["hit_rate"],
+                "wilson_lcb_95": l1["wilson_lcb_95"],
+                "ev_85": l1["ev_85"],
+                "vetoed": l1["vetoed"],
+            },
+            "htf_selective": {
+                "n": htf["n"],
+                "hit_rate": htf["hit_rate"],
+                "wilson_lcb_95": htf["wilson_lcb_95"],
+                "ev_85": htf["ev_85"],
+            },
+            "anti_loss_veto_counts_by_reason": st["anti_loss_veto_counts_by_reason"],
+            "by_interval": {
+                iv: {
+                    "n": st["by_interval"][iv]["n"],
+                    "hit_rate": st["by_interval"][iv]["hit_rate"],
+                    "wilson_lcb_95": st["by_interval"][iv]["wilson_lcb_95"],
+                    "ev_85": st["by_interval"][iv]["ev_85"],
+                    "ev_88": st["by_interval"][iv]["ev_88"],
+                    "open_to_close_hit_rate": st["by_interval"][iv]["open_to_close_hit_rate"],
+                    "avg_observed_slippage_bps": st["by_interval"][iv]["avg_observed_slippage_bps"],
+                    "CALL": {
+                        "n": st["by_interval"][iv]["by_direction"]["CALL"]["n"],
+                        "hit_rate": st["by_interval"][iv]["by_direction"]["CALL"]["hit_rate"],
+                    },
+                    "PUT": {
+                        "n": st["by_interval"][iv]["by_direction"]["PUT"]["n"],
+                        "hit_rate": st["by_interval"][iv]["by_direction"]["PUT"]["hit_rate"],
+                    },
+                }
+                for iv in SUPPORTED_INTERVALS
+            },
             "DECISION": DECISION,
             "REAL_ORDERS": REAL_ORDERS,
         }
+
+    summary = compact_summary

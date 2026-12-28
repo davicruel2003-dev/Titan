@@ -16,6 +16,8 @@ REAL_ORDERS=0 | DECISION=AGUARDAR | MARTINGALE=1.0x_HARD_BLOCKED | custo R$ 0
 from __future__ import annotations
 
 import math
+import sqlite3
+from pathlib import Path
 import re
 import time
 from typing import Any
@@ -276,7 +278,330 @@ def parse_limit(limit: Any) -> int | None:
     return None if limit == 0 else limit
 
 
-def rank_open_assets(hub, limit: Any = None, *, alias_top_one: bool = False) -> dict[str, Any]:
+
+SHADOW_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT")
+SHADOW_INTERVALS: tuple[str, ...] = ("1m", "5m", "15m")
+SHADOW_PAYOUT_85 = 0.85
+SHADOW_PAYOUT_88 = 0.88
+SHADOW_BREAKEVEN_85 = 1.0 / (1.0 + SHADOW_PAYOUT_85)  # 0.54054054...
+SHADOW_TARGET_HIT_RATE = 0.58
+SHADOW_TARGET_LCB_95 = 0.58
+SHADOW_MIN_OUTCOMES = 20
+
+
+def _ro_table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
+def _ro_table_columns(conn: sqlite3.Connection, name: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({name})").fetchall()}
+
+
+def _empty_shadow_opportunities(min_outcomes: int = SHADOW_MIN_OUTCOMES) -> dict[str, Any]:
+    return {
+        "mode": "READ_ONLY_SCANNER",
+        "source": "shadow_learning.db",
+        "decision": "AGUARDAR",
+        "real_orders": 0,
+        "martingale": "1.0x_HARD_BLOCKED",
+        "breakeven_hit_rate_85": round(SHADOW_BREAKEVEN_85, 6),
+        "target_hit_rate": SHADOW_TARGET_HIT_RATE,
+        "target_wilson_lcb_95": SHADOW_TARGET_LCB_95,
+        "min_settled_outcomes": int(min_outcomes),
+        "symbols_scanned": [],
+        "intervals_scanned": list(SHADOW_INTERVALS),
+        "total_combinations_evaluated": 0,
+        "qualified_count": 0,
+        "target_58_count": 0,
+        "lcb_58_count": 0,
+        "qualified_opportunities": [],
+        "all_ranked_opportunities": [],
+        "top_opportunity": None,
+    }
+
+
+def scan_shadow_opportunities(
+    shadow_db_path: str | Path | None,
+    *,
+    min_outcomes: int = SHADOW_MIN_OUTCOMES,
+) -> dict[str, Any]:
+    """
+    Leitura estritamente somente-leitura (mode=ro) do shadow_learning.db para ranquear
+    combinacoes reais (symbol, interval, direction CALL/PUT) em 1m/5m/15m por:
+    wilson_lcb_95, ev_85 (breakeven 54,05%), meta 58%, contexto de microestrutura
+    (OBI/CVD/spread) e status do chart_exhaustion_shadow (com Freio Anti-Loss Nivel 1).
+    """
+    empty = _empty_shadow_opportunities(min_outcomes=min_outcomes)
+    if shadow_db_path is None:
+        return empty
+    db_path = Path(shadow_db_path)
+    if not db_path.is_file():
+        return empty
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return empty
+
+    try:
+        if not _ro_table_exists(conn, "shadow_predictions"):
+            return empty
+
+        # 1. Aggregated settled outcomes per (symbol, interval, direction)
+        pred_rows = conn.execute(
+            """SELECT symbol, interval, prediction,
+                      COUNT(*) AS n,
+                      SUM(CASE WHEN hit = 1 THEN 1 ELSE 0 END) AS hits
+               FROM shadow_predictions
+               WHERE scored_at_ms IS NOT NULL
+                 AND hit IS NOT NULL
+                 AND prediction IN ('SHADOW_UP', 'SHADOW_DOWN')
+                 AND interval IN ('1m', '5m', '15m')
+               GROUP BY symbol, interval, prediction"""
+        ).fetchall()
+
+        # 2. Latest microstructure snapshot per symbol (if table exists)
+        micro_by_sym: dict[str, dict[str, Any]] = {}
+        if _ro_table_exists(conn, "microstructure_snapshots"):
+            for r in conn.execute(
+                """SELECT m.symbol, m.captured_at_ms, m.obi_l1, m.obi_l5, m.spread_bps,
+                          m.cvd_60s, m.cvd_300s, m.aggressor_imbalance_60s
+                   FROM microstructure_snapshots m
+                   INNER JOIN (
+                       SELECT symbol, MAX(captured_at_ms) AS max_ts
+                       FROM microstructure_snapshots
+                       GROUP BY symbol
+                   ) latest
+                   ON m.symbol = latest.symbol AND m.captured_at_ms = latest.max_ts"""
+            ).fetchall():
+                micro_by_sym[str(r["symbol"])] = {
+                    "available": True,
+                    "captured_at_ms": int(r["captured_at_ms"]),
+                    "obi_l1": None if r["obi_l1"] is None else round(float(r["obi_l1"]), 6),
+                    "obi_l5": None if r["obi_l5"] is None else round(float(r["obi_l5"]), 6),
+                    "spread_bps": None if r["spread_bps"] is None else round(float(r["spread_bps"]), 4),
+                    "cvd_60s": None if r["cvd_60s"] is None else round(float(r["cvd_60s"]), 6),
+                    "cvd_300s": None if r["cvd_300s"] is None else round(float(r["cvd_300s"]), 6),
+                    "aggressor_imbalance_60s": (
+                        None if r["aggressor_imbalance_60s"] is None else round(float(r["aggressor_imbalance_60s"]), 6)
+                    ),
+                }
+
+        # 3. Chart exhaustion shadow Level 1 status per (symbol, interval, direction)
+        ces_stats: dict[tuple[str, str, str], dict[str, Any]] = {}
+        ces_latest: dict[tuple[str, str], dict[str, Any]] = {}
+        if _ro_table_exists(conn, "chart_exhaustion_shadow_signals"):
+            cols = _ro_table_columns(conn, "chart_exhaustion_shadow_signals")
+            has_al = {"anti_loss_allowed", "anti_loss_veto_reason", "htf_trend_aligned"}.issubset(cols)
+            al_filter = "AND anti_loss_allowed = 1" if has_al else ""
+            for r in conn.execute(
+                f"""SELECT symbol, interval, direction,
+                           COUNT(*) AS n,
+                           SUM(CASE WHEN hit_close_to_close = 1 THEN 1 ELSE 0 END) AS hits
+                    FROM chart_exhaustion_shadow_signals
+                    WHERE settled_at_ms IS NOT NULL
+                      AND hit_close_to_close IS NOT NULL
+                      AND direction IN ('CALL', 'PUT')
+                      {al_filter}
+                    GROUP BY symbol, interval, direction"""
+            ).fetchall():
+                cn = int(r["n"])
+                ch = int(r["hits"])
+                chr_val = (ch / cn) if cn > 0 else None
+                clcb = _wilson_lower(ch, cn) if cn > 0 else None
+                cev85 = (chr_val * SHADOW_PAYOUT_85 - (1.0 - chr_val)) if chr_val is not None else None
+                ces_stats[(str(r["symbol"]), str(r["interval"]), str(r["direction"]))] = {
+                    "level1_n": cn,
+                    "level1_hits": ch,
+                    "level1_hit_rate": round(chr_val, 6) if chr_val is not None else None,
+                    "level1_wilson_lcb_95": round(clcb, 6) if clcb is not None else None,
+                    "level1_ev_85": round(cev85, 6) if cev85 is not None else None,
+                }
+
+            sel_al = "anti_loss_allowed, anti_loss_veto_reason, htf_trend_aligned" if has_al else "1 AS anti_loss_allowed, NULL AS anti_loss_veto_reason, 0 AS htf_trend_aligned"
+            for r in conn.execute(
+                f"""SELECT s.symbol, s.interval, s.direction, s.basis_open_time_ms, {sel_al}
+                    FROM chart_exhaustion_shadow_signals s
+                    INNER JOIN (
+                        SELECT symbol, interval, MAX(basis_open_time_ms) AS max_t
+                        FROM chart_exhaustion_shadow_signals
+                        GROUP BY symbol, interval
+                    ) latest
+                    ON s.symbol = latest.symbol AND s.interval = latest.interval AND s.basis_open_time_ms = latest.max_t"""
+            ).fetchall():
+                ces_latest[(str(r["symbol"]), str(r["interval"]))] = {
+                    "latest_direction": str(r["direction"]),
+                    "anti_loss_allowed": bool(int(r["anti_loss_allowed"])) if r["anti_loss_allowed"] is not None else True,
+                    "anti_loss_veto_reason": r["anti_loss_veto_reason"],
+                    "htf_trend_aligned": bool(int(r["htf_trend_aligned"])) if r["htf_trend_aligned"] is not None else False,
+                    "level2_inversion_enabled": False,
+                }
+
+        all_items: list[dict[str, Any]] = []
+        symbols_seen: set[str] = set()
+
+        for r in pred_rows:
+            sym = str(r["symbol"])
+            iv = str(r["interval"])
+            direction = "CALL" if str(r["prediction"]) == "SHADOW_UP" else "PUT"
+            n = int(r["n"])
+            hits = int(r["hits"])
+            losses = n - hits
+            if n <= 0:
+                continue
+            symbols_seen.add(sym)
+
+            hr = hits / n
+            lcb = _wilson_lower(hits, n) or 0.0
+            ev85 = hr * SHADOW_PAYOUT_85 - (1.0 - hr)
+            ev88 = hr * SHADOW_PAYOUT_88 - (1.0 - hr)
+
+            above_be = hr >= SHADOW_BREAKEVEN_85
+            meets_58 = hr >= SHADOW_TARGET_HIT_RATE
+            meets_lcb_58 = lcb >= SHADOW_TARGET_LCB_95
+            qualified = (n >= min_outcomes) and above_be
+
+            disq: list[str] = []
+            if n < min_outcomes:
+                disq.append("INSUFFICIENT_SETTLED_OUTCOMES")
+            if not above_be:
+                disq.append("BELOW_BREAKEVEN_85")
+
+            micro = micro_by_sym.get(sym) or {
+                "available": False,
+                "captured_at_ms": None,
+                "obi_l1": None,
+                "obi_l5": None,
+                "spread_bps": None,
+                "cvd_60s": None,
+                "cvd_300s": None,
+                "aggressor_imbalance_60s": None,
+            }
+
+            ces_supported = iv in ("1m", "15m")
+            ces_s = ces_stats.get((sym, iv, direction), {})
+            ces_l = ces_latest.get((sym, iv), {})
+            ces_info = {
+                "supported": ces_supported,
+                "level2_inversion_enabled": False,
+                "latest_direction": ces_l.get("latest_direction"),
+                "anti_loss_allowed": ces_l.get("anti_loss_allowed"),
+                "anti_loss_veto_reason": ces_l.get("anti_loss_veto_reason"),
+                "htf_trend_aligned": ces_l.get("htf_trend_aligned"),
+                "level1_n": ces_s.get("level1_n", 0),
+                "level1_hit_rate": ces_s.get("level1_hit_rate"),
+                "level1_wilson_lcb_95": ces_s.get("level1_wilson_lcb_95"),
+                "level1_ev_85": ces_s.get("level1_ev_85"),
+            }
+
+            # Composite score: Wilson LCB 95% + EV@85% + microstructure tightness/alignment + Level 1 chart exhaustion
+            ev_norm = max(0.0, min(1.0, (ev85 + 1.0) / (1.0 + SHADOW_PAYOUT_85)))
+            micro_bonus = 0.0
+            if micro["available"]:
+                sp = micro["spread_bps"]
+                if sp is not None and sp <= 5.0:
+                    micro_bonus += 0.03
+                obi = micro["obi_l5"]
+                if obi is not None:
+                    aligned = (obi > 0.10) if direction == "CALL" else (obi < -0.10)
+                    if aligned:
+                        micro_bonus += 0.02
+
+            ces_bonus = 0.0
+            if ces_supported:
+                if ces_info["level1_wilson_lcb_95"] is not None:
+                    ces_bonus += 0.05 * float(ces_info["level1_wilson_lcb_95"])
+                if ces_info["latest_direction"] == direction and ces_info["anti_loss_allowed"] is False:
+                    ces_bonus -= 0.05
+
+            rank_score = round(0.60 * lcb + 0.30 * ev_norm + micro_bonus + ces_bonus, 6)
+
+            all_items.append(
+                {
+                    "symbol": sym,
+                    "interval": iv,
+                    "direction": direction,
+                    "source": "shadow_learning.db",
+                    "settled_outcomes": n,
+                    "wins": hits,
+                    "losses": losses,
+                    "hit_rate": round(hr, 6),
+                    "wilson_lcb_95": round(lcb, 6),
+                    "calibrated_assertiveness": round(lcb, 6),
+                    "ev_85": round(ev85, 6),
+                    "ev_88": round(ev88, 6),
+                    "advantage_ev": round(ev85, 6),
+                    "above_breakeven_85": above_be,
+                    "meets_target_58": meets_58,
+                    "meets_lcb_58": meets_lcb_58,
+                    "qualified": qualified,
+                    "disqualify_reasons": disq,
+                    "score": rank_score,
+                    "microstructure": micro,
+                    "chart_exhaustion_shadow": ces_info,
+                }
+            )
+
+        all_items.sort(
+            key=lambda it: (
+                0 if it["qualified"] else 1,
+                -(it["score"] or 0.0),
+                -(it["wilson_lcb_95"] or 0.0),
+                -(it["ev_85"] or -9.0),
+                -it["settled_outcomes"],
+                it["symbol"],
+                it["interval"],
+                it["direction"],
+            )
+        )
+        for idx, it in enumerate(all_items, start=1):
+            it["rank"] = idx
+
+        qualified_items = [it for it in all_items if it["qualified"]]
+        for idx, it in enumerate(qualified_items, start=1):
+            it["qualified_rank"] = idx
+
+        ordered_syms = [s for s in SHADOW_SYMBOLS if s in symbols_seen] + sorted(
+            s for s in symbols_seen if s not in SHADOW_SYMBOLS
+        )
+        return {
+            "mode": "READ_ONLY_SCANNER",
+            "source": "shadow_learning.db",
+            "decision": "AGUARDAR",
+            "real_orders": 0,
+            "martingale": "1.0x_HARD_BLOCKED",
+            "breakeven_hit_rate_85": round(SHADOW_BREAKEVEN_85, 6),
+            "target_hit_rate": SHADOW_TARGET_HIT_RATE,
+            "target_wilson_lcb_95": SHADOW_TARGET_LCB_95,
+            "min_settled_outcomes": int(min_outcomes),
+            "symbols_scanned": ordered_syms,
+            "intervals_scanned": list(SHADOW_INTERVALS),
+            "total_combinations_evaluated": len(all_items),
+            "qualified_count": len(qualified_items),
+            "target_58_count": sum(1 for it in qualified_items if it["meets_target_58"]),
+            "lcb_58_count": sum(1 for it in qualified_items if it["meets_lcb_58"]),
+            "qualified_opportunities": qualified_items,
+            "all_ranked_opportunities": all_items,
+            "top_opportunity": qualified_items[0] if qualified_items else None,
+        }
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def rank_open_assets(
+    hub,
+    limit: Any = None,
+    *,
+    alias_top_one: bool = False,
+    shadow_db_path: str | Path | None = None,
+) -> dict[str, Any]:
     """Passagem única: 3 consultas agregadas, agrupamento por símbolo canônico, ordenação."""
     t0 = time.perf_counter()
     n_limit = 1 if alias_top_one else parse_limit(limit)
@@ -395,28 +720,60 @@ def rank_open_assets(hub, limit: Any = None, *, alias_top_one: bool = False) -> 
     for i, it in enumerate(unique_qualified, start=1):
         it["rank"] = i
 
-    selected = unique_qualified if n_limit is None else unique_qualified[:n_limit]
-    has = bool(unique_qualified)
+    resolved_shadow_path: Path | None = None
+    if shadow_db_path is not None:
+        resolved_shadow_path = Path(shadow_db_path)
+    elif getattr(store, "path", None) is not None:
+        candidate = Path(store.path).parent / "shadow_learning.db"
+        if candidate.is_file():
+            resolved_shadow_path = candidate
+
+    shadow_scan = scan_shadow_opportunities(resolved_shadow_path)
+
+    shadow_fallback_active = False
+    effective_qualified = unique_qualified
+    selection_status = "QUALIFIED" if unique_qualified else "NO_QUALIFIED_OPEN_ASSET"
+    reason: str | None = None if unique_qualified else "NO_QUALIFIED_OPEN_ASSET"
+    total_scanned = len(open_assets)
+
+    if not unique_qualified and shadow_scan["qualified_count"] > 0:
+        shadow_fallback_active = True
+        effective_qualified = list(shadow_scan["qualified_opportunities"])
+        selection_status = "QUALIFIED_SHADOW_FALLBACK"
+        reason = None
+        total_scanned = max(len(open_assets), len(shadow_scan["symbols_scanned"]))
+
+    selected = effective_qualified if n_limit is None else effective_qualified[:n_limit]
     payload = {
         "ok": True,
         "mode": "READ_ONLY_SCANNER",
         "limit": "all" if n_limit is None else n_limit,
         "total_assets_known": len(universe),
-        "total_assets_scanned": len(open_assets),
+        "total_assets_scanned": total_scanned,
         "excluded_closed_assets": excluded_closed,
         "excluded_closed_count": len(excluded_closed),
-        "qualified_count": len(unique_qualified),
-        "qualified_assets": unique_qualified,
+        "qualified_count": len(effective_qualified),
+        "qualified_assets": effective_qualified,
         "selected_count": len(selected),
         "selected_assets": selected,
         "selected_asset": selected[0] if (alias_top_one and selected) else (None if alias_top_one else (selected[0] if selected else None)),
-        "selection_status": "QUALIFIED" if has else "NO_QUALIFIED_OPEN_ASSET",
-        "reason": None if has else "NO_QUALIFIED_OPEN_ASSET",
+        "selection_status": selection_status,
+        "reason": reason,
+        "shadow_fallback_active": shadow_fallback_active,
+        "shadow_opportunities": shadow_scan,
         "decision": "AGUARDAR",
         "real_orders": 0,
         "martingale": "1.0x_HARD_BLOCKED",
-        "thresholds": {"min_candles": MIN_CANDLES, "min_settled_outcomes": MIN_OUTCOMES, "min_hit_rate": MIN_HIT_RATE},
-        "ranking_basis": "wilson95_lower(hit_rate) + vantagem/EV + coerência de regime + alinhamento do motor vencedor",
+        "thresholds": {
+            "min_candles": MIN_CANDLES,
+            "min_settled_outcomes": MIN_OUTCOMES,
+            "min_hit_rate": MIN_HIT_RATE,
+            "shadow_breakeven_85": round(SHADOW_BREAKEVEN_85, 6),
+            "shadow_target_hit_rate": SHADOW_TARGET_HIT_RATE,
+            "shadow_target_wilson_lcb_95": SHADOW_TARGET_LCB_95,
+            "shadow_min_settled_outcomes": SHADOW_MIN_OUTCOMES,
+        },
+        "ranking_basis": "wilson95_lower(hit_rate) + vantagem/EV + coerência de regime + alinhamento do motor vencedor + shadow_learning(1m/5m/15m CALL/PUT)",
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
     }
     if not alias_top_one:
