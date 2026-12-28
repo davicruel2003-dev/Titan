@@ -188,11 +188,17 @@ def build_ultron_router() -> APIRouter:
 
     @router.get("/model-research")
     def ultron_model_research(request: Request, symbol: str | None = None, interval: str = "1m"):
-        return _svc(request).research.get_overview(
+        from .all_assets_scanner import rank_open_assets
+
+        payload = dict(_svc(request).research.get_overview(
             hub=_hub(request),
             symbol=_sym(request, symbol),
             interval=interval,
-        )
+        ))
+        hub = _hub(request)
+        if hub is not None:
+            payload["top_ranked"] = rank_open_assets(hub, "all")
+        return payload
 
     @router.post("/model-research/run")
     def ultron_model_research_run(body: UltronResearchRunBody, request: Request):

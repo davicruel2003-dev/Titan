@@ -1693,6 +1693,66 @@ def is_security_locks_query(text: str) -> bool:
     return any(p.search(norm) for p in _LOCKS_PATTERNS)
 
 
+
+_RANK_WORDS = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6,
+               "sete": 7, "oito": 8, "nove": 9, "dez": 10}
+
+
+def parse_asset_ranking_query(text: str) -> dict[str, Any] | None:
+    """Detecta consultas de ranking de ativos: devolve {"limit": int|None} (None = todos) ou None."""
+    norm = _normalize_pt(text)
+    if not norm:
+        return None
+    if re.search(r"\b(?:pesquise|pesquisar|procure|buscar|busque|wikipedia|google|noticias|noticia)\b", norm):
+        return None
+    m = re.search(
+        r"\boperar\s+(?:em|com|nos|nas)?\s*(\d{1,3}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|todos|todas)\s+(?:os\s+|as\s+)?ativos\b",
+        norm,
+    )
+    if m:
+        tok = m.group(1)
+        if tok in ("todos", "todas"):
+            return {"limit": None}
+        return {"limit": int(tok) if tok.isdigit() else _RANK_WORDS[tok]}
+    if re.search(r"\bativos\b", norm) and re.search(
+        r"\b(?:assertividade|assertivos|assertivo|melhores|melhor taxa|maior taxa|ranking|top)\b", norm
+    ):
+        if re.search(r"\btodos os ativos\b", norm):
+            return {"limit": None}
+        m2 = re.search(r"\b(?:top|melhores)\s+(\d{1,3})\s+ativos\b", norm)
+        if m2 and not re.search(r"\bquantos\b", norm):
+            return {"limit": int(m2.group(1))}
+        return {"limit": None}
+    return None
+
+
+def format_asset_ranking_reply(rank: dict[str, Any], limit: int | None) -> str:
+    scanned = rank.get("total_assets_scanned", 0)
+    closed = rank.get("excluded_closed_count", 0)
+    q = rank.get("qualified_count", 0)
+    if not q:
+        return (
+            f"Varri {scanned} ativo(s) aberto(s) com dados no TITAN ({closed} fechado(s) excluído(s)) e nenhum atingiu "
+            "a amostra mínima de candles reais e resultados liquidados para medir assertividade calibrada. "
+            "Por isso não há ativo selecionado: decisão AGUARDAR, REAL_ORDERS=0. Não vou inventar um vencedor sem dados."
+        )
+    sel = rank.get("selected_assets") or []
+    label = "todos os qualificados" if limit is None else f"top {limit}"
+    parts = []
+    for it in sel:
+        hit = it.get("hit_rate") or 0.0
+        cal = it.get("calibrated_assertiveness") or 0.0
+        parts.append(
+            f"{it['rank']}. {it['symbol']} (acerto {hit * 100:.1f}%, calibrada {cal * 100:.1f}%, "
+            f"EV {it.get('advantage_ev')}, regime {it.get('regime') or 'n/d'})"
+        )
+    return (
+        f"Varri {scanned} ativo(s) aberto(s) ({closed} fechado(s) excluído(s)); {q} qualificado(s). "
+        f"Seleção {label}: " + "; ".join(parts) + ". "
+        "Isto é somente leitura/observação: decisão operacional continua AGUARDAR e REAL_ORDERS=0."
+    )
+
+
 _NUM = r"(\d+(?:[.,]\d+)?)"
 _MATH_PREFIX = r"(?:(?:quanto|qual) (?:e|eh|da|seria|vale|resulta)\s+|calcule\s+|calcula\s+|calcular\s+|resultado de\s+)?"
 
@@ -1922,6 +1982,16 @@ class UltronOrchestrator:
                 "do TITAN e acompanhar a Pesquisa de Modelos. Trabalho sempre com as travas de segurança ativas: "
                 "REAL_ORDERS=0 e decisão operacional em AGUARDAR. Como posso ajudar?"
             )
+        elif (rank_q := parse_asset_ranking_query(clean)) is not None:
+            intent = "asset_ranking_top_n"
+            tools_used.append("titan_all_assets_top_ranked")
+            from .all_assets_scanner import rank_open_assets
+
+            if hub is not None:
+                rank = rank_open_assets(hub, rank_q["limit"])
+                reply = format_asset_ranking_reply(rank, rank_q["limit"])
+            else:
+                reply = "O scanner de ativos não está disponível agora. Decisão AGUARDAR, REAL_ORDERS=0."
         elif is_security_locks_query(clean):
             intent = "security_locks"
             tools_used.append("ultron_governance_locks")
