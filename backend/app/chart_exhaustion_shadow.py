@@ -23,6 +23,10 @@ from __future__ import annotations
 
 import math
 import sqlite3
+try:
+    import numpy as _np
+except Exception:  # pragma: no cover - pure-Python fallback
+    _np = None
 import threading
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -69,6 +73,28 @@ LOSS_CLUSTER_CONSEC_MIN = 2
 # GB-176: causal 1m open-gap lock (max open gap over the last 5 closed bars)
 ANTILOSS_1M_MAX_OPEN_GAP_5BAR_BPS = 2.0
 
+# GB-185: Strictly causal Dual-Consensus 1m direction & timing engine (OOS validated)
+SHADOW_SYSTEM_VERSION = "v2.0-dual-consensus-1m"
+DUAL_CONSENSUS_TAU_C2C = 0.65
+DUAL_CONSENSUS_TAU_O2C = 0.60
+DUAL_CONSENSUS_L2 = 120.0
+DUAL_CONSENSUS_STEPS = 200
+DUAL_CONSENSUS_EXTRA_FEATURES: tuple[str, ...] = (
+    "taker_imb",
+    "taker_imb_3",
+    "vol_log_ratio",
+    "close_pos",
+    "wick_asym",
+    "z_ret_2",
+    "z_ret_3",
+    "z_ret_accel",
+    "z_body",
+    "z_gap",
+    "body_x_zret",
+    "taker_div",
+    "vol_x_zret",
+)
+
 SHADOW_GUARDRAILS: dict[str, Any] = {
     "shadow_only": True,
     "status": STATUS_LABEL,
@@ -99,6 +125,7 @@ FEATURE_NAMES: tuple[str, ...] = (
     "adx14",
     "dist_vwap20",
 )
+DUAL_CONSENSUS_FEATURE_NAMES: tuple[str, ...] = FEATURE_NAMES + DUAL_CONSENSUS_EXTRA_FEATURES
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS chart_exhaustion_shadow_signals (
@@ -139,6 +166,13 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("anti_loss_veto_reason", "TEXT"),
     ("anti_loss_allowed", "INTEGER NOT NULL DEFAULT 1"),
     ("htf_trend_aligned", "INTEGER NOT NULL DEFAULT 0"),
+    ("dual_consensus_direction", "TEXT"),
+    ("dual_consensus_aligned", "INTEGER NOT NULL DEFAULT 0"),
+    ("dual_consensus_p_up_c2c", "REAL"),
+    ("dual_consensus_p_up_o2c", "REAL"),
+    ("dual_consensus_hit_c2c", "INTEGER"),
+    ("dual_consensus_hit_o2c", "INTEGER"),
+    ("system_version", "TEXT"),
 )
 
 
@@ -379,6 +413,101 @@ def compute_causal_anti_loss_diagnostics(candles: Sequence[dict[str, Any]]) -> l
     return diags
 
 
+def compute_causal_dual_consensus_features(
+    candles: Sequence[dict[str, Any]],
+    *,
+    base_feats: Sequence[dict[str, float]] | None = None,
+    base_diags: Sequence[dict[str, float | None]] | None = None,
+) -> list[dict[str, float]]:
+    """
+    Compute 30 strictly causal OHLCV + microstructure/timing features for Dual-Consensus.
+    Every feature at index t depends ONLY on candles[0..t] (zero lookahead).
+    Gracefully falls back to neutral taker_imb=0.0 when taker_buy_base_vol is absent.
+    """
+    n = len(candles)
+    if n == 0:
+        return []
+    if base_feats is None or base_diags is None:
+        base_feats, base_diags = _compute_causal_series(candles)
+
+    O = [float(c["open"]) for c in candles]
+    H = [float(c["high"]) for c in candles]
+    L = [float(c["low"]) for c in candles]
+    C = [float(c["close"]) for c in candles]
+    V = [max(0.0, float(c.get("volume", 0.0))) for c in candles]
+
+    taker_imb: list[float] = []
+    for i in range(n):
+        raw_t = candles[i].get("taker_buy_base_vol")
+        if raw_t is None:
+            raw_t = candles[i].get("taker_buy_volume")
+        imb = 0.0
+        if raw_t is not None and V[i] > 1e-12:
+            try:
+                tbv = float(raw_t)
+                if math.isfinite(tbv):
+                    ratio = max(0.0, min(1.0, tbv / V[i]))
+                    imb = 2.0 * ratio - 1.0
+            except (TypeError, ValueError):
+                imb = 0.0
+        taker_imb.append(imb)
+
+    taker_imb_3 = [0.0] * n
+    taker_imb_3[0] = taker_imb[0]
+    for i in range(1, n):
+        taker_imb_3[i] = 0.5 * taker_imb[i] + 0.5 * taker_imb_3[i - 1]
+
+    prefix_v = [0.0] * (n + 1)
+    for i in range(n):
+        prefix_v[i + 1] = prefix_v[i] + V[i]
+
+    out: list[dict[str, float]] = []
+    prev_z_ret = 0.0
+    for i in range(n):
+        bf = base_feats[i]
+        dg = base_diags[i]
+        lo = max(0, i - 19)
+        vol_ma20 = max((prefix_v[i + 1] - prefix_v[lo]) / float(i - lo + 1), 1e-12)
+        vol_log_ratio = math.log1p(min(20.0, max(0.0, V[i] / vol_ma20)))
+        rng = max(H[i] - L[i], 1e-12)
+        close_pos = (C[i] - L[i]) / rng - 0.5
+        z_ret = float(bf["z_ret"])
+        body_ratio = float(bf["body_ratio"])
+        wick_asym = float(bf["lower_wick"]) - float(bf["upper_wick"])
+        atr_bps = float(dg.get("atr_bps") or 0.0)
+        atr_pct = max(atr_bps / 10_000.0, 1e-9)
+        z_ret_2 = (((C[i] - C[i - 2]) / max(C[i - 2], 1e-12)) / atr_pct) if i >= 2 else 0.0
+        z_ret_3 = (((C[i] - C[i - 3]) / max(C[i - 3], 1e-12)) / atr_pct) if i >= 3 else 0.0
+        z_ret_accel = z_ret - prev_z_ret
+        prev_z_ret = z_ret
+        z_body = ((C[i] - O[i]) / max(O[i], 1e-12)) / atr_pct
+        z_gap = (((O[i] - C[i - 1]) / max(C[i - 1], 1e-12)) / atr_pct) if i >= 1 else 0.0
+        body_x_zret = body_ratio * z_ret
+        taker_div = taker_imb[i] - math.tanh(z_ret)
+        vol_x_zret = vol_log_ratio * z_ret
+
+        row = dict(bf)
+        row.update(
+            {
+                "taker_imb": taker_imb[i],
+                "taker_imb_3": taker_imb_3[i],
+                "vol_log_ratio": vol_log_ratio,
+                "close_pos": close_pos,
+                "wick_asym": wick_asym,
+                "z_ret_2": z_ret_2,
+                "z_ret_3": z_ret_3,
+                "z_ret_accel": z_ret_accel,
+                "z_body": z_body,
+                "z_gap": z_gap,
+                "body_x_zret": body_x_zret,
+                "taker_div": taker_div,
+                "vol_x_zret": vol_x_zret,
+            }
+        )
+        out.append(row)
+    return out
+
+
 def evaluate_explainable_anti_loss(
     *,
     interval: str,
@@ -463,6 +592,7 @@ class CausalChartExhaustionModel:
     l2: float = 50.0
     lr: float = 0.15
     steps: int = 250
+    regularize_bias: bool = False
     means: list[float] | None = None
     stds: list[float] | None = None
     weights: list[float] | None = None
@@ -478,6 +608,32 @@ class CausalChartExhaustionModel:
         X = [[float(row[k]) for k in self.feature_names] for row in feature_rows]
         y = [1.0 if int(lbl) == 1 else 0.0 for lbl in labels]
 
+        if _np is not None:
+            X_arr = _np.asarray(X, dtype=_np.float64)
+            y_arr = _np.asarray(y, dtype=_np.float64)
+            means_arr = X_arr.mean(axis=0)
+            stds_arr = X_arr.std(axis=0)
+            stds_arr = _np.where(stds_arr > 1e-8, stds_arr, 1.0)
+            Xn_arr = _np.clip((X_arr - means_arr) / stds_arr, -5.0, 5.0)
+            w_arr = _np.zeros(d, dtype=_np.float64)
+            b = 0.0
+            inv_n = 1.0 / n
+            l2_n = self.l2 * inv_n
+            for _ in range(self.steps):
+                z = _np.clip(b + Xn_arr @ w_arr, -20.0, 20.0)
+                p = 1.0 / (1.0 + _np.exp(-z))
+                err = p - y_arr
+                gb = float(err.sum()) * inv_n + (l2_n * b if self.regularize_bias else 0.0)
+                gw = (Xn_arr.T @ err) * inv_n + l2_n * w_arr
+                b -= self.lr * gb
+                w_arr -= self.lr * gw
+            self.means = means_arr.tolist()
+            self.stds = stds_arr.tolist()
+            self.weights = w_arr.tolist()
+            self.bias = float(b)
+            self.trained_samples = n
+            return self
+
         means = [sum(X[i][j] for i in range(n)) / n for j in range(d)]
         stds: list[float] = []
         for j in range(d):
@@ -492,6 +648,8 @@ class CausalChartExhaustionModel:
 
         w = [0.0] * d
         b = 0.0
+        inv_n = 1.0 / n
+        l2_n = self.l2 * inv_n
         for _ in range(self.steps):
             gw = [0.0] * d
             gb = 0.0
@@ -503,10 +661,9 @@ class CausalChartExhaustionModel:
                 gb += err
                 for j in range(d):
                     gw[j] += Xn[i][j] * err
-            inv_n = 1.0 / n
-            b -= self.lr * (gb * inv_n)
+            b -= self.lr * (gb * inv_n + (l2_n * b if self.regularize_bias else 0.0))
             for j in range(d):
-                w[j] -= self.lr * (gw[j] * inv_n + (self.l2 * inv_n) * w[j])
+                w[j] -= self.lr * (gw[j] * inv_n + l2_n * w[j])
 
         self.means = means
         self.stds = stds
@@ -556,6 +713,11 @@ def predict_shadow_chart_signal(
         "htf_trend_aligned": False,
         "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
         "consec_losses": max(0, int(consec_losses)),
+        "dual_consensus_direction": "ABSTAIN",
+        "dual_consensus_aligned": False,
+        "dual_consensus_p_up_c2c": 0.5,
+        "dual_consensus_p_up_o2c": 0.5,
+        "system_version": SHADOW_SYSTEM_VERSION,
         "reason": "READY",
     }
     if len(candles) < MIN_HISTORY_BARS + min_train_bars:
@@ -596,6 +758,50 @@ def predict_shadow_chart_signal(
     )
     level1_direction = direction if (direction != "ABSTAIN" and al["anti_loss_allowed"]) else "ABSTAIN"
 
+    # GB-185: Strictly causal Dual-Consensus (c2c exhaustion + o2c body agreement, regularized bias)
+    dc_direction = "ABSTAIN"
+    dc_p_c2c = 0.5
+    dc_p_o2c = 0.5
+    if interval == "1m":
+        dc_feats = compute_causal_dual_consensus_features(
+            candles, base_feats=feats, base_diags=diags
+        )
+        dc_c2c_rows: list[dict[str, float]] = []
+        dc_c2c_y: list[int] = []
+        dc_o2c_rows: list[dict[str, float]] = []
+        dc_o2c_y: list[int] = []
+        for t in range(start_idx, last_idx):
+            c0 = float(candles[t]["close"])
+            o1 = float(candles[t + 1]["open"])
+            c1 = float(candles[t + 1]["close"])
+            if c1 != c0:
+                dc_c2c_rows.append(dc_feats[t])
+                dc_c2c_y.append(1 if c1 > c0 else 0)
+            if c1 != o1:
+                dc_o2c_rows.append(dc_feats[t])
+                dc_o2c_y.append(1 if c1 > o1 else 0)
+        if len(dc_c2c_rows) >= min_train_bars and len(dc_o2c_rows) >= min_train_bars:
+            m_c2c = CausalChartExhaustionModel(
+                feature_names=DUAL_CONSENSUS_FEATURE_NAMES,
+                l2=DUAL_CONSENSUS_L2,
+                lr=0.15,
+                steps=DUAL_CONSENSUS_STEPS,
+                regularize_bias=True,
+            ).fit(dc_c2c_rows, dc_c2c_y)
+            m_o2c = CausalChartExhaustionModel(
+                feature_names=DUAL_CONSENSUS_FEATURE_NAMES,
+                l2=DUAL_CONSENSUS_L2,
+                lr=0.15,
+                steps=DUAL_CONSENSUS_STEPS,
+                regularize_bias=True,
+            ).fit(dc_o2c_rows, dc_o2c_y)
+            dc_p_c2c = m_c2c.predict_proba_up(dc_feats[last_idx])
+            dc_p_o2c = m_o2c.predict_proba_up(dc_feats[last_idx])
+            if dc_p_c2c >= DUAL_CONSENSUS_TAU_C2C and dc_p_o2c >= DUAL_CONSENSUS_TAU_O2C:
+                dc_direction = "CALL"
+            elif (1.0 - dc_p_c2c) >= DUAL_CONSENSUS_TAU_C2C and (1.0 - dc_p_o2c) >= DUAL_CONSENSUS_TAU_O2C:
+                dc_direction = "PUT"
+
     return {
         **base,
         "direction": direction,
@@ -608,6 +814,11 @@ def predict_shadow_chart_signal(
         "htf_trend_aligned": bool(al["htf_trend_aligned"]),
         "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
         "consec_losses": int(al["consec_losses"]),
+        "dual_consensus_direction": dc_direction,
+        "dual_consensus_aligned": dc_direction in ("CALL", "PUT"),
+        "dual_consensus_p_up_c2c": round(dc_p_c2c, 6),
+        "dual_consensus_p_up_o2c": round(dc_p_o2c, 6),
+        "system_version": SHADOW_SYSTEM_VERSION,
         "latest_features": {
             k: round(feats[last_idx][k], 6)
             for k in ("z_ret", "dist_ema20", "dist_vwap20", "rng_atr", "er14", "vr4")
@@ -754,6 +965,57 @@ def _summarize_rows(
     }
 
 
+def _summarize_dual_consensus_rows(rows: Sequence[sqlite3.Row]) -> dict[str, Any]:
+    hits = losses = ties = otc_hits = otc_losses = otc_ties = pending = abstained = 0
+    for r in rows:
+        if str(r["interval"]) != "1m":
+            continue
+        dc_dir = _row_str_or_none(r, "dual_consensus_direction")
+        if dc_dir not in ("CALL", "PUT") or _row_int(r, "dual_consensus_aligned", 0) != 1:
+            abstained += 1
+            continue
+        if r["settled_at_ms"] is None:
+            pending += 1
+            continue
+        hc = r["dual_consensus_hit_c2c"] if "dual_consensus_hit_c2c" in r.keys() else None
+        if hc is None:
+            ties += 1
+        elif int(hc) == 1:
+            hits += 1
+        else:
+            losses += 1
+        ho = r["dual_consensus_hit_o2c"] if "dual_consensus_hit_o2c" in r.keys() else None
+        if ho is None:
+            otc_ties += 1
+        elif int(ho) == 1:
+            otc_hits += 1
+        else:
+            otc_losses += 1
+    n = hits + losses
+    hr = (hits / n) if n > 0 else None
+    otc_n = otc_hits + otc_losses
+    otc_hr = (otc_hits / otc_n) if otc_n > 0 else None
+    return {
+        "status": STATUS_LABEL,
+        "system_version": SHADOW_SYSTEM_VERSION,
+        "n": n,
+        "hits": hits,
+        "losses": losses,
+        "ties": ties,
+        "abstained": abstained,
+        "pending": pending,
+        "hit_rate": round(hr, 6) if hr is not None else None,
+        "wilson_lcb_95": round(wilson_lcb_95(hits, n), 6) if n > 0 else None,
+        "ev_85": _ev_at_payout(hr, 0.85),
+        "open_to_close_n": otc_n,
+        "open_to_close_hits": otc_hits,
+        "open_to_close_losses": otc_losses,
+        "open_to_close_hit_rate": round(otc_hr, 6) if otc_hr is not None else None,
+        "open_to_close_wilson_lcb_95": round(wilson_lcb_95(otc_hits, otc_n), 6) if otc_n > 0 else None,
+        "open_to_close_ev_85": _ev_at_payout(otc_hr, 0.85),
+    }
+
+
 def _build_scoreboard(
     rows: Sequence[sqlite3.Row],
     *,
@@ -882,7 +1144,7 @@ class ChartExhaustionShadowTracker:
 
         with self._lock:
             pending = self._conn.execute(
-                """SELECT id, direction, target_open_time_ms, close_price_t
+                """SELECT id, direction, dual_consensus_direction, target_open_time_ms, close_price_t
                    FROM chart_exhaustion_shadow_signals
                    WHERE symbol=? AND domain=? AND interval=? AND settled_at_ms IS NULL""",
                 (symbol, domain, interval),
@@ -908,11 +1170,20 @@ class ChartExhaustionShadowTracker:
                 if direction in ("CALL", "PUT") and out_oc != "TIE":
                     hit_oc = 1 if ((direction == "CALL") == (out_oc == "UP")) else 0
 
+                dc_dir = _row_str_or_none(row, "dual_consensus_direction") or "ABSTAIN"
+                dc_hit_cc: int | None = None
+                if dc_dir in ("CALL", "PUT") and out_cc != "TIE":
+                    dc_hit_cc = 1 if ((dc_dir == "CALL") == (out_cc == "UP")) else 0
+                dc_hit_oc: int | None = None
+                if dc_dir in ("CALL", "PUT") and out_oc != "TIE":
+                    dc_hit_oc = 1 if ((dc_dir == "CALL") == (out_oc == "UP")) else 0
+
                 self._conn.execute(
                     """UPDATE chart_exhaustion_shadow_signals
                        SET next_open_price=?, exit_close_price=?, observed_slippage_bps=?,
                            outcome_close_to_close=?, hit_close_to_close=?,
                            outcome_open_to_close=?, hit_open_to_close=?,
+                           dual_consensus_hit_c2c=?, dual_consensus_hit_o2c=?,
                            settled_at_ms=?
                        WHERE id=?""",
                     (
@@ -923,6 +1194,8 @@ class ChartExhaustionShadowTracker:
                         hit_cc,
                         out_oc,
                         hit_oc,
+                        dc_hit_cc,
+                        dc_hit_oc,
                         now_ms,
                         int(row["id"]),
                     ),
@@ -958,8 +1231,10 @@ class ChartExhaustionShadowTracker:
                            symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
                            direction, p_up, confidence, tau, trained_samples, reason,
                            anti_loss_veto_reason, anti_loss_allowed, htf_trend_aligned,
-                           close_price_t, created_at_ms
-                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           dual_consensus_direction, dual_consensus_aligned,
+                           dual_consensus_p_up_c2c, dual_consensus_p_up_o2c,
+                           system_version, close_price_t, created_at_ms
+                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         symbol,
                         domain,
@@ -975,6 +1250,11 @@ class ChartExhaustionShadowTracker:
                         pred.get("anti_loss_veto_reason"),
                         1 if pred.get("anti_loss_allowed", True) else 0,
                         1 if pred.get("htf_trend_aligned", False) else 0,
+                        str(pred.get("dual_consensus_direction", "ABSTAIN")),
+                        1 if pred.get("dual_consensus_aligned", False) else 0,
+                        float(pred.get("dual_consensus_p_up_c2c", 0.5)),
+                        float(pred.get("dual_consensus_p_up_o2c", 0.5)),
+                        str(pred.get("system_version", SHADOW_SYSTEM_VERSION)),
                         float(last["close"]),
                         now_ms,
                     ),
@@ -1097,9 +1377,20 @@ class ChartExhaustionShadowTracker:
                 "CALL": _summarize_rows([r for r in rows if r["direction"] == "CALL"]),
                 "PUT": _summarize_rows([r for r in rows if r["direction"] == "PUT"]),
             },
+            "system_version": SHADOW_SYSTEM_VERSION,
+            "dual_consensus_policy": {
+                "enabled": True,
+                "intervals": ["1m"],
+                "tau_c2c": DUAL_CONSENSUS_TAU_C2C,
+                "tau_o2c": DUAL_CONSENSUS_TAU_O2C,
+                "l2": DUAL_CONSENSUS_L2,
+                "regularize_bias": True,
+                "feature_count": len(DUAL_CONSENSUS_FEATURE_NAMES),
+            },
             "unfiltered_scoreboard": unfiltered,
             "level1_filtered_scoreboard": level1_filtered,
             "htf_selective_scoreboard": htf_selective,
+            "dual_consensus_scoreboard": _summarize_dual_consensus_rows(rows),
             "anti_loss_veto_counts_by_reason": veto_counts,
             "by_symbol": by_symbol,
             "recent_signals": recent,

@@ -36,10 +36,13 @@ MODE_CLASSIC = "mode_classic_5m_15m"
 SHADOW_MODES: tuple[str, ...] = (MODE_1M_FAST, MODE_1M_SELECTIVE, MODE_CLASSIC)
 DEFAULT_SHADOW_MODE = MODE_1M_SELECTIVE
 SELECTION_STATE_KEY = "selected_shadow_mode"
+SHADOW_SYSTEM_VERSION = "v2.0-dual-consensus-1m"
+EPOCH_MS_STATE_KEY = "shadow_scoreboard_epoch_ms"
+EPOCH_VERSION_STATE_KEY = "shadow_scoreboard_epoch_version"
 
 MODE_LABELS = {
     MODE_1M_FAST: "1 minuto rápido (sem trava)",
-    MODE_1M_SELECTIVE: "1 minuto seletivo campeão (HTF alinhado + Anti-Loss Nível 1)",
+    MODE_1M_SELECTIVE: "1 minuto seletivo campeão (Dual-Consensus c2c/o2c + HTF + Anti-Loss)",
     MODE_CLASSIC: "Clássico 5m/15m (modo antigo com AGUARDAR)",
 }
 
@@ -56,6 +59,7 @@ GUARDRAILS = {
 }
 
 _MEMORY_SELECTION: dict[str, str] = {}
+_MEMORY_EPOCH: dict[str, tuple[int, str]] = {}
 _MEMORY_LOCK = threading.Lock()
 
 
@@ -130,26 +134,48 @@ def _load_mode_rows(conn: sqlite3.Connection | None) -> dict[str, list[tuple[str
         cols = _columns(conn, "chart_exhaustion_shadow_signals")
         al = "anti_loss_allowed" if "anti_loss_allowed" in cols else "1"
         htf = "htf_trend_aligned" if "htf_trend_aligned" in cols else "0"
+        dc_al = "dual_consensus_aligned" if "dual_consensus_aligned" in cols else "0"
+        dc_hit = "dual_consensus_hit_c2c" if "dual_consensus_hit_c2c" in cols else "NULL"
         for r in conn.execute(
-            f"""SELECT symbol, interval, settled_at_ms, hit_close_to_close,
-                       COALESCE({al}, 1) AS al, COALESCE({htf}, 0) AS htf
+            f"""SELECT symbol, interval, direction, settled_at_ms, hit_close_to_close,
+                       COALESCE({al}, 1) AS al, COALESCE({htf}, 0) AS htf,
+                       COALESCE({dc_al}, 0) AS dc_al, {dc_hit} AS dc_hit
                 FROM chart_exhaustion_shadow_signals
                 WHERE settled_at_ms IS NOT NULL
-                  AND hit_close_to_close IS NOT NULL
-                  AND direction IN ('CALL', 'PUT')"""
+                  AND (
+                        (hit_close_to_close IS NOT NULL AND direction IN ('CALL', 'PUT'))
+                     OR (COALESCE({dc_al}, 0) = 1 AND {dc_hit} IS NOT NULL)
+                  )"""
         ).fetchall():
-            item = (
-                str(r["symbol"]),
-                int(r["settled_at_ms"]),
-                1 if int(r["hit_close_to_close"]) == 1 else 0,
-            )
             iv = str(r["interval"])
+            has_legacy = str(r["direction"]) in ("CALL", "PUT") and r["hit_close_to_close"] is not None
+            has_dc = int(r["dc_al"]) == 1 and r["dc_hit"] is not None
             if iv == "1m":
-                rows[MODE_1M_FAST].append(item)
-                if int(r["al"]) == 1 and int(r["htf"]) == 1:
-                    rows[MODE_1M_SELECTIVE].append(item)
-            elif iv == "15m":
-                rows[MODE_CLASSIC].append(item)
+                if has_legacy:
+                    legacy_item = (
+                        str(r["symbol"]),
+                        int(r["settled_at_ms"]),
+                        1 if int(r["hit_close_to_close"]) == 1 else 0,
+                    )
+                    rows[MODE_1M_FAST].append(legacy_item)
+                if has_dc:
+                    rows[MODE_1M_SELECTIVE].append(
+                        (
+                            str(r["symbol"]),
+                            int(r["settled_at_ms"]),
+                            1 if int(r["dc_hit"]) == 1 else 0,
+                        )
+                    )
+                elif has_legacy and int(r["al"]) == 1 and int(r["htf"]) == 1:
+                    rows[MODE_1M_SELECTIVE].append(legacy_item)
+            elif iv == "15m" and has_legacy:
+                rows[MODE_CLASSIC].append(
+                    (
+                        str(r["symbol"]),
+                        int(r["settled_at_ms"]),
+                        1 if int(r["hit_close_to_close"]) == 1 else 0,
+                    )
+                )
     if _table_exists(conn, "shadow_predictions"):
         for r in conn.execute(
             """SELECT symbol, scored_at_ms, hit
@@ -317,6 +343,75 @@ def set_selected_shadow_mode(
     return mode
 
 
+def get_shadow_scoreboard_epoch(
+    shadow_db_path: str | Path | None,
+) -> tuple[int | None, str | None]:
+    """Retorna (epoch_ms, version) do ciclo limpo atual do placar, sem apagar histórico."""
+    conn = _connect_ro(shadow_db_path)
+    if conn is not None:
+        try:
+            if _table_exists(conn, "shadow_state"):
+                r_ms = conn.execute(
+                    "SELECT value FROM shadow_state WHERE key=?", (EPOCH_MS_STATE_KEY,)
+                ).fetchone()
+                r_ver = conn.execute(
+                    "SELECT value FROM shadow_state WHERE key=?", (EPOCH_VERSION_STATE_KEY,)
+                ).fetchone()
+                if r_ms is not None:
+                    try:
+                        return int(str(r_ms[0])), (str(r_ver[0]) if r_ver is not None else None)
+                    except ValueError:
+                        pass
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    with _MEMORY_LOCK:
+        mem = _MEMORY_EPOCH.get(_mem_key(shadow_db_path))
+    if mem is not None:
+        return mem
+    return None, None
+
+
+def reset_shadow_scoreboard_epoch(
+    shadow_db_path: str | Path | None,
+    *,
+    epoch_ms: int | None = None,
+    system_version: str = SHADOW_SYSTEM_VERSION,
+) -> tuple[int, str]:
+    """Inicia um novo ciclo limpo do placar exibido a partir de epoch_ms (histórico 100% preservado)."""
+    ts_ms = int(epoch_ms if epoch_ms is not None else time.time() * 1000)
+    ver = str(system_version or SHADOW_SYSTEM_VERSION)
+    persisted = False
+    if shadow_db_path is not None and Path(shadow_db_path).is_file():
+        try:
+            conn = sqlite3.connect(str(shadow_db_path), timeout=3.0)
+            try:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS shadow_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT INTO shadow_state (key, value) VALUES (?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (EPOCH_MS_STATE_KEY, str(ts_ms)),
+                )
+                conn.execute(
+                    "INSERT INTO shadow_state (key, value) VALUES (?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (EPOCH_VERSION_STATE_KEY, ver),
+                )
+                conn.commit()
+                persisted = True
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            persisted = False
+    if not persisted:
+        with _MEMORY_LOCK:
+            _MEMORY_EPOCH[_mem_key(shadow_db_path)] = (ts_ms, ver)
+    return ts_ms, ver
+
+
 def build_shadow_modes_report(
     shadow_db_path: str | Path | None,
     *,
@@ -324,6 +419,8 @@ def build_shadow_modes_report(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     start_ms = daily_window_start_ms(now_ms)
+    epoch_ms, epoch_version = get_shadow_scoreboard_epoch(shadow_db_path)
+    effective_daily_start_ms = max(start_ms, epoch_ms) if epoch_ms is not None else start_ms
     pay = normalize_payouts(payouts)
     conn = _connect_ro(shadow_db_path)
     try:
@@ -334,14 +431,19 @@ def build_shadow_modes_report(
     modes: dict[str, dict[str, Any]] = {}
     for m in SHADOW_MODES:
         all_rows = rows[m]
-        daily_rows = [it for it in all_rows if it[1] >= start_ms]
+        epoch_rows = [it for it in all_rows if it[1] >= epoch_ms] if epoch_ms is not None else all_rows
+        daily_rows = [it for it in all_rows if it[1] >= effective_daily_start_ms]
         daily_sum = summarize(daily_rows, pay)
+        epoch_sum = summarize(epoch_rows, pay)
         all_sum = summarize(all_rows, pay)
-        selectable, status, reason = mode_discard_state(daily_sum, all_sum)
+        # When a fresh system epoch is active, evaluate discard state on the new cycle (not mixed with old version)
+        eval_ref = epoch_sum if epoch_ms is not None else all_sum
+        selectable, status, reason = mode_discard_state(daily_sum, eval_ref)
         modes[m] = {
             "mode": m,
             "label": MODE_LABELS[m],
             "daily": daily_sum,
+            "since_epoch": epoch_sum,
             "all_time": all_sum,
             "selectable": selectable,
             "status": status,
@@ -375,8 +477,12 @@ def build_shadow_modes_report(
         "selected_shadow_mode": effective,
         "default_shadow_mode": DEFAULT_SHADOW_MODE,
         "allowed_shadow_modes": list(SHADOW_MODES),
+        "system_version": SHADOW_SYSTEM_VERSION,
+        "scoreboard_epoch_active": epoch_ms is not None,
+        "scoreboard_epoch_ms": epoch_ms,
+        "scoreboard_epoch_version": epoch_version,
         "daily_reset_timezone": DAILY_RESET_TIMEZONE,
-        "daily_window_start_ms": start_ms,
+        "daily_window_start_ms": effective_daily_start_ms,
         "history_preserved": True,
         "leaders": {
             "daily": {"highest_accuracy_mode": daily_acc, "highest_profit_mode": daily_profit},

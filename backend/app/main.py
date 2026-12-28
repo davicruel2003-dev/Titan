@@ -775,6 +775,31 @@ def build_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return build_shadow_modes_report(shadow_db, payouts=payouts)
 
+    @app.post("/api/shadow/modes/reset-epoch")
+    def shadow_modes_reset_epoch(payload: dict | None = None):
+        """Inicia ciclo limpo do placar sombra a partir de agora (preserva 100% do histórico no banco)."""
+        from .shadow_modes import (
+            SHADOW_SYSTEM_VERSION,
+            build_shadow_modes_report,
+            reset_shadow_scoreboard_epoch,
+        )
+        from .xglobal_asset_catalog import load_bridge_observed_payouts
+
+        shadow_db = getattr(getattr(app.state, "shadow_learning", None), "path", None)
+        body = payload if isinstance(payload, dict) else {}
+        epoch_ms = body.get("epoch_ms")
+        version = body.get("system_version") or SHADOW_SYSTEM_VERSION
+        reset_shadow_scoreboard_epoch(
+            shadow_db,
+            epoch_ms=int(epoch_ms) if epoch_ms is not None else None,
+            system_version=str(version),
+        )
+        try:
+            payouts = load_bridge_observed_payouts(app.state.hub.store)
+        except Exception:
+            payouts = {}
+        return build_shadow_modes_report(shadow_db, payouts=payouts)
+
     # Ponte privada e somente leitura do Tampermonkey (protegida pelo PasswordGate acima).
     app.include_router(build_bridge_router())
     app.include_router(build_ultron_router())
