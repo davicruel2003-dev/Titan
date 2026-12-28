@@ -1,11 +1,12 @@
 """Camada A (sombra 24/7) + Camada B (modo operacional Operar ON/OFF), estritamente separadas.
 
-Camada A — Continuous Shadow Prediction & Anti-Loss Learning Engine:
-  * roda sempre em segundo plano enquanto o servidor está vivo;
-  * lê candles REAIS fechados (store principal, somente leitura, e combustível público
-    CRYPTO_SPOT gravado em shadow_candles);
+Camada A — Continuous Shadow Prediction, Anti-Repeat-Loss & Auto-Optimizer Engine:
+  * roda sempre em segundo plano enquanto o servidor está vivo (sem bloquear o event loop);
+  * lê candles REAIS fechados de TODOS os ativos (sem limite de 1 ou 10 ativos);
   * emite apenas previsões sombra (SHADOW_UP / SHADOW_DOWN / SHADOW_ABSTAIN), pontua
-    contra o próximo candle fechado real e mede hit-rate, Brier, ECE e guarda anti-loss;
+    contra o próximo candle fechado real e mede hit-rate, Brier, ECE, guarda anti-loss
+    por sequência e memória persistente de padrões de perda repetida;
+  * dispara automaticamente o otimizador Champion-vs-Challenger por domínio e por ativo;
   * persiste SOMENTE em tabelas isoladas do SQLite WAL shadow_learning.db.
 
 Camada B — Modo operacional (Operar = ON/OFF):
@@ -32,6 +33,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .safety import MARTINGALE, REAL_ORDERS
+from .shadow_optimizer import (
+    DEFAULT_MAX_CANDIDATES,
+    ShadowAutoOptimizer,
+    classify_causal_context,
+    safety_flags,
+)
 
 log = logging.getLogger(__name__)
 
@@ -55,11 +62,29 @@ LOOKBACK = 60
 ROLLING_WINDOW = 200
 ANTI_LOSS_STREAK_GUARD = 3
 ANTI_LOSS_COOLDOWN = 2
+REPEAT_LOSS_MIN_N = 10
+REPEAT_LOSS_MAX_HIT_RATE = 0.42
 LOOP_INTERVAL_S = 30.0
 FETCH_INTERVAL_S = 60.0
 HTTP_TIMEOUT_S = 8.0
 INITIAL_BANKROLL = 20.0
 STAKE = 1.0
+
+
+def _interval_to_ms(interval: str) -> int:
+    raw = str(interval or "1m").strip().lower()
+    if raw.endswith("ms"):
+        try:
+            return max(1_000, int(raw[:-2]))
+        except ValueError:
+            return INTERVAL_MS
+    units = {"s": 1_000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
+    if raw and raw[-1] in units:
+        try:
+            return max(1_000, int(raw[:-1]) * units[raw[-1]])
+        except ValueError:
+            return INTERVAL_MS
+    return INTERVAL_MS
 
 
 def resolve_shadow_db_path(data_dir: str | Path) -> Path:
@@ -116,7 +141,7 @@ def _row(symbol: str, open_s: Any, o: Any, h: Any, l: Any, c: Any, v: Any, sourc
         "symbol": symbol,
         "domain": DOMAIN_CRYPTO_SPOT,
         "interval": INTERVAL,
-        "open_time_ms": int(t) * 1000,
+        "open_time_ms": int(round(t * 1000)),
         "open": op,
         "high": hi,
         "low": lo,
@@ -256,12 +281,29 @@ CREATE TABLE IF NOT EXISTS shadow_predictions (
   raw_prediction TEXT NOT NULL,
   p_up REAL NOT NULL,
   anti_loss_guard INTEGER NOT NULL DEFAULT 0,
+  repeat_loss_block INTEGER NOT NULL DEFAULT 0,
+  regime TEXT NOT NULL DEFAULT 'RANGING',
+  volatility_bucket TEXT NOT NULL DEFAULT 'MEDIUM',
   created_at_ms INTEGER NOT NULL,
   outcome TEXT,
   target_close REAL,
   hit INTEGER,
   scored_at_ms INTEGER,
   UNIQUE (symbol, domain, interval, target_open_time_ms)
+);
+CREATE TABLE IF NOT EXISTS shadow_loss_patterns (
+  domain TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  regime TEXT NOT NULL,
+  volatility_bucket TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  total_n INTEGER NOT NULL DEFAULT 0,
+  hits INTEGER NOT NULL DEFAULT 0,
+  losses INTEGER NOT NULL DEFAULT 0,
+  hit_rate REAL,
+  blocked INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (domain, symbol, regime, volatility_bucket, direction)
 );
 CREATE TABLE IF NOT EXISTS shadow_learning_metrics (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -306,25 +348,45 @@ class ShadowLearningEngine:
         self.http_get = http_get
         self.fetch_enabled = public_fetch_enabled() if fetch_enabled is None else bool(fetch_enabled)
         self._lock = threading.RLock()
+        self._closed = False
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(_SCHEMA)
+        self._migrate_schema()
         self._conn.commit()
+        self.optimizer = ShadowAutoOptimizer(self._conn, self._lock)
         self.loop_running = False
         self.loop_iterations = 0
         self.last_cycle_ms: int | None = None
+        self.last_cycle_latency_ms: float | None = None
         self.last_error: str | None = None
+        self.last_series_errors: list[dict[str, str]] = []
         self.last_fetch_ms: int | None = None
         self.fetch_report: dict[str, Any] = {"enabled": self.fetch_enabled, "symbols": {}}
         # Padrão no startup: Operar = OFF. Não persiste ON entre reinícios (segurança).
         self._set_state("operar_enabled", "0")
         self._ensure_operational_account()
 
+    def _migrate_schema(self) -> None:
+        cols = {
+            r["name"]
+            for r in self._conn.execute("PRAGMA table_info(shadow_predictions)").fetchall()
+        }
+        if "repeat_loss_block" not in cols:
+            self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN repeat_loss_block INTEGER NOT NULL DEFAULT 0")
+        if "regime" not in cols:
+            self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN regime TEXT NOT NULL DEFAULT 'RANGING'")
+        if "volatility_bucket" not in cols:
+            self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN volatility_bucket TEXT NOT NULL DEFAULT 'MEDIUM'")
+
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
 
     def _get_state(self, key: str, default: str | None = None) -> str | None:
         row = self._conn.execute("SELECT value FROM shadow_state WHERE key=?", (key,)).fetchone()
@@ -350,10 +412,14 @@ class ShadowLearningEngine:
 
     def operar_enabled(self) -> bool:
         with self._lock:
+            if self._closed:
+                return False
             return self._get_state("operar_enabled", "0") == "1"
 
     def set_operar(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
+            if self._closed:
+                raise RuntimeError("SHADOW_ENGINE_CLOSED")
             self._set_state("operar_enabled", "1" if enabled else "0")
             self._set_state("operar_changed_at_ms", str(int(time.time() * 1000)))
             if not enabled:
@@ -404,6 +470,8 @@ class ShadowLearningEngine:
             except Exception:
                 log.exception("shadow: falha lendo candles do store principal")
         with self._lock:
+            if self._closed:
+                return series, sorted(excluded)
             for r in self._conn.execute(
                 "SELECT symbol, domain, interval, open_time_ms, open, high, low, close, volume FROM shadow_candles ORDER BY symbol, domain, interval, open_time_ms"
             ):
@@ -414,6 +482,8 @@ class ShadowLearningEngine:
         now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
         inserted = duplicates = rejected = 0
         with self._lock:
+            if self._closed:
+                return {"inserted": 0, "duplicates_ignored": 0, "rejected": len(rows)}
             for r in rows:
                 if r.get("domain") != DOMAIN_CRYPTO_SPOT or str(r.get("symbol", "")).upper().endswith(".OTC"):
                     rejected += 1
@@ -443,12 +513,22 @@ class ShadowLearningEngine:
         return report
 
     def run_cycle(self, now_ms: int | None = None) -> dict[str, Any]:
+        t0 = time.perf_counter()
         now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
         series, excluded = self.load_series()
+        series_errors: list[dict[str, str]] = []
         with self._lock:
+            if self._closed:
+                return {"recorded_at_ms": now_ms, "closed": True}
             operar = self._get_state("operar_enabled", "0") == "1"
             for key, candles in sorted(series.items()):
-                self._process_series(key, candles, now_ms, operar)
+                try:
+                    self._process_series(key, candles, now_ms, operar)
+                except Exception as exc:
+                    self._conn.rollback()
+                    err = {"symbol": key[0], "domain": key[1], "interval": key[2], "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+                    series_errors.append(err)
+                    log.exception("shadow: falha isolada na série %s", key)
             metrics = self._compute_metrics(now_ms, len(series), excluded)
             self._conn.execute(
                 "INSERT INTO shadow_learning_metrics (recorded_at_ms, payload) VALUES (?,?)",
@@ -458,8 +538,38 @@ class ShadowLearningEngine:
                 "DELETE FROM shadow_learning_metrics WHERE id NOT IN (SELECT id FROM shadow_learning_metrics ORDER BY id DESC LIMIT 500)"
             )
             self._conn.commit()
+        self.last_series_errors = series_errors
+        # 24/7 autonomous shadow optimization (runs even when Operar = OFF, strictly off event loop)
+        try:
+            if not self._closed:
+                self.optimizer.maybe_run_auto_cycle(series, now_ms=now_ms)
+        except Exception:
+            log.exception("shadow: falha isolada no auto-otimizador")
         self.last_cycle_ms = now_ms
+        self.last_cycle_latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return metrics
+
+    def run_optimizer_cycle(
+        self,
+        *,
+        domain: str | None = None,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        force: bool = True,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Executa um ciclo limitado do otimizador em sombra (somente sombra, sem tocar banca)."""
+        series, _ = self.load_series()
+        report = self.optimizer.run_cycle_for_series(
+            series,
+            domain_filter=domain,
+            max_candidates=max_candidates,
+            force=force,
+            now_ms=now_ms,
+        )
+        return {
+            **report,
+            "optimizer": self.optimizer.status(series=series),
+        }
 
     def _anti_loss_active(self, symbol: str, domain: str, interval: str) -> bool:
         rows = self._conn.execute(
@@ -478,8 +588,84 @@ class ShadowLearningEngine:
         ).fetchone()["n"]
         return guarded < ANTI_LOSS_COOLDOWN
 
+    def _is_repeat_loss_pattern_blocked(
+        self, domain: str, symbol: str, regime: str, vol_bucket: str, direction: str
+    ) -> bool:
+        """Verifica se o bucket (domain, symbol, regime, volatility_bucket, direction) está bloqueado.
+
+        Isolamento estrito: chave inclui domain e symbol; nunca transfere entre domínios ou ativos.
+        """
+        row = self._conn.execute(
+            """SELECT blocked FROM shadow_loss_patterns
+               WHERE domain=? AND symbol=? AND regime=? AND volatility_bucket=? AND direction=?""",
+            (domain, symbol, regime, vol_bucket, direction),
+        ).fetchone()
+        return bool(row and int(row["blocked"]) == 1)
+
+    def _record_loss_pattern_outcome(
+        self,
+        *,
+        domain: str,
+        symbol: str,
+        regime: str,
+        vol_bucket: str,
+        direction: str,
+        hit: int,
+        now_ms: int,
+    ) -> None:
+        """Atualiza memória persistente de padrões de perda repetida estritamente por domínio + ativo."""
+        if direction not in (SHADOW_UP, SHADOW_DOWN):
+            return
+        row = self._conn.execute(
+            """SELECT total_n, hits, losses FROM shadow_loss_patterns
+               WHERE domain=? AND symbol=? AND regime=? AND volatility_bucket=? AND direction=?""",
+            (domain, symbol, regime, vol_bucket, direction),
+        ).fetchone()
+        total_n = (int(row["total_n"]) if row else 0) + 1
+        hits = (int(row["hits"]) if row else 0) + (1 if hit == 1 else 0)
+        losses = (int(row["losses"]) if row else 0) + (1 if hit == 0 else 0)
+        hit_rate = hits / total_n
+        blocked = 1 if (total_n >= REPEAT_LOSS_MIN_N and hit_rate < REPEAT_LOSS_MAX_HIT_RATE) else 0
+        self._conn.execute(
+            """INSERT INTO shadow_loss_patterns
+                 (domain, symbol, regime, volatility_bucket, direction, total_n, hits, losses, hit_rate, blocked, updated_at_ms)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(domain, symbol, regime, volatility_bucket, direction) DO UPDATE SET
+                 total_n=excluded.total_n,
+                 hits=excluded.hits,
+                 losses=excluded.losses,
+                 hit_rate=excluded.hit_rate,
+                 blocked=excluded.blocked,
+                 updated_at_ms=excluded.updated_at_ms""",
+            (domain, symbol, regime, vol_bucket, direction, total_n, hits, losses, hit_rate, blocked, now_ms),
+        )
+
+    def blocked_repeat_loss_patterns(self, domain: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if self._closed:
+                return []
+            if domain:
+                rows = self._conn.execute(
+                    """SELECT domain, symbol, regime, volatility_bucket, direction,
+                              total_n, hits, losses, hit_rate, blocked, updated_at_ms
+                       FROM shadow_loss_patterns
+                       WHERE blocked=1 AND domain=?
+                       ORDER BY total_n DESC, hit_rate ASC""",
+                    (domain,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """SELECT domain, symbol, regime, volatility_bucket, direction,
+                              total_n, hits, losses, hit_rate, blocked, updated_at_ms
+                       FROM shadow_loss_patterns
+                       WHERE blocked=1
+                       ORDER BY domain, symbol, total_n DESC, hit_rate ASC"""
+                ).fetchall()
+        return [dict(r) for r in rows]
+
     def _process_series(self, key: tuple[str, str, str], candles: list[dict[str, Any]], now_ms: int, operar: bool) -> None:
         symbol, domain, interval = key
+        step_ms = _interval_to_ms(interval)
         by_time = {int(c["open_time_ms"]): c for c in candles}
         pending = self._conn.execute(
             "SELECT * FROM shadow_predictions WHERE symbol=? AND domain=? AND interval=? AND outcome IS NULL",
@@ -497,6 +683,16 @@ class ShadowLearningEngine:
                 "UPDATE shadow_predictions SET outcome=?, target_close=?, hit=?, scored_at_ms=? WHERE id=?",
                 (outcome, float(target["close"]), hit, now_ms, p["id"]),
             )
+            if hit is not None:
+                self._record_loss_pattern_outcome(
+                    domain=domain,
+                    symbol=symbol,
+                    regime=str(p["regime"] or "RANGING"),
+                    vol_bucket=str(p["volatility_bucket"] or "MEDIUM"),
+                    direction=str(p["prediction"]),
+                    hit=hit,
+                    now_ms=now_ms,
+                )
         if operar:
             for d in self._conn.execute(
                 "SELECT * FROM operational_decisions WHERE symbol=? AND domain=? AND interval=? AND outcome IS NULL",
@@ -535,10 +731,15 @@ class ShadowLearningEngine:
             target_t = int(candles[i + 1]["open_time_ms"])
             if target_t in existing_targets:
                 continue
-            raw, p_up = shadow_predict(closes_all[max(0, i - LOOKBACK) : i + 1])
-            guard, emitted = 0, raw
-            if raw != SHADOW_ABSTAIN and self._anti_loss_active(symbol, domain, interval):
-                guard, emitted = 1, SHADOW_ABSTAIN
+            window_closes = closes_all[max(0, i - LOOKBACK) : i + 1]
+            raw, p_up = shadow_predict(window_closes)
+            regime, vol_bucket = classify_causal_context(window_closes)
+            guard, repeat_block, emitted = 0, 0, raw
+            if raw != SHADOW_ABSTAIN:
+                if self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
+                    guard, repeat_block, emitted = 1, 1, SHADOW_ABSTAIN
+                elif self._anti_loss_active(symbol, domain, interval):
+                    guard, emitted = 1, SHADOW_ABSTAIN
             basis_close = closes_all[i]
             outcome = _direction(basis_close, closes_all[i + 1])
             hit = None
@@ -546,17 +747,31 @@ class ShadowLearningEngine:
                 hit = 1 if ((emitted == SHADOW_UP) == (outcome == "UP")) else 0
             self._conn.execute(
                 """INSERT OR IGNORE INTO shadow_predictions (symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
-                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, created_at_ms,
-                   outcome, target_close, hit, scored_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (symbol, domain, interval, int(candles[i]["open_time_ms"]), target_t, basis_close, emitted, raw, p_up, guard,
-                 now_ms, outcome, closes_all[i + 1], hit, now_ms),
+                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, regime, volatility_bucket,
+                   created_at_ms, outcome, target_close, hit, scored_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    symbol, domain, interval, int(candles[i]["open_time_ms"]), target_t, basis_close,
+                    emitted, raw, p_up, guard, repeat_block, regime, vol_bucket,
+                    now_ms, outcome, closes_all[i + 1], hit, now_ms,
+                ),
             )
+            if hit is not None:
+                self._record_loss_pattern_outcome(
+                    domain=domain,
+                    symbol=symbol,
+                    regime=regime,
+                    vol_bucket=vol_bucket,
+                    direction=emitted,
+                    hit=hit,
+                    now_ms=now_ms,
+                )
         last = candles[-1]
         basis_t = int(last["open_time_ms"])
-        target_t = basis_t + INTERVAL_MS
+        target_t = basis_t + step_ms
         closes = [float(c["close"]) for c in candles[-(LOOKBACK + 1):]]
         raw, p_up = shadow_predict(closes)
+        regime, vol_bucket = classify_causal_context(closes)
         exists = self._conn.execute(
             "SELECT prediction FROM shadow_predictions WHERE symbol=? AND domain=? AND interval=? AND target_open_time_ms=?",
             (symbol, domain, interval, target_t),
@@ -564,13 +779,21 @@ class ShadowLearningEngine:
         emitted = raw
         if exists is None:
             guard = 0
-            if raw != SHADOW_ABSTAIN and self._anti_loss_active(symbol, domain, interval):
-                guard, emitted = 1, SHADOW_ABSTAIN
+            repeat_block = 0
+            if raw != SHADOW_ABSTAIN:
+                if self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
+                    guard, repeat_block, emitted = 1, 1, SHADOW_ABSTAIN
+                elif self._anti_loss_active(symbol, domain, interval):
+                    guard, emitted = 1, SHADOW_ABSTAIN
             self._conn.execute(
                 """INSERT INTO shadow_predictions (symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
-                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, created_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (symbol, domain, interval, basis_t, target_t, float(last["close"]), emitted, raw, p_up, guard, now_ms),
+                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, regime, volatility_bucket,
+                   created_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    symbol, domain, interval, basis_t, target_t, float(last["close"]),
+                    emitted, raw, p_up, guard, repeat_block, regime, vol_bucket, now_ms,
+                ),
             )
         else:
             emitted = exists["prediction"]
@@ -596,7 +819,9 @@ class ShadowLearningEngine:
 
     def _compute_metrics(self, now_ms: int, series_count: int, excluded: list[str]) -> dict[str, Any]:
         rows = self._conn.execute(
-            """SELECT p_up, prediction, raw_prediction, outcome, hit, anti_loss_guard, domain FROM shadow_predictions
+            """SELECT symbol, domain, interval, p_up, prediction, raw_prediction, outcome, hit,
+                      anti_loss_guard, repeat_loss_block
+               FROM shadow_predictions
                WHERE outcome IS NOT NULL ORDER BY target_open_time_ms, id"""
         ).fetchall()
         scored = [r for r in rows if r["hit"] is not None]
@@ -618,14 +843,76 @@ class ShadowLearningEngine:
         for r in directional:
             streak = streak + 1 if r["hit"] == 0 else 0
             max_streak = max(max_streak, streak)
+
         by_domain: dict[str, dict[str, int]] = {}
         for r in directional:
             d = by_domain.setdefault(r["domain"], {"scored": 0, "hits": 0})
             d["scored"] += 1
             d["hits"] += int(r["hit"])
+
+        # Per-asset metrics across ALL real assets (no cap!)
+        by_asset_acc: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            akey = f"{r['domain']}:{r['symbol']}:{r['interval']}"
+            st = by_asset_acc.setdefault(
+                akey,
+                {
+                    "symbol": r["symbol"],
+                    "domain": r["domain"],
+                    "interval": r["interval"],
+                    "total_predictions": 0,
+                    "scored": 0,
+                    "hits": 0,
+                    "losses": 0,
+                    "abstains": 0,
+                    "anti_loss_triggers": 0,
+                    "repeat_loss_blocks": 0,
+                    "current_loss_streak": 0,
+                    "max_loss_streak": 0,
+                    "_calib": [],
+                },
+            )
+            st["total_predictions"] += 1
+            if r["prediction"] == SHADOW_ABSTAIN:
+                st["abstains"] += 1
+            if int(r["anti_loss_guard"] or 0) == 1:
+                st["anti_loss_triggers"] += 1
+            if int(r["repeat_loss_block"] or 0) == 1:
+                st["repeat_loss_blocks"] += 1
+            if r["raw_prediction"] != SHADOW_ABSTAIN and r["outcome"] in ("UP", "DOWN"):
+                st["_calib"].append((float(r["p_up"]), 1.0 if r["outcome"] == "UP" else 0.0))
+            if r["hit"] is not None and r["prediction"] != SHADOW_ABSTAIN:
+                st["scored"] += 1
+                if int(r["hit"]) == 1:
+                    st["hits"] += 1
+                    st["current_loss_streak"] = 0
+                else:
+                    st["losses"] += 1
+                    st["current_loss_streak"] += 1
+                    if st["current_loss_streak"] > st["max_loss_streak"]:
+                        st["max_loss_streak"] = st["current_loss_streak"]
+
+        by_asset: dict[str, dict[str, Any]] = {}
+        for akey, st in sorted(by_asset_acc.items()):
+            cal = st.pop("_calib")
+            a_brier = None
+            a_ece = None
+            if cal:
+                a_brier = sum((p - y) ** 2 for p, y in cal) / len(cal)
+                abins: dict[int, list[tuple[float, float]]] = {}
+                for p, y in cal:
+                    abins.setdefault(min(9, int(p * 10)), []).append((p, y))
+                a_ece = sum(abs(sum(p for p, _ in b) / len(b) - sum(y for _, y in b) / len(b)) * len(b) for b in abins.values()) / len(cal)
+            st["hit_rate"] = (st["hits"] / st["scored"]) if st["scored"] > 0 else None
+            st["brier_score"] = a_brier
+            st["ece"] = a_ece
+            by_asset[akey] = st
+
         total_preds = self._conn.execute("SELECT COUNT(*) AS n FROM shadow_predictions").fetchone()["n"]
         abstains = self._conn.execute("SELECT COUNT(*) AS n FROM shadow_predictions WHERE prediction=?", (SHADOW_ABSTAIN,)).fetchone()["n"]
         guard_count = self._conn.execute("SELECT COUNT(*) AS n FROM shadow_predictions WHERE anti_loss_guard=1").fetchone()["n"]
+        repeat_block_count = self._conn.execute("SELECT COUNT(*) AS n FROM shadow_predictions WHERE repeat_loss_block=1").fetchone()["n"]
+        blocked_patterns = self.blocked_repeat_loss_patterns()
         opportunities: list[str] = []
         if directional and hits / len(directional) < 0.5:
             opportunities.append("Hit-rate sombra direcional abaixo de 50%: revisar momentum/reversão e testar filtros de regime (somente sombra).")
@@ -633,9 +920,14 @@ class ShadowLearningEngine:
             opportunities.append("ECE acima de 0.10: calibração de probabilidade precisa de ajuste (somente sombra).")
         if max_streak >= ANTI_LOSS_STREAK_GUARD:
             opportunities.append("Sequência de perdas sombra >= 3: estudar o contexto anterior às sequências para reforçar a guarda anti-loss.")
+        if blocked_patterns:
+            opportunities.append(
+                f"{len(blocked_patterns)} padrão(ões) de perda repetida bloqueados em sombra (n>={REPEAT_LOSS_MIN_N}, hit_rate<{int(REPEAT_LOSS_MAX_HIT_RATE*100)}%)."
+            )
         return {
             "recorded_at_ms": now_ms,
             "series_evaluated": series_count,
+            "assets_evaluated": len(by_asset),
             "market_closed_excluded": excluded,
             "shadow_predictions_total": total_preds,
             "shadow_abstain_total": abstains,
@@ -650,23 +942,36 @@ class ShadowLearningEngine:
             "anti_loss_current_streak": streak,
             "anti_loss_max_streak": max_streak,
             "anti_loss_guard_activations": guard_count,
+            "repeat_loss_block_activations": repeat_block_count,
+            "blocked_repeat_loss_patterns_count": len(blocked_patterns),
             "by_domain": by_domain,
+            "by_asset": by_asset,
             "improvement_opportunities": opportunities,
         }
 
     def latest_metrics(self) -> dict[str, Any] | None:
         with self._lock:
+            if self._closed:
+                return None
             row = self._conn.execute("SELECT payload FROM shadow_learning_metrics ORDER BY id DESC LIMIT 1").fetchone()
         return json.loads(row["payload"]) if row else None
 
     def operational_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            if self._closed:
+                return {
+                    "operational_bankroll": INITIAL_BANKROLL,
+                    "operational_wins": 0,
+                    "operational_losses": 0,
+                    "operational_ties": 0,
+                    "operational_pnl": 0.0,
+                }
             return {
+                "operational_bankroll": float(self._get_state("operational_bankroll", repr(INITIAL_BANKROLL))),
                 "operational_wins": int(self._get_state("operational_wins", "0")),
                 "operational_losses": int(self._get_state("operational_losses", "0")),
                 "operational_ties": int(self._get_state("operational_ties", "0")),
-                "operational_pnl": float(self._get_state("operational_pnl", "0")),
-                "operational_bankroll": float(self._get_state("operational_bankroll", repr(INITIAL_BANKROLL))),
+                "operational_pnl": float(self._get_state("operational_pnl", "0.0")),
             }
 
     def status(self) -> dict[str, Any]:
@@ -686,16 +991,21 @@ class ShadowLearningEngine:
         op = self.operational_snapshot()
         series, excluded = self.load_series()
         total_candles = sum(len(v) for v in series.values())
+        blocked_patterns = self.blocked_repeat_loss_patterns()
+        opt_status = self.optimizer.status(series=series)
         if not operar:
             cycle_state = "IDLE_FROZEN"
         else:
             cycle_state = last_op["action"] if last_op else "AGUARDAR"
         return {
+            **safety_flags(),
             "status": "ACTIVE" if total_candles else "WAITING_FOR_REAL_CANDLES",
             "shadow_learning_active": bool(self.loop_running),
             "shadow_loop_iterations": self.loop_iterations,
             "shadow_last_cycle_ms": self.last_cycle_ms,
+            "shadow_last_cycle_latency_ms": self.last_cycle_latency_ms,
             "shadow_last_error": self.last_error,
+            "shadow_series_errors": self.last_series_errors,
             "operar_enabled": operar,
             "operational_frozen": not operar,
             "operational_cycle_state": cycle_state,
@@ -703,6 +1013,8 @@ class ShadowLearningEngine:
             **op,
             "operational_decisions_by_action": op_counts,
             "real_closed_candles_available": total_candles,
+            "all_assets_monitored": len(series),
+            "asset_cap": None,
             "series": [
                 {"symbol": k[0], "domain": k[1], "interval": k[2], "closed_candles": len(v)} for k, v in sorted(series.items())
             ],
@@ -710,6 +1022,15 @@ class ShadowLearningEngine:
             "shadow_pending_predictions": pending,
             "shadow_scored_predictions": scored,
             "shadow_metrics": self.latest_metrics(),
+            "blocked_repeat_loss_patterns": blocked_patterns,
+            "repeat_loss_policy": {
+                "min_n": REPEAT_LOSS_MIN_N,
+                "max_hit_rate_to_block": REPEAT_LOSS_MAX_HIT_RATE,
+                "bucket_key": ["domain", "symbol", "regime", "volatility_bucket", "direction"],
+                "cross_domain_transfer": False,
+                "cross_asset_transfer": False,
+            },
+            "optimizer": opt_status,
             "public_fuel": {
                 "enabled": self.fetch_enabled,
                 "domain": DOMAIN_CRYPTO_SPOT,
@@ -734,7 +1055,7 @@ class ShadowLearningEngine:
     async def loop(self, interval_s: float = LOOP_INTERVAL_S) -> None:
         self.loop_running = True
         try:
-            while True:
+            while not self._closed:
                 try:
                     now = time.time()
                     if self.fetch_enabled and (
@@ -752,4 +1073,3 @@ class ShadowLearningEngine:
                 await asyncio.sleep(interval_s)
         finally:
             self.loop_running = False
-

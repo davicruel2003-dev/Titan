@@ -1,0 +1,1152 @@
+"""24/7 Autonomous Shadow Champion-vs-Challenger Auto-Optimizer (Zero Cost, Zero Leakage).
+
+Design & Governance Invariants:
+- shadow_only = True
+- predictive_influence_authorized = False
+- can_override_operational_contract = False
+- can_change_decision_from_aguardar = False
+- DECISION = "AGUARDAR", REAL_ORDERS = 0, synthetic_data = False, cost = "R$ 0"
+- Strict domain isolation: CRYPTO_SPOT, XGLOBAL_OTC, TITAN_STORE NEVER mix.
+- Strict asset isolation: every asset's time series is split, calibrated, and evaluated
+  without cross-asset contamination, across ALL real assets (no 1-asset or 10-asset cap).
+- Purged chronological walk-forward split (60% train / purge gap / 40% OOS):
+  probability calibration (temperature scaling) is fit STRICTLY on the train split and
+  never sees purge or out-of-sample candles.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import math
+import sqlite3
+import threading
+import time
+from typing import Any
+
+from .safety import REAL_ORDERS
+
+DECISION = "AGUARDAR"
+SHADOW_UP = "SHADOW_UP"
+SHADOW_DOWN = "SHADOW_DOWN"
+SHADOW_ABSTAIN = "SHADOW_ABSTAIN"
+
+MIN_HISTORY = 12
+LOOKBACK = 60
+PURGE_GAP_BARS = 5
+TRAIN_RATIO = 0.60
+MIN_SERIES_CANDLES = 30
+MIN_DOMAIN_CANDLES = 120
+MIN_OOS_DIRECTIONAL_N = 40
+ANTI_REPEAT_NEW_CANDLES = 200
+AUTO_OPT_INTERVAL_MS = 10 * 60 * 1000
+AUTO_OPT_NEW_CANDLES = 50
+DEFAULT_MAX_CANDIDATES = 12
+CYCLE_TIME_BUDGET_S = 1.5
+
+PROB_SHRINKAGE_GRID: tuple[float, ...] = (0.35, 0.50, 0.65, 0.80, 1.0)
+MIN_CONFIDENCE_GRID: tuple[float, ...] = (0.53, 0.56, 0.59, 0.62, 0.66)
+REGIME_FILTER_GRID: tuple[str, ...] = (
+    "none",
+    "skip_low_vol_chop",
+    "trend_aligned_only",
+    "mean_reversion_extremes",
+)
+MAX_CONSECUTIVE_LOSSES_GRID: tuple[int, ...] = (2, 3, 4)
+COOLDOWN_BARS_GRID: tuple[int, ...] = (2, 4, 6)
+SIGNAL_MODE_GRID: tuple[str, ...] = (
+    "baseline",
+    "momentum_ema",
+    "mean_reversion_rsi",
+    "hybrid_regime",
+)
+_TEMPERATURE_GRID: tuple[float, ...] = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+
+BASELINE_CONFIG: dict[str, Any] = {
+    "signal_mode": "baseline",
+    "prob_shrinkage": 1.0,
+    "min_confidence": 0.52,
+    "regime_filter": "none",
+    "max_consecutive_losses": 3,
+    "cooldown_bars": 2,
+}
+
+OPTIMIZER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS shadow_optimizer_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  domain TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'DOMAIN',
+  symbol TEXT NOT NULL DEFAULT '',
+  config_hash TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  train_n INTEGER NOT NULL,
+  oos_n INTEGER NOT NULL,
+  oos_directional_n INTEGER NOT NULL,
+  oos_hit_rate REAL,
+  oos_brier REAL,
+  oos_ece REAL,
+  oos_abstain_rate REAL,
+  oos_anti_loss_triggers INTEGER NOT NULL DEFAULT 0,
+  domain_candle_count INTEGER NOT NULL DEFAULT 0,
+  cycle_latency_ms REAL NOT NULL DEFAULT 0.0,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shadow_opt_runs_lookup
+  ON shadow_optimizer_runs (domain, scope, symbol, config_hash, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS shadow_champions (
+  domain TEXT PRIMARY KEY,
+  config_hash TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  oos_brier REAL,
+  oos_ece REAL,
+  oos_hit_rate REAL,
+  oos_directional_n INTEGER NOT NULL,
+  oos_abstain_rate REAL,
+  oos_anti_loss_triggers INTEGER NOT NULL DEFAULT 0,
+  domain_candle_count INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shadow_asset_champions (
+  domain TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  oos_brier REAL,
+  oos_ece REAL,
+  oos_hit_rate REAL,
+  oos_directional_n INTEGER NOT NULL,
+  oos_abstain_rate REAL,
+  oos_anti_loss_triggers INTEGER NOT NULL DEFAULT 0,
+  asset_candle_count INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (domain, symbol)
+);
+"""
+
+
+def safety_flags() -> dict[str, Any]:
+    return {
+        "shadow_only": True,
+        "predictive_influence_authorized": False,
+        "can_override_operational_contract": False,
+        "can_change_decision_from_aguardar": False,
+        "DECISION": DECISION,
+        "decision": DECISION,
+        "REAL_ORDERS": REAL_ORDERS,
+        "real_orders": REAL_ORDERS,
+        "synthetic_data": False,
+        "cost": "R$ 0",
+    }
+
+
+def config_hash(cfg: dict[str, Any]) -> str:
+    canonical = json.dumps(cfg, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _clamp_prob(p: float) -> float:
+    return max(1e-4, min(1.0 - 1e-4, float(p)))
+
+
+def _logit(p: float) -> float:
+    pc = _clamp_prob(p)
+    return math.log(pc / (1.0 - pc))
+
+
+def _sigmoid(x: float) -> float:
+    xc = max(-12.0, min(12.0, float(x)))
+    return 1.0 / (1.0 + math.exp(-xc))
+
+
+def classify_causal_context(closes: list[float]) -> tuple[str, str]:
+    """Purely causal regime + volatility bucket using ONLY closes up to current bar.
+
+    Returns (regime, volatility_bucket):
+      - regime in {"TREND_UP", "TREND_DOWN", "LOW_VOL_CHOP", "RANGING", "HIGH_VOL_EXTREME"}
+      - volatility_bucket in {"LOW", "MEDIUM", "HIGH"}
+    """
+    n = len(closes)
+    if n < MIN_HISTORY:
+        return "RANGING", "MEDIUM"
+    window = closes[-LOOKBACK:]
+    rets = [window[i] - window[i - 1] for i in range(1, len(window))]
+    abs_rets = [abs(r) for r in rets]
+    mean_abs = sum(abs_rets) / max(1, len(abs_rets))
+    if mean_abs <= 0.0:
+        return "LOW_VOL_CHOP", "LOW"
+
+    recent_abs = sum(abs_rets[-5:]) / max(1, min(5, len(abs_rets)))
+    vol_ratio = recent_abs / mean_abs
+    if vol_ratio < 0.72:
+        vol_bucket = "LOW"
+    elif vol_ratio > 1.35:
+        vol_bucket = "HIGH"
+    else:
+        vol_bucket = "MEDIUM"
+
+    net_move = window[-1] - window[max(0, len(window) - 10)]
+    path_len = sum(abs_rets[-9:]) if len(abs_rets) >= 9 else sum(abs_rets)
+    efficiency = abs(net_move) / path_len if path_len > 0 else 0.0
+
+    if vol_bucket == "LOW" and efficiency < 0.30:
+        return "LOW_VOL_CHOP", vol_bucket
+    if vol_bucket == "HIGH" and efficiency < 0.35:
+        return "HIGH_VOL_EXTREME", vol_bucket
+    if efficiency >= 0.42:
+        return ("TREND_UP" if net_move > 0 else "TREND_DOWN"), vol_bucket
+    return "RANGING", vol_bucket
+
+
+def _precompute_series_features(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Precompute purely causal per-bar features ONCE per asset series."""
+    n = len(candles)
+    closes = [float(c["close"]) for c in candles]
+    feats: list[dict[str, Any]] = []
+
+    ema_fast = closes[0] if closes else 0.0
+    ema_slow = closes[0] if closes else 0.0
+    alpha_fast = 2.0 / (5.0 + 1.0)
+    alpha_slow = 2.0 / (15.0 + 1.0)
+
+    for i in range(n):
+        c = closes[i]
+        if i == 0:
+            ema_fast = c
+            ema_slow = c
+        else:
+            ema_fast = alpha_fast * c + (1.0 - alpha_fast) * ema_fast
+            ema_slow = alpha_slow * c + (1.0 - alpha_slow) * ema_slow
+
+        if i < MIN_HISTORY - 1:
+            feats.append({"ready": False})
+            continue
+
+        start = max(0, i - LOOKBACK)
+        sub = closes[start : i + 1]
+        rets = [sub[j] - sub[j - 1] for j in range(1, len(sub))]
+        scale = sum(abs(r) for r in rets) / max(1, len(rets))
+        if scale <= 0.0:
+            feats.append({"ready": False})
+            continue
+
+        mom3 = sum(rets[-3:]) / scale
+        rev5 = -(sub[-1] - sub[-6]) / scale
+        baseline_score = 0.6 * mom3 + 0.4 * rev5
+
+        ema_spread = (ema_fast - ema_slow) / scale
+        mom_ema_score = 0.65 * ema_spread + 0.35 * mom3
+
+        rsi_rets = rets[-14:]
+        gains = sum(r for r in rsi_rets if r > 0.0) / max(1, len(rsi_rets))
+        losses = sum(-r for r in rsi_rets if r < 0.0) / max(1, len(rsi_rets))
+        if losses <= 0.0 and gains <= 0.0:
+            rsi = 50.0
+        elif losses <= 0.0:
+            rsi = 100.0
+        else:
+            rs = gains / losses
+            rsi = 100.0 - (100.0 / (1.0 + rs))
+        rsi_rev_score = ((50.0 - rsi) / 18.0) * 0.6 + rev5 * 0.4
+
+        regime, vol_bucket = classify_causal_context(sub)
+        if regime in ("TREND_UP", "TREND_DOWN"):
+            hybrid_score = mom_ema_score
+        elif regime == "HIGH_VOL_EXTREME":
+            hybrid_score = rsi_rev_score
+        else:
+            hybrid_score = 0.5 * baseline_score + 0.5 * rsi_rev_score
+
+        outcome: str | None = None
+        if i + 1 < n:
+            nxt = closes[i + 1]
+            if nxt > c:
+                outcome = "UP"
+            elif nxt < c:
+                outcome = "DOWN"
+            else:
+                outcome = "TIE"
+
+        feats.append(
+            {
+                "ready": True,
+                "baseline_p": _sigmoid(max(-6.0, min(6.0, baseline_score)) / 2.0),
+                "momentum_ema_p": _sigmoid(max(-6.0, min(6.0, mom_ema_score)) / 2.0),
+                "mean_reversion_rsi_p": _sigmoid(max(-6.0, min(6.0, rsi_rev_score)) / 2.0),
+                "hybrid_regime_p": _sigmoid(max(-6.0, min(6.0, hybrid_score)) / 2.0),
+                "regime": regime,
+                "vol_bucket": vol_bucket,
+                "rsi": rsi,
+                "outcome": outcome,
+            }
+        )
+    return feats
+
+
+def _raw_prob_for_mode(feat: dict[str, Any], signal_mode: str) -> float:
+    if signal_mode == "momentum_ema":
+        return float(feat["momentum_ema_p"])
+    if signal_mode == "mean_reversion_rsi":
+        return float(feat["mean_reversion_rsi_p"])
+    if signal_mode == "hybrid_regime":
+        return float(feat["hybrid_regime_p"])
+    return float(feat["baseline_p"])
+
+
+def fit_train_temperature(
+    train_pairs: list[tuple[float, float]],
+    prob_shrinkage: float,
+) -> float:
+    """Fit 1D temperature strictly on train split (p_raw, y in {0,1}) to minimize Brier."""
+    if not train_pairs:
+        return 1.0
+    best_temp = 1.0
+    best_brier = float("inf")
+    for temp in _TEMPERATURE_GRID:
+        total = 0.0
+        for p_raw, y in train_pairs:
+            p_t = _sigmoid(_logit(p_raw) / temp)
+            p_cal = 0.5 + prob_shrinkage * (p_t - 0.5)
+            diff = p_cal - y
+            total += diff * diff
+        brier = total / len(train_pairs)
+        if brier < best_brier - 1e-12:
+            best_brier = brier
+            best_temp = temp
+    return best_temp
+
+
+def _apply_calibration(p_raw: float, temp: float, prob_shrinkage: float) -> float:
+    p_t = _sigmoid(_logit(p_raw) / temp)
+    return _clamp_prob(0.5 + prob_shrinkage * (p_t - 0.5))
+
+
+def _passes_regime_filter(feat: dict[str, Any], regime_filter: str, direction: str) -> bool:
+    regime = feat["regime"]
+    if regime_filter == "none":
+        return True
+    if regime_filter == "skip_low_vol_chop":
+        return regime != "LOW_VOL_CHOP"
+    if regime_filter == "trend_aligned_only":
+        if regime == "TREND_UP":
+            return direction == SHADOW_UP
+        if regime == "TREND_DOWN":
+            return direction == SHADOW_DOWN
+        return False
+    if regime_filter == "mean_reversion_extremes":
+        rsi = float(feat["rsi"])
+        if direction == SHADOW_UP:
+            return rsi <= 42.0 or regime == "HIGH_VOL_EXTREME"
+        if direction == SHADOW_DOWN:
+            return rsi >= 58.0 or regime == "HIGH_VOL_EXTREME"
+        return False
+    return True
+
+
+def _compute_brier_ece(samples: list[tuple[float, float]]) -> tuple[float | None, float | None]:
+    if not samples:
+        return None, None
+    n = len(samples)
+    brier = sum((p - y) ** 2 for p, y in samples) / n
+    bins: dict[int, list[tuple[float, float]]] = {}
+    for p, y in samples:
+        bins.setdefault(min(9, max(0, int(p * 10))), []).append((p, y))
+    ece = sum(
+        abs(sum(p for p, _ in b) / len(b) - sum(y for _, y in b) / len(b)) * len(b)
+        for b in bins.values()
+    ) / n
+    return brier, ece
+
+
+def _split_bounds(n: int) -> tuple[int, int]:
+    """Chronological split bounds: train uses indices [0, train_end-1], OOS uses [oos_start, n-2]."""
+    train_end = int(n * TRAIN_RATIO)
+    purge = min(PURGE_GAP_BARS, max(2, n // 20))
+    oos_start = train_end + purge
+    return train_end, oos_start
+
+
+def evaluate_candidate_walkforward(
+    series_features: dict[str, list[dict[str, Any]]],
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Purged chronological walk-forward evaluation across one domain's assets (or 1 asset).
+
+    Zero leakage guarantee:
+      - Calibration temperature is fit STRICTLY on train_pairs where bar index + 1 < train_end.
+      - OOS evaluation runs ONLY on indices >= oos_start = train_end + purge_gap.
+      - Anti-loss consecutive-loss cooldown state is tracked strictly per asset series.
+    """
+    signal_mode = str(cfg["signal_mode"])
+    prob_shrinkage = float(cfg["prob_shrinkage"])
+    min_confidence = float(cfg["min_confidence"])
+    regime_filter = str(cfg["regime_filter"])
+    max_consec_losses = int(cfg["max_consecutive_losses"])
+    cooldown_bars = int(cfg["cooldown_bars"])
+
+    train_n = 0
+    oos_n = 0
+    oos_directional_n = 0
+    oos_hits = 0
+    oos_abstains = 0
+    oos_anti_loss_triggers = 0
+    oos_calib_samples: list[tuple[float, float]] = []
+    fitted_temps: dict[str, float] = {}
+
+    for series_id, feats in sorted(series_features.items()):
+        n = len(feats)
+        if n < MIN_SERIES_CANDLES:
+            continue
+        train_end, oos_start = _split_bounds(n)
+        if train_end <= MIN_HISTORY or oos_start >= n - 1:
+            continue
+
+        # 1. Fit calibration STRICTLY on train split (target index i + 1 < train_end)
+        train_pairs: list[tuple[float, float]] = []
+        for i in range(MIN_HISTORY - 1, train_end - 1):
+            f = feats[i]
+            if not f.get("ready"):
+                continue
+            outcome = f.get("outcome")
+            if outcome not in ("UP", "DOWN"):
+                continue
+            p_raw = _raw_prob_for_mode(f, signal_mode)
+            train_pairs.append((p_raw, 1.0 if outcome == "UP" else 0.0))
+        train_n += len(train_pairs)
+        fitted_temp = fit_train_temperature(train_pairs, prob_shrinkage)
+        fitted_temps[series_id] = fitted_temp
+
+        # 2. Evaluate strictly on untouched OOS split (index >= oos_start)
+        consec_losses = 0
+        cooldown_remaining = 0
+        for i in range(oos_start, n - 1):
+            f = feats[i]
+            if not f.get("ready"):
+                continue
+            outcome = f.get("outcome")
+            if outcome not in ("UP", "DOWN", "TIE"):
+                continue
+            oos_n += 1
+            p_raw = _raw_prob_for_mode(f, signal_mode)
+            p_cal = _apply_calibration(p_raw, fitted_temp, prob_shrinkage)
+            conf = max(p_cal, 1.0 - p_cal)
+            direction = SHADOW_UP if p_cal >= 0.5 else SHADOW_DOWN
+
+            if conf < min_confidence:
+                oos_abstains += 1
+                continue
+            if not _passes_regime_filter(f, regime_filter, direction):
+                oos_abstains += 1
+                continue
+            if cooldown_remaining > 0:
+                cooldown_remaining -= 1
+                oos_anti_loss_triggers += 1
+                oos_abstains += 1
+                continue
+
+            if outcome == "TIE":
+                continue
+
+            y = 1.0 if outcome == "UP" else 0.0
+            oos_calib_samples.append((p_cal, y))
+            oos_directional_n += 1
+            hit = (direction == SHADOW_UP and outcome == "UP") or (
+                direction == SHADOW_DOWN and outcome == "DOWN"
+            )
+            if hit:
+                oos_hits += 1
+                consec_losses = 0
+            else:
+                consec_losses += 1
+                if consec_losses >= max_consec_losses:
+                    cooldown_remaining = cooldown_bars
+                    consec_losses = 0
+
+    oos_brier, oos_ece = _compute_brier_ece(oos_calib_samples)
+    oos_hit_rate = (oos_hits / oos_directional_n) if oos_directional_n > 0 else None
+    oos_abstain_rate = (oos_abstains / oos_n) if oos_n > 0 else None
+
+    return {
+        "train_n": train_n,
+        "oos_n": oos_n,
+        "oos_directional_n": oos_directional_n,
+        "oos_hits": oos_hits,
+        "oos_hit_rate": oos_hit_rate,
+        "oos_brier": oos_brier,
+        "oos_ece": oos_ece,
+        "oos_abstain_rate": oos_abstain_rate,
+        "oos_anti_loss_triggers": oos_anti_loss_triggers,
+        "fitted_temperatures": fitted_temps,
+    }
+
+
+def check_promotion_gate(
+    challenger: dict[str, Any],
+    champion: dict[str, Any] | None,
+    *,
+    min_oos_directional_n: int = MIN_OOS_DIRECTIONAL_N,
+) -> tuple[bool, str]:
+    """Strict anti-overfitting / anti-regression promotion gate."""
+    dir_n = int(challenger.get("oos_directional_n") or 0)
+    brier = challenger.get("oos_brier")
+    ece = challenger.get("oos_ece")
+    hit_rate = challenger.get("oos_hit_rate")
+
+    if dir_n < min_oos_directional_n or brier is None or ece is None or hit_rate is None:
+        return False, f"INSUFFICIENT_OOS_DIRECTIONAL_SAMPLE ({dir_n} < {min_oos_directional_n})"
+
+    if champion is None:
+        return True, "INITIAL_CHAMPION_SEEDED"
+
+    c_brier = champion.get("oos_brier")
+    c_ece = champion.get("oos_ece")
+    c_hit = champion.get("oos_hit_rate")
+    if c_brier is None or c_ece is None or c_hit is None:
+        return True, "REPLACED_INCOMPLETE_CHAMPION"
+
+    rule_brier = (
+        brier < c_brier - 0.002
+        and ece <= c_ece + 0.005
+        and hit_rate >= c_hit - 0.005
+    )
+    rule_ece = (
+        ece < c_ece - 0.010
+        and brier <= c_brier
+        and hit_rate >= c_hit
+    )
+    if rule_brier and rule_ece:
+        return True, "PROMOTED_BRIER_AND_ECE_OOS_GAIN"
+    if rule_brier:
+        return True, "PROMOTED_BRIER_OOS_GAIN"
+    if rule_ece:
+        return True, "PROMOTED_ECE_OOS_GAIN"
+    if hit_rate < c_hit - 0.005:
+        return False, "HIT_RATE_REGRESSION"
+    if brier > c_brier and ece > c_ece:
+        return False, "BRIER_AND_ECE_REGRESSION"
+    return False, "NO_OOS_IMPROVEMENT"
+
+
+def _build_candidate_catalog() -> list[dict[str, Any]]:
+    """Deterministic, well-spaced candidate catalog covering the full search space."""
+    all_cfgs: list[dict[str, Any]] = []
+    for signal_mode, regime_filter, prob_shrinkage, min_confidence, max_losses, cooldown in itertools.product(
+        SIGNAL_MODE_GRID,
+        REGIME_FILTER_GRID,
+        PROB_SHRINKAGE_GRID,
+        MIN_CONFIDENCE_GRID,
+        MAX_CONSECUTIVE_LOSSES_GRID,
+        COOLDOWN_BARS_GRID,
+    ):
+        all_cfgs.append(
+            {
+                "signal_mode": signal_mode,
+                "prob_shrinkage": prob_shrinkage,
+                "min_confidence": min_confidence,
+                "regime_filter": regime_filter,
+                "max_consecutive_losses": max_losses,
+                "cooldown_bars": cooldown,
+            }
+        )
+    # Deterministic stride ordering so every batch of 12 explores diverse modes, regimes, shrinkage & thresholds
+    n = len(all_cfgs)
+    stride = 197  # coprime with 3600 (3600 = 2^4 * 3^2 * 5^2; 197 is prime)
+    return [all_cfgs[(i * stride) % n] for i in range(n)]
+
+
+CANDIDATE_CATALOG: list[dict[str, Any]] = _build_candidate_catalog()
+
+
+class ShadowAutoOptimizer:
+    """24/7 Shadow-Only Champion-vs-Challenger Auto-Optimizer backed by SQLite WAL."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock) -> None:
+        self._conn = conn
+        self._lock = lock
+        with self._lock:
+            self._conn.executescript(OPTIMIZER_SCHEMA)
+            self._conn.commit()
+        self.last_cycle_latency_ms: float | None = None
+
+    def _domain_last_run_info(self, domain: str) -> tuple[int | None, int]:
+        row = self._conn.execute(
+            """SELECT created_at_ms, domain_candle_count FROM shadow_optimizer_runs
+               WHERE domain=? AND scope='DOMAIN' ORDER BY id DESC LIMIT 1""",
+            (domain,),
+        ).fetchone()
+        if not row:
+            return None, 0
+        return int(row["created_at_ms"]), int(row["domain_candle_count"])
+
+    def _should_skip_config(
+        self,
+        domain: str,
+        scope: str,
+        symbol: str,
+        cfg_hash: str,
+        current_candle_count: int,
+    ) -> bool:
+        row = self._conn.execute(
+            """SELECT domain_candle_count FROM shadow_optimizer_runs
+               WHERE domain=? AND scope=? AND symbol=? AND config_hash=?
+               ORDER BY id DESC LIMIT 1""",
+            (domain, scope, symbol, cfg_hash),
+        ).fetchone()
+        if not row:
+            return False
+        prev_candles = int(row["domain_candle_count"])
+        return (current_candle_count - prev_candles) < ANTI_REPEAT_NEW_CANDLES
+
+    def _get_domain_champion(self, domain: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM shadow_champions WHERE domain=?",
+            (domain,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def _get_asset_champion(self, domain: str, symbol: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM shadow_asset_champions WHERE domain=? AND symbol=?",
+            (domain, symbol),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def _record_run(
+        self,
+        *,
+        domain: str,
+        scope: str,
+        symbol: str,
+        cfg: dict[str, Any],
+        cfg_h: str,
+        status: str,
+        reason: str,
+        metrics: dict[str, Any],
+        candle_count: int,
+        latency_ms: float,
+        now_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """INSERT INTO shadow_optimizer_runs (
+                 domain, scope, symbol, config_hash, config_json, status, reason,
+                 train_n, oos_n, oos_directional_n, oos_hit_rate, oos_brier, oos_ece,
+                 oos_abstain_rate, oos_anti_loss_triggers, domain_candle_count,
+                 cycle_latency_ms, created_at_ms
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                domain,
+                scope,
+                symbol,
+                cfg_h,
+                json.dumps(cfg, sort_keys=True),
+                status,
+                reason,
+                int(metrics["train_n"]),
+                int(metrics["oos_n"]),
+                int(metrics["oos_directional_n"]),
+                metrics["oos_hit_rate"],
+                metrics["oos_brier"],
+                metrics["oos_ece"],
+                metrics["oos_abstain_rate"],
+                int(metrics["oos_anti_loss_triggers"]),
+                int(candle_count),
+                round(float(latency_ms), 3),
+                int(now_ms),
+            ),
+        )
+
+    def _upsert_domain_champion(
+        self,
+        domain: str,
+        cfg: dict[str, Any],
+        cfg_h: str,
+        metrics: dict[str, Any],
+        candle_count: int,
+        now_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """INSERT INTO shadow_champions (
+                 domain, config_hash, config_json, oos_brier, oos_ece, oos_hit_rate,
+                 oos_directional_n, oos_abstain_rate, oos_anti_loss_triggers,
+                 domain_candle_count, updated_at_ms
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(domain) DO UPDATE SET
+                 config_hash=excluded.config_hash,
+                 config_json=excluded.config_json,
+                 oos_brier=excluded.oos_brier,
+                 oos_ece=excluded.oos_ece,
+                 oos_hit_rate=excluded.oos_hit_rate,
+                 oos_directional_n=excluded.oos_directional_n,
+                 oos_abstain_rate=excluded.oos_abstain_rate,
+                 oos_anti_loss_triggers=excluded.oos_anti_loss_triggers,
+                 domain_candle_count=excluded.domain_candle_count,
+                 updated_at_ms=excluded.updated_at_ms""",
+            (
+                domain,
+                cfg_h,
+                json.dumps(cfg, sort_keys=True),
+                metrics["oos_brier"],
+                metrics["oos_ece"],
+                metrics["oos_hit_rate"],
+                int(metrics["oos_directional_n"]),
+                metrics["oos_abstain_rate"],
+                int(metrics["oos_anti_loss_triggers"]),
+                int(candle_count),
+                int(now_ms),
+            ),
+        )
+
+    def _upsert_asset_champion(
+        self,
+        domain: str,
+        symbol: str,
+        cfg: dict[str, Any],
+        cfg_h: str,
+        metrics: dict[str, Any],
+        candle_count: int,
+        now_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """INSERT INTO shadow_asset_champions (
+                 domain, symbol, config_hash, config_json, oos_brier, oos_ece, oos_hit_rate,
+                 oos_directional_n, oos_abstain_rate, oos_anti_loss_triggers,
+                 asset_candle_count, updated_at_ms
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(domain, symbol) DO UPDATE SET
+                 config_hash=excluded.config_hash,
+                 config_json=excluded.config_json,
+                 oos_brier=excluded.oos_brier,
+                 oos_ece=excluded.oos_ece,
+                 oos_hit_rate=excluded.oos_hit_rate,
+                 oos_directional_n=excluded.oos_directional_n,
+                 oos_abstain_rate=excluded.oos_abstain_rate,
+                 oos_anti_loss_triggers=excluded.oos_anti_loss_triggers,
+                 asset_candle_count=excluded.asset_candle_count,
+                 updated_at_ms=excluded.updated_at_ms""",
+            (
+                domain,
+                symbol,
+                cfg_h,
+                json.dumps(cfg, sort_keys=True),
+                metrics["oos_brier"],
+                metrics["oos_ece"],
+                metrics["oos_hit_rate"],
+                int(metrics["oos_directional_n"]),
+                metrics["oos_abstain_rate"],
+                int(metrics["oos_anti_loss_triggers"]),
+                int(candle_count),
+                int(now_ms),
+            ),
+        )
+
+    def _optimize_scope(
+        self,
+        *,
+        domain: str,
+        scope: str,
+        symbol: str,
+        series_features: dict[str, list[dict[str, Any]]],
+        candle_count: int,
+        max_candidates: int,
+        now_ms: int,
+        deadline: float,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        evaluated = 0
+        promoted = 0
+        discarded = 0
+        skipped_repeat = 0
+
+        with self._lock:
+            champ = (
+                self._get_domain_champion(domain)
+                if scope == "DOMAIN"
+                else self._get_asset_champion(domain, symbol)
+            )
+            base_hash = config_hash(BASELINE_CONFIG)
+            base_exists = self._conn.execute(
+                """SELECT 1 FROM shadow_optimizer_runs
+                   WHERE domain=? AND scope=? AND symbol=? AND config_hash=? LIMIT 1""",
+                (domain, scope, symbol, base_hash),
+            ).fetchone()
+
+        # Always seed BASELINE first if never evaluated for this domain/asset
+        if not base_exists:
+            base_metrics = evaluate_candidate_walkforward(series_features, BASELINE_CONFIG)
+            lat_ms = (time.perf_counter() - t0) * 1000.0
+            has_sample = (
+                int(base_metrics["oos_directional_n"]) >= MIN_OOS_DIRECTIONAL_N
+                and base_metrics["oos_brier"] is not None
+                and base_metrics["oos_ece"] is not None
+            )
+            reason = (
+                "BASELINE_EVALUATED"
+                if has_sample
+                else f"BASELINE_INSUFFICIENT_OOS_SAMPLE ({base_metrics['oos_directional_n']} < {MIN_OOS_DIRECTIONAL_N})"
+            )
+            with self._lock:
+                self._record_run(
+                    domain=domain,
+                    scope=scope,
+                    symbol=symbol,
+                    cfg=BASELINE_CONFIG,
+                    cfg_h=base_hash,
+                    status="BASELINE",
+                    reason=reason,
+                    metrics=base_metrics,
+                    candle_count=candle_count,
+                    latency_ms=lat_ms,
+                    now_ms=now_ms,
+                )
+                if champ is None and has_sample:
+                    if scope == "DOMAIN":
+                        self._upsert_domain_champion(domain, BASELINE_CONFIG, base_hash, base_metrics, candle_count, now_ms)
+                        champ = self._get_domain_champion(domain)
+                    else:
+                        self._upsert_asset_champion(domain, symbol, BASELINE_CONFIG, base_hash, base_metrics, candle_count, now_ms)
+                        champ = self._get_asset_champion(domain, symbol)
+                self._conn.commit()
+            evaluated += 1
+
+        # Determine cursor offset so successive cycles explore new candidates deterministically
+        with self._lock:
+            run_count = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM shadow_optimizer_runs WHERE domain=? AND scope=? AND symbol=?",
+                    (domain, scope, symbol),
+                ).fetchone()["n"]
+            )
+
+        catalog_len = len(CANDIDATE_CATALOG)
+        checked = 0
+        idx = run_count % catalog_len
+        while evaluated < max_candidates and checked < catalog_len:
+            if time.perf_counter() >= deadline:
+                break
+            cfg = CANDIDATE_CATALOG[idx]
+            idx = (idx + 1) % catalog_len
+            checked += 1
+            cfg_h = config_hash(cfg)
+
+            with self._lock:
+                if self._should_skip_config(domain, scope, symbol, cfg_h, candle_count):
+                    skipped_repeat += 1
+                    continue
+
+            c_t0 = time.perf_counter()
+            metrics = evaluate_candidate_walkforward(series_features, cfg)
+            c_lat_ms = (time.perf_counter() - c_t0) * 1000.0
+            ok, reason = check_promotion_gate(metrics, champ, min_oos_directional_n=MIN_OOS_DIRECTIONAL_N)
+            status = "CHAMPION" if ok else "DISCARDED"
+
+            with self._lock:
+                self._record_run(
+                    domain=domain,
+                    scope=scope,
+                    symbol=symbol,
+                    cfg=cfg,
+                    cfg_h=cfg_h,
+                    status=status,
+                    reason=reason,
+                    metrics=metrics,
+                    candle_count=candle_count,
+                    latency_ms=c_lat_ms,
+                    now_ms=now_ms,
+                )
+                if ok:
+                    if scope == "DOMAIN":
+                        self._upsert_domain_champion(domain, cfg, cfg_h, metrics, candle_count, now_ms)
+                        champ = self._get_domain_champion(domain)
+                    else:
+                        self._upsert_asset_champion(domain, symbol, cfg, cfg_h, metrics, candle_count, now_ms)
+                        champ = self._get_asset_champion(domain, symbol)
+                    promoted += 1
+                else:
+                    discarded += 1
+                self._conn.commit()
+            evaluated += 1
+
+        return {
+            "domain": domain,
+            "scope": scope,
+            "symbol": symbol,
+            "candles": candle_count,
+            "evaluated": evaluated,
+            "promoted": promoted,
+            "discarded": discarded,
+            "skipped_repeat": skipped_repeat,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        }
+
+    def run_cycle_for_series(
+        self,
+        series: dict[tuple[str, str, str], list[dict[str, Any]]],
+        *,
+        domain_filter: str | None = None,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        force: bool = False,
+        now_ms: int | None = None,
+        time_budget_s: float = CYCLE_TIME_BUDGET_S,
+    ) -> dict[str, Any]:
+        """Run one bounded Champion-vs-Challenger cycle strictly per domain AND per asset.
+
+        Covers ALL real assets in every domain (zero 1-asset or 10-asset cap).
+        """
+        now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        t_start = time.perf_counter()
+        deadline = t_start + max(0.2, float(time_budget_s))
+
+        # Group strictly by domain; never mix domains
+        by_domain: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = {}
+        for (sym, domain, interval), candles in sorted(series.items()):
+            if domain_filter and domain != domain_filter:
+                continue
+            by_domain.setdefault(domain, {})[(sym, interval)] = candles
+
+        domain_reports: dict[str, Any] = {}
+        asset_reports: dict[str, Any] = {}
+
+        for domain, domain_series in sorted(by_domain.items()):
+            domain_candles = sum(len(c) for c in domain_series.values())
+            if domain_candles < MIN_DOMAIN_CANDLES:
+                domain_reports[domain] = {
+                    "skipped": True,
+                    "reason": f"INSUFFICIENT_DOMAIN_CANDLES ({domain_candles} < {MIN_DOMAIN_CANDLES})",
+                    "candles": domain_candles,
+                    "assets_count": len({s for s, _ in domain_series}),
+                }
+                continue
+
+            if not force:
+                with self._lock:
+                    last_ms, last_candles = self._domain_last_run_info(domain)
+                if last_ms is not None:
+                    elapsed_ms = now_ms - last_ms
+                    new_candles = domain_candles - last_candles
+                    if elapsed_ms < AUTO_OPT_INTERVAL_MS and new_candles < AUTO_OPT_NEW_CANDLES:
+                        domain_reports[domain] = {
+                            "skipped": True,
+                            "reason": "COOLDOWN_AND_NEW_CANDLE_THRESHOLD_NOT_MET",
+                            "candles": domain_candles,
+                            "new_candles": new_candles,
+                            "elapsed_ms": elapsed_ms,
+                        }
+                        continue
+
+            # Precompute purely causal features ONCE per asset series in this domain
+            precomputed: dict[str, list[dict[str, Any]]] = {}
+            by_asset_feats: dict[str, dict[str, list[dict[str, Any]]]] = {}
+            by_asset_candles: dict[str, int] = {}
+            for (sym, interval), candles in sorted(domain_series.items()):
+                sid = f"{sym}:{interval}"
+                feats = _precompute_series_features(candles)
+                precomputed[sid] = feats
+                by_asset_feats.setdefault(sym, {})[sid] = feats
+                by_asset_candles[sym] = by_asset_candles.get(sym, 0) + len(candles)
+
+            # 1. Domain-level optimization (all assets in this domain, each split independently)
+            domain_reports[domain] = self._optimize_scope(
+                domain=domain,
+                scope="DOMAIN",
+                symbol="",
+                series_features=precomputed,
+                candle_count=domain_candles,
+                max_candidates=max(1, int(max_candidates)),
+                now_ms=now_ms,
+                deadline=deadline,
+            )
+
+            # 2. Per-asset optimization across ALL real assets in this domain (no cap!)
+            per_asset_budget = max(2, min(6, int(max_candidates) // 2))
+            for sym in sorted(by_asset_feats.keys()):
+                if time.perf_counter() >= deadline:
+                    break
+                acount = by_asset_candles[sym]
+                if acount < MIN_DOMAIN_CANDLES:
+                    continue
+                asset_key = f"{domain}:{sym}"
+                asset_reports[asset_key] = self._optimize_scope(
+                    domain=domain,
+                    scope="ASSET",
+                    symbol=sym,
+                    series_features=by_asset_feats[sym],
+                    candle_count=acount,
+                    max_candidates=per_asset_budget,
+                    now_ms=now_ms,
+                    deadline=deadline,
+                )
+
+        total_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
+        self.last_cycle_latency_ms = total_latency_ms
+        return {
+            **safety_flags(),
+            "ran_at_ms": now_ms,
+            "cycle_latency_ms": total_latency_ms,
+            "domains": domain_reports,
+            "assets": asset_reports,
+        }
+
+    def maybe_run_auto_cycle(
+        self,
+        series: dict[tuple[str, str, str], list[dict[str, Any]]],
+        *,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        return self.run_cycle_for_series(
+            series,
+            max_candidates=DEFAULT_MAX_CANDIDATES,
+            force=False,
+            now_ms=now_ms,
+        )
+
+    def status(
+        self,
+        series: dict[tuple[str, str, str], list[dict[str, Any]]] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            totals = self._conn.execute(
+                """SELECT
+                     COUNT(*) AS total,
+                     SUM(CASE WHEN status='CHAMPION' THEN 1 ELSE 0 END) AS accepted,
+                     SUM(CASE WHEN status='DISCARDED' THEN 1 ELSE 0 END) AS discarded,
+                     SUM(CASE WHEN status='BASELINE' THEN 1 ELSE 0 END) AS baseline,
+                     MAX(created_at_ms) AS last_run_at_ms
+                   FROM shadow_optimizer_runs"""
+            ).fetchone()
+            domain_champs = self._conn.execute(
+                "SELECT * FROM shadow_champions ORDER BY domain"
+            ).fetchall()
+            asset_champs = self._conn.execute(
+                "SELECT * FROM shadow_asset_champions ORDER BY domain, symbol"
+            ).fetchall()
+            baselines = self._conn.execute(
+                """SELECT domain, scope, symbol, oos_brier, oos_ece, oos_hit_rate, oos_directional_n
+                   FROM shadow_optimizer_runs
+                   WHERE status='BASELINE'
+                   ORDER BY id ASC"""
+            ).fetchall()
+            per_domain_counts = self._conn.execute(
+                """SELECT domain,
+                     COUNT(*) AS total,
+                     SUM(CASE WHEN status='CHAMPION' THEN 1 ELSE 0 END) AS accepted,
+                     SUM(CASE WHEN status='DISCARDED' THEN 1 ELSE 0 END) AS discarded
+                   FROM shadow_optimizer_runs
+                   WHERE scope='DOMAIN'
+                   GROUP BY domain"""
+            ).fetchall()
+            recent = self._conn.execute(
+                """SELECT id, domain, scope, symbol, config_hash, status, reason,
+                          oos_directional_n, oos_hit_rate, oos_brier, oos_ece,
+                          oos_abstain_rate, oos_anti_loss_triggers, cycle_latency_ms, created_at_ms
+                   FROM shadow_optimizer_runs
+                   ORDER BY id DESC LIMIT 12"""
+            ).fetchall()
+
+        baseline_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for b in baselines:
+            k = (b["domain"], b["scope"], b["symbol"])
+            if k not in baseline_by_key:
+                baseline_by_key[k] = dict(b)
+
+        counts_by_domain = {r["domain"]: dict(r) for r in per_domain_counts}
+
+        def _delta(champ_row: dict[str, Any], base_row: dict[str, Any] | None) -> dict[str, Any] | None:
+            if not base_row:
+                return None
+            out: dict[str, Any] = {}
+            for field in ("oos_brier", "oos_ece", "oos_hit_rate"):
+                cv = champ_row.get(field)
+                bv = base_row.get(field)
+                out[field] = round(float(cv) - float(bv), 6) if (cv is not None and bv is not None) else None
+            return out
+
+        champions_by_domain: dict[str, Any] = {}
+        opportunities: list[str] = []
+        for row in domain_champs:
+            d = dict(row)
+            dom = d["domain"]
+            base = baseline_by_key.get((dom, "DOMAIN", ""))
+            delta = _delta(d, base)
+            c_stats = counts_by_domain.get(dom, {"total": 0, "accepted": 0, "discarded": 0})
+            champions_by_domain[dom] = {
+                "config_hash": d["config_hash"],
+                "config": json.loads(d["config_json"]),
+                "oos_brier": d["oos_brier"],
+                "oos_ece": d["oos_ece"],
+                "oos_hit_rate": d["oos_hit_rate"],
+                "oos_directional_n": d["oos_directional_n"],
+                "oos_abstain_rate": d["oos_abstain_rate"],
+                "oos_anti_loss_triggers": d["oos_anti_loss_triggers"],
+                "domain_candle_count": d["domain_candle_count"],
+                "updated_at_ms": d["updated_at_ms"],
+                "baseline_oos": base,
+                "oos_delta_vs_baseline": delta,
+                "runs_total": int(c_stats["total"]),
+                "runs_accepted": int(c_stats["accepted"] or 0),
+                "runs_discarded": int(c_stats["discarded"] or 0),
+            }
+            if d["oos_hit_rate"] is not None and float(d["oos_hit_rate"]) < 0.52:
+                opportunities.append(
+                    f"[{dom}] Hit-rate OOS sombra ({float(d['oos_hit_rate']) * 100:.2f}%) abaixo de 52%: continuar explorando filtros de regime e calibração (somente sombra)."
+                )
+            if d["oos_ece"] is not None and float(d["oos_ece"]) > 0.08:
+                opportunities.append(
+                    f"[{dom}] ECE OOS sombra ({float(d['oos_ece']):.4f}) acima de 0.08: testar maior shrinkage de probabilidade."
+                )
+
+        champions_by_asset: dict[str, Any] = {}
+        for row in asset_champs:
+            d = dict(row)
+            key = f"{d['domain']}:{d['symbol']}"
+            base = baseline_by_key.get((d["domain"], "ASSET", d["symbol"]))
+            champions_by_asset[key] = {
+                "domain": d["domain"],
+                "symbol": d["symbol"],
+                "config_hash": d["config_hash"],
+                "config": json.loads(d["config_json"]),
+                "oos_brier": d["oos_brier"],
+                "oos_ece": d["oos_ece"],
+                "oos_hit_rate": d["oos_hit_rate"],
+                "oos_directional_n": d["oos_directional_n"],
+                "oos_abstain_rate": d["oos_abstain_rate"],
+                "oos_anti_loss_triggers": d["oos_anti_loss_triggers"],
+                "asset_candle_count": d["asset_candle_count"],
+                "updated_at_ms": d["updated_at_ms"],
+                "oos_delta_vs_baseline": _delta(d, base),
+            }
+
+        if series:
+            dom_candles: dict[str, int] = {}
+            for (_, dom, _), candles in series.items():
+                dom_candles[dom] = dom_candles.get(dom, 0) + len(candles)
+            for dom, cnt in sorted(dom_candles.items()):
+                if cnt < MIN_DOMAIN_CANDLES:
+                    opportunities.append(
+                        f"[{dom}] Apenas {cnt}/{MIN_DOMAIN_CANDLES} candles reais fechados: acumulando amostra para iniciar otimização OOS."
+                    )
+
+        return {
+            **safety_flags(),
+            "active": True,
+            "min_domain_candles": MIN_DOMAIN_CANDLES,
+            "min_oos_directional_n": MIN_OOS_DIRECTIONAL_N,
+            "anti_repeat_new_candles": ANTI_REPEAT_NEW_CANDLES,
+            "auto_interval_ms": AUTO_OPT_INTERVAL_MS,
+            "auto_new_candles_threshold": AUTO_OPT_NEW_CANDLES,
+            "all_assets_enabled": True,
+            "asset_cap": None,
+            "total_runs": int(totals["total"] or 0),
+            "accepted_count": int(totals["accepted"] or 0),
+            "discarded_count": int(totals["discarded"] or 0),
+            "baseline_count": int(totals["baseline"] or 0),
+            "last_run_at_ms": totals["last_run_at_ms"],
+            "last_cycle_latency_ms": self.last_cycle_latency_ms,
+            "champions_by_domain": champions_by_domain,
+            "champions_by_asset": champions_by_asset,
+            "top_improvement_opportunities": opportunities,
+            "recent_runs": [dict(r) for r in recent],
+        }
