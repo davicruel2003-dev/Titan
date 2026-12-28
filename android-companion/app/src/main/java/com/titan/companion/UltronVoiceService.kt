@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.titan.companion.core.AccountMode
 import com.titan.companion.core.JarvisConversationGate
+import com.titan.companion.core.JarvisLocalResponder
 import com.titan.companion.core.OrbAudioLevel
 import com.titan.companion.core.UltronVoiceProfile
 import com.titan.companion.core.UltronWakeWord
@@ -48,6 +49,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     private var partialWakeHandled = false
     private var activeConversationMode = false
 
+    // PROPOSTA GB-157 (não compilada): barge-in, época de resposta e preferência de interrupção.
+    private var bargeInMonitor: BargeInMonitor? = null
+    private var replyEpoch: Int = 0
+    private var bargeInRearm: Runnable? = null
+
     companion object {
         private const val CHANNEL_ID = "titan_ultron_voice_channel"
         private const val NOTIFICATION_ID = 14801
@@ -56,6 +62,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         const val KEY_LISTEN = "voice_listen_enabled"
         const val ACTION_TEST_VOICE = "com.titan.companion.TEST_VOICE"
         const val TEST_PHRASE = "Bom dia, senhor. Sistemas TITAN operacionais e prontos."
+        /** Preferência (SharedPreferences) para ligar/desligar a interrupção por voz. Padrão: ligada. */
+        const val KEY_BARGE_IN = "jarvis_barge_in_enabled"
 
         fun hasMicPermission(context: Context): Boolean {
             return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -116,6 +124,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                     pcmAudioSeen = false
                     stopRecognizer()
                     CompanionStateHolder.updateSpeaking(true)
+                    startBargeInMonitor()
                 }
             }
 
@@ -230,6 +239,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
         handler.removeCallbacksAndMessages(null)
+        replyEpoch += 1
+        stopBargeInMonitor()
         stopRecognizer()
         tts?.stop()
         tts?.shutdown()
@@ -276,6 +287,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun finishSpeaking() {
+        stopBargeInMonitor()
         ttsSpeaking = false
         syllableDrop?.let { handler.removeCallbacks(it) }
         syllableDrop = null
@@ -283,6 +295,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
         if (activeConversationMode) {
+            // Mantém a conversa aberta: a próxima frase do Jeff é aceita sem repetir "Jarvis".
+            CompanionStateHolder.awaitingFollowUp = true
             scheduleConversationExpiry()
         } else {
             CompanionStateHolder.updateAudioLevel(0f)
@@ -301,6 +315,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
         stopRecognizer()
+        stopBargeInMonitor()
         beepSuppressor?.restoreAll()
         ttsSpeaking = true
         applySelectedVoice(engine)
@@ -351,9 +366,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    // PROPOSTA: o bipe de início pode tocar alguns ms depois de onReadyForSpeech
+                    // em alguns aparelhos/versões do app Google; 650 ms dá margem maior.
                     handler.postDelayed({
                         if (!ttsSpeaking) beepSuppressor?.restoreAll()
-                    }, 300L)
+                    }, 650L)
                 }
                 override fun onBeginningOfSpeech() {
                     if (CompanionStateHolder.awaitingFollowUp) {
@@ -386,10 +403,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                             CompanionStateHolder.listening = true
                         }
                         CompanionStateHolder.notifyChanged()
-                        if (!partialWakeHandled && UltronWakeWord.isWakeOnly(spoken)) {
-                            partialWakeHandled = true
-                            acknowledgeWake()
-                        }
+                        // PROPOSTA: não responder em resultado parcial. Um parcial "Jarvis"
+                        // pode ser só o começo de "Jarvis, que horas são?"; responder ali
+                        // fazia o Jarvis falar por cima da pergunta. A saudação sai no
+                        // resultado final (onResults), quando a frase inteira é conhecida.
+
                     }
                 }
 
@@ -463,7 +481,48 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         enterConversation()
         CompanionStateHolder.lastStatusMessage = "OUVINDO..."
         CompanionStateHolder.notifyChanged()
-        speak(com.titan.companion.core.JarvisLocalResponder.WAKE_REPLY)
+        speak(JarvisLocalResponder.WAKE_REPLY)
+    }
+
+    private fun bargeInEnabled(): Boolean {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARGE_IN, true)
+    }
+
+    private fun startBargeInMonitor() {
+        if (!active || !ttsSpeaking || !bargeInEnabled()) return
+        if (!hasMicPermission(this)) return
+        if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LISTEN, true)) return
+        val monitor = bargeInMonitor ?: BargeInMonitor { onBargeIn() }.also { bargeInMonitor = it }
+        monitor.start()
+    }
+
+    private fun stopBargeInMonitor() {
+        bargeInMonitor?.stop()
+    }
+
+    /** Jeff começou a falar enquanto o Jarvis falava: corta a fala e volta a ouvir. */
+    private fun onBargeIn() {
+        if (!ttsSpeaking) return
+        replyEpoch += 1 // descarta resposta de rede que chegar depois da interrupção
+        stopBargeInMonitor()
+        try {
+            tts?.stop()
+        } catch (_: Throwable) {
+        }
+        ttsSpeaking = false
+        CompanionStateHolder.updateSpeaking(false)
+        CompanionStateHolder.updateAudioLevel(0f)
+        if (activeConversationMode) {
+            CompanionStateHolder.awaitingFollowUp = true
+            CompanionStateHolder.updateListening(true)
+        }
+        CompanionStateHolder.lastStatusMessage = "OUVINDO..."
+        CompanionStateHolder.notifyChanged()
+        // Pequena espera para o AudioRecord liberar o microfone antes do SpeechRecognizer.
+        bargeInRearm?.let { handler.removeCallbacks(it) }
+        val rearm = Runnable { if (active && !ttsSpeaking) startListening() }
+        bargeInRearm = rearm
+        handler.postDelayed(rearm, 250L)
     }
 
     private fun handleSpokenText(spoken: String, alreadyAcknowledged: Boolean = false) {
@@ -471,7 +530,16 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             activeConversationMode = true
         }
         CompanionStateHolder.lastHeardText = spoken
-        val decision = UltronWakeWord.route(spoken, CompanionStateHolder.awaitingFollowUp)
+        val followUpOpen = CompanionStateHolder.awaitingFollowUp || activeConversationMode
+        val decision = UltronWakeWord.route(spoken, followUpOpen)
+        if (decision.route != WakeRoute.IGNORE && decision.route != WakeRoute.WAKE_ONLY &&
+            JarvisLocalResponder.isEndConversation(spoken)
+        ) {
+            speak(JarvisLocalResponder.endConversationReply())
+            leaveConversation()
+            UltronChatClient.resetConversation(this)
+            return
+        }
         when (decision.route) {
             WakeRoute.IGNORE -> {
                 CompanionStateHolder.notifyChanged()
@@ -500,8 +568,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 CompanionStateHolder.lastStatusMessage = "Consultando o TITAN..."
                 CompanionStateHolder.notifyChanged()
                 val question = if (decision.heardWakeWord) spoken else decision.payload
+                val epoch = replyEpoch
                 UltronChatClient.ask(this, question) { reply ->
-                    handler.post { speak(reply) }
+                    handler.post {
+                        if (epoch == replyEpoch && active) speak(reply)
+                    }
                 }
             }
         }

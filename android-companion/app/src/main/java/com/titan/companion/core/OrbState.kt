@@ -112,7 +112,7 @@ data class OrbVisualParams(
 
 /** Calm deep pt-BR voice profile for ULTRON (system TTS, not a cloned voice). */
 object UltronVoiceProfile {
-    const val PITCH: Float = 0.98f
-    const val SPEECH_RATE: Float = 1.08f
+    const val PITCH: Float = 0.86f
+    const val SPEECH_RATE: Float = 0.94f
     const val LANGUAGE: String = "pt-BR"
 }

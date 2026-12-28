@@ -5,7 +5,8 @@ package com.titan.companion.core
  * Follow-up speech is accepted only after Jarvis was explicitly activated.
  */
 object JarvisConversationGate {
-    const val FOLLOW_UP_WINDOW_MS: Long = 9_000L
+    // PROPOSTA GB-157: 15 s (antes 9 s) para dar tempo de formular a próxima pergunta.
+    const val FOLLOW_UP_WINDOW_MS: Long = 15_000L
 
     fun acceptsUtterance(text: String?, activeConversationMode: Boolean): Boolean {
         if (text.isNullOrBlank()) return false

@@ -20,6 +20,7 @@ import com.titan.companion.core.JarvisVoiceSelector
 import com.titan.companion.core.VoiceCandidate
 import com.titan.companion.core.JarvisLocalResponder
 import com.titan.companion.core.JarvisConversationGate
+import com.titan.companion.core.BargeInDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -301,8 +302,8 @@ class CompanionCoreTest {
         assertEquals(OrbState.MONITORING, OrbState.resolve(killSwitch = false, speaking = false, monitoring = true))
         assertEquals(OrbState.IDLE, OrbState.resolve(killSwitch = false, speaking = false, monitoring = false))
 
-        assertEquals(0.98f, UltronVoiceProfile.PITCH, 0.0001f)
-        assertEquals(1.08f, UltronVoiceProfile.SPEECH_RATE, 0.0001f)
+        assertEquals(0.86f, UltronVoiceProfile.PITCH, 0.0001f)
+        assertEquals(0.94f, UltronVoiceProfile.SPEECH_RATE, 0.0001f)
     }
 
     @Test
@@ -522,16 +523,16 @@ class CompanionCoreTest {
         val picked = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed)
         assertEquals("pt-br-x-ptd-local", picked.name)
         assertTrue(picked.maleVoiceInstalled)
-        assertEquals(0.98f, picked.pitch, 0.0001f)
-        assertEquals(1.08f, picked.speechRate, 0.0001f)
+        assertEquals(0.86f, picked.pitch, 0.0001f)
+        assertEquals(0.94f, picked.speechRate, 0.0001f)
 
         val pteOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-pte-local")))
         assertEquals("pt-br-x-pte-local", pteOnly.name)
 
         val femaleOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-ptb-local")))
         assertFalse(femaleOnly.maleVoiceInstalled)
-        assertEquals(0.96f, femaleOnly.pitch, 0.0001f)
-        assertEquals(1.08f, femaleOnly.speechRate, 0.0001f)
+        assertEquals(0.90f, femaleOnly.pitch, 0.0001f)
+        assertEquals(0.96f, femaleOnly.speechRate, 0.0001f)
 
         val manual = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed, "pt-br-x-pte-local")
         assertEquals("pt-br-x-pte-local", manual.name)
@@ -540,6 +541,7 @@ class CompanionCoreTest {
 
     @Test
     fun testJarvisLocalResponderAnswersGreetingsOfflineAndLeavesMarketQuestionsForChat() {
+        JarvisLocalResponder.resetRotation()
         assertEquals("Sim, senhor. Estou escutando.", JarvisLocalResponder.replyFor("Jarvis, você tá me escutando?", null))
         assertEquals("Bom dia, senhor. Estou à disposição.", JarvisLocalResponder.replyFor("bom dia", null))
         assertEquals("Eu sou o Jarvis, assistente do TITAN, senhor.", JarvisLocalResponder.replyFor("quem é você?", null))
@@ -563,5 +565,63 @@ class CompanionCoreTest {
         assertTrue(JarvisConversationGate.drivesMicLevel(true, false))
         assertTrue(JarvisConversationGate.drivesMicLevel(false, true))
         assertEquals(WakeRoute.IGNORE, UltronWakeWord.route("bom dia", false).route)
+    }
+
+    // ---- PROPOSTA GB-157 (não compilada): testes novos para os patches ----
+
+    @Test
+    fun testWakeReplyGreetsJeffAndLocalRepliesVary() {
+        JarvisLocalResponder.resetRotation()
+        assertEquals("Olá, Jeff. O que vamos fazer?", JarvisLocalResponder.WAKE_REPLY)
+        assertEquals("Olá, Jeff. O que vamos fazer?", JarvisLocalResponder.replyFor("Jarvis", null))
+        val a = JarvisLocalResponder.replyFor("quem é você?", null)
+        val b = JarvisLocalResponder.replyFor("quem é você?", null)
+        assertTrue(a != null && a.contains("Jarvis"))
+        assertTrue(a != b)
+        assertNull(JarvisLocalResponder.replyFor("Jarvis qual a banca", null))
+    }
+
+    @Test
+    fun testEndConversationPhrasesDoNotCatchMarketQuestions() {
+        assertTrue(JarvisLocalResponder.isEndConversation("tchau"))
+        assertTrue(JarvisLocalResponder.isEndConversation("Jarvis, encerrar conversa"))
+        assertFalse(JarvisLocalResponder.isEndConversation("qual a banca"))
+        assertFalse(JarvisLocalResponder.isEndConversation("parar"))
+    }
+
+    private fun pcmFrame(amplitude: Int): ByteArray {
+        val out = ByteArray(640)
+        var i = 0
+        while (i + 1 < out.size) {
+            val v = if ((i / 2) % 2 == 0) amplitude else -amplitude
+            out[i] = (v and 0xFF).toByte()
+            out[i + 1] = ((v shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
+    }
+
+    @Test
+    fun testBargeInDetectorIgnoresEchoAndFiresOnSustainedUserSpeech() {
+        val detector = BargeInDetector()
+        val echo = pcmFrame(600)      // eco baixo do alto-falante
+        val user = pcmFrame(9000)     // voz do usuário perto do microfone
+        repeat(40) { assertFalse(detector.onFrame(echo)) }
+        var fired = false
+        repeat(8) { if (detector.onFrame(user)) fired = true }
+        assertTrue(fired)
+        // Depois de disparar, não dispara de novo até reset().
+        assertFalse(detector.onFrame(user))
+        detector.reset()
+        assertFalse(detector.triggered)
+    }
+
+    @Test
+    fun testBargeInDetectorDoesNotFireOnShortNoiseBurst() {
+        val detector = BargeInDetector()
+        repeat(20) { detector.onFrame(pcmFrame(500)) }
+        assertFalse(detector.onFrame(pcmFrame(9000)))
+        assertFalse(detector.onFrame(pcmFrame(9000)))
+        repeat(10) { assertFalse(detector.onFrame(pcmFrame(500))) }
     }
 }
