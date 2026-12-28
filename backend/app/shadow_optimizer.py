@@ -44,6 +44,13 @@ AUTO_OPT_INTERVAL_MS = 10 * 60 * 1000
 AUTO_OPT_NEW_CANDLES = 50
 DEFAULT_MAX_CANDIDATES = 12
 CYCLE_TIME_BUDGET_S = 1.5
+# Absolute ceiling for one cycle when guaranteed fair slices (every timeframe with
+# closed candles + the per-asset slice) need to finish their minimum evaluation
+# after the soft budget expired. Keeps the off-loop cycle strictly bounded.
+CYCLE_HARD_CAP_S = 2.5
+MIN_SLICE_EVALUATIONS = 1
+MIN_ASSETS_PER_CYCLE = 2
+ASSET_SLICE_RESERVE_FRACTION = 0.25
 
 PROB_SHRINKAGE_GRID: tuple[float, ...] = (0.35, 0.50, 0.65, 0.80, 1.0)
 MIN_CONFIDENCE_GRID: tuple[float, ...] = (0.53, 0.56, 0.59, 0.62, 0.66)
@@ -63,6 +70,10 @@ SIGNAL_MODE_GRID: tuple[str, ...] = (
     "mean_reversion_exhaustion",
     "mtf_aligned",
 )
+# Challenger-only mode, appended to the catalog AFTER the legacy stride ordering so
+# every pre-existing candidate keeps its exact catalog position.
+WICK_REJECTION_SIGNAL_MODE = "wick_rejection_exhaustion"
+MIN_WICK_RATIO_GRID: tuple[float, ...] = (0.35, 0.45, 0.55)
 PLATT_SIGNAL_MODES = frozenset({"mean_reversion_exhaustion", "mtf_aligned"})
 PAYOUT_85 = 0.85
 
@@ -149,6 +160,12 @@ CREATE TABLE IF NOT EXISTS shadow_timeframe_champions (
   candle_count INTEGER NOT NULL DEFAULT 0,
   updated_at_ms INTEGER NOT NULL,
   PRIMARY KEY (domain, interval)
+);
+
+CREATE TABLE IF NOT EXISTS shadow_optimizer_schedule (
+  key TEXT PRIMARY KEY,
+  cursor INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -438,14 +455,49 @@ def _precompute_series_features(candles: list[dict[str, Any]]) -> list[dict[str,
                 "regime": regime,
                 "vol_bucket": vol_bucket,
                 "rsi": rsi,
+                "rsi7": rsi7,
+                "bb_z": bb_z,
+                "upper_wick_ratio": upper_wick_ratio,
+                "lower_wick_ratio": lower_wick_ratio,
                 "outcome": outcome,
             }
         )
     return feats
 
 
+def wick_rejection_direction(feat: dict[str, Any], min_wick_ratio: float) -> str | None:
+    """Strictly causal wick-rejection exhaustion signal on the CLOSED signal candle.
+
+    Requires BOTH overextension AND a rejection wick confirmation:
+      - CALL (SHADOW_UP): oversold/down-exhaustion (RSI7 <= 30, Bollinger z <= -1.5, or
+        >= 3 consecutive down candles) AND lower_wick_ratio >= min_wick_ratio.
+      - PUT (SHADOW_DOWN): overbought/up-exhaustion (RSI7 >= 70, Bollinger z >= +1.5, or
+        >= 3 consecutive up candles) AND upper_wick_ratio >= min_wick_ratio.
+    Uses only features of the current closed candle. Returns None => abstain.
+    """
+    if not feat.get("ready"):
+        return None
+    rsi7 = float(feat.get("rsi7", 50.0))
+    bb_z = float(feat.get("bb_z", 0.0))
+    streak_len = int(feat.get("streak_len", 0) or 0)
+    streak_dir = int(feat.get("streak_dir", 0) or 0)
+    upper = float(feat.get("upper_wick_ratio", 0.0) or 0.0)
+    lower = float(feat.get("lower_wick_ratio", 0.0) or 0.0)
+    thr = float(min_wick_ratio)
+
+    down_exhaustion = rsi7 <= 30.0 or bb_z <= -1.5 or (streak_dir < 0 and streak_len >= 3)
+    up_exhaustion = rsi7 >= 70.0 or bb_z >= 1.5 or (streak_dir > 0 and streak_len >= 3)
+    call = down_exhaustion and lower >= thr
+    put = up_exhaustion and upper >= thr
+    if call and not put:
+        return SHADOW_UP
+    if put and not call:
+        return SHADOW_DOWN
+    return None
+
+
 def _raw_score_for_mode(feat: dict[str, Any], signal_mode: str) -> float:
-    if signal_mode == "mean_reversion_exhaustion":
+    if signal_mode in ("mean_reversion_exhaustion", WICK_REJECTION_SIGNAL_MODE):
         return float(feat.get("exhaustion_score") or 0.0)
     return _logit(_raw_prob_for_mode(feat, signal_mode))
 
@@ -471,7 +523,7 @@ def _mtf_gate_abstain(feat: dict[str, Any], direction: str) -> bool:
 
 
 def _raw_prob_for_mode(feat: dict[str, Any], signal_mode: str) -> float:
-    if signal_mode == "mean_reversion_exhaustion":
+    if signal_mode in ("mean_reversion_exhaustion", WICK_REJECTION_SIGNAL_MODE):
         return float(feat.get("exhaustion_p") or 0.5)
     if signal_mode == "momentum_ema":
         return float(feat["momentum_ema_p"])
@@ -718,6 +770,16 @@ def evaluate_candidate_walkforward(
             if signal_mode == "mean_reversion_exhaustion" and abs(float(f.get("exhaustion_score") or 0.0)) < exhaustion_thr:
                 oos_abstains += 1
                 continue
+            wick_forced_abstain = False
+            if signal_mode == WICK_REJECTION_SIGNAL_MODE:
+                wick_dir = wick_rejection_direction(f, float(cfg.get("min_wick_ratio", 0.45)))
+                if wick_dir is None:
+                    wick_forced_abstain = True
+                else:
+                    direction = wick_dir
+            if wick_forced_abstain:
+                oos_abstains += 1
+                continue
             if signal_mode == "mtf_aligned":
                 base_dir = SHADOW_UP if float(f.get("baseline_p") or 0.5) >= 0.5 else SHADOW_DOWN
                 direction = base_dir
@@ -847,7 +909,31 @@ def _build_candidate_catalog() -> list[dict[str, Any]]:
     # Deterministic stride ordering so every batch of 12 explores diverse modes, regimes, shrinkage & thresholds
     n = len(all_cfgs)
     stride = 197  # coprime with 3600 (3600 = 2^4 * 3^2 * 5^2; 197 is prime)
-    return [all_cfgs[(i * stride) % n] for i in range(n)]
+    ordered = [all_cfgs[(i * stride) % n] for i in range(n)]
+    wick_cfgs: list[dict[str, Any]] = []
+    for min_wick_ratio, regime_filter, prob_shrinkage, min_confidence, max_losses, cooldown in itertools.product(
+        MIN_WICK_RATIO_GRID,
+        REGIME_FILTER_GRID,
+        PROB_SHRINKAGE_GRID,
+        MIN_CONFIDENCE_GRID,
+        MAX_CONSECUTIVE_LOSSES_GRID,
+        COOLDOWN_BARS_GRID,
+    ):
+        wick_cfgs.append(
+            {
+                "signal_mode": WICK_REJECTION_SIGNAL_MODE,
+                "min_wick_ratio": min_wick_ratio,
+                "prob_shrinkage": prob_shrinkage,
+                "min_confidence": min_confidence,
+                "regime_filter": regime_filter,
+                "max_consecutive_losses": max_losses,
+                "cooldown_bars": cooldown,
+            }
+        )
+    m = len(wick_cfgs)
+    wick_stride = 197 if math.gcd(197, m) == 1 else 1
+    ordered.extend(wick_cfgs[(i * wick_stride) % m] for i in range(m))
+    return ordered
 
 
 CANDIDATE_CATALOG: list[dict[str, Any]] = _build_candidate_catalog()
@@ -1121,6 +1207,8 @@ class ShadowAutoOptimizer:
         max_candidates: int,
         now_ms: int,
         deadline: float,
+        min_evaluations: int = 0,
+        hard_deadline: float | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         evaluated = 0
@@ -1196,7 +1284,10 @@ class ShadowAutoOptimizer:
         checked = 0
         idx = run_count % catalog_len
         while evaluated < max_candidates and checked < catalog_len:
-            if time.perf_counter() >= deadline:
+            now_perf = time.perf_counter()
+            if hard_deadline is not None and now_perf >= hard_deadline:
+                break
+            if now_perf >= deadline and evaluated >= min_evaluations:
                 break
             cfg = CANDIDATE_CATALOG[idx]
             idx = (idx + 1) % catalog_len
@@ -1255,6 +1346,32 @@ class ShadowAutoOptimizer:
             "skipped_repeat": skipped_repeat,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
+
+    def _rotation_cursor(self, key: str, advance: bool = True) -> int:
+        """Read and (optionally) advance a persisted round-robin cursor (survives restarts)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT cursor FROM shadow_optimizer_schedule WHERE key=?", (key,)
+            ).fetchone()
+            cur = int(row["cursor"]) if row else 0
+            if not advance:
+                return cur
+            self._conn.execute(
+                """INSERT INTO shadow_optimizer_schedule (key, cursor, updated_at_ms) VALUES (?,?,?)
+                   ON CONFLICT(key) DO UPDATE SET cursor=excluded.cursor, updated_at_ms=excluded.updated_at_ms""",
+                (key, cur + 1, int(time.time() * 1000)),
+            )
+            self._conn.commit()
+        return cur
+
+    def _advance_rotation_cursor(self, key: str, step: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO shadow_optimizer_schedule (key, cursor, updated_at_ms) VALUES (?,?,?)
+                   ON CONFLICT(key) DO UPDATE SET cursor=cursor+excluded.cursor, updated_at_ms=excluded.updated_at_ms""",
+                (key, max(1, int(step)), int(time.time() * 1000)),
+            )
+            self._conn.commit()
 
     def run_cycle_for_series(
         self,
@@ -1333,25 +1450,38 @@ class ShadowAutoOptimizer:
                 by_tf_candles[interval] = by_tf_candles.get(interval, 0) + len(candles)
                 by_asset_tf_feats.setdefault((sym, interval), {})[sid] = feats
 
-            # Domain champion stays within a single timeframe so 1m/5m/15m evidence is never pooled.
-            # Prefer 1m when present (legacy domain champion), otherwise the only available timeframe.
+            # Fair scheduling (fixes live 5m / per-asset starvation):
+            # slices = [DOMAIN] + timeframes (duration order) + [ASSETS]. Each cycle a
+            # persisted round-robin cursor rotates which slice runs first, every slice gets
+            # a fair share of the remaining soft budget, and every slice is guaranteed its
+            # minimum evaluation (bounded by CYCLE_HARD_CAP_S) even if the soft budget expired.
             domain_interval = "1m" if "1m" in by_tf_feats else sorted(by_tf_feats)[0]
-            domain_reports[domain] = self._optimize_scope(
-                domain=domain,
-                scope="DOMAIN",
-                symbol="",
-                series_features=by_tf_feats[domain_interval],
-                candle_count=by_tf_candles[domain_interval],
-                max_candidates=max(1, int(max_candidates)),
-                now_ms=now_ms,
-                deadline=deadline,
-            )
-            domain_reports[domain]["interval"] = domain_interval
+            tf_order_all = sorted(by_tf_feats, key=lambda iv: (_interval_ms(iv), iv))
+            eligible_tfs = [iv for iv in tf_order_all if by_tf_candles[iv] >= MIN_DOMAIN_CANDLES]
+            eligible_assets = [
+                key for key in sorted(by_asset_tf_feats, key=lambda k: (k[0], _interval_ms(k[1]), k[1]))
+                if sum(len(v) for v in by_asset_tf_feats[key].values()) >= MIN_DOMAIN_CANDLES
+            ]
+
+            slices: list[tuple[str, str]] = [("DOMAIN", domain_interval)]
+            slices += [("TIMEFRAME", iv) for iv in eligible_tfs]
+            if eligible_assets:
+                slices.append(("ASSETS", ""))
+            cursor = self._rotation_cursor(f"slice:{domain}")
+            offset = cursor % len(slices)
+            rotated = slices[offset:] + slices[:offset]
+
+            budget_s = max(0.2, float(time_budget_s))
+            hard_deadline = t_start + max(budget_s, CYCLE_HARD_CAP_S)
+            soft_deadline = deadline
+
+            def _fair_share(remaining_slices: int, reserve_s: float) -> float:
+                now_perf = time.perf_counter()
+                avail = max(0.0, soft_deadline - now_perf - reserve_s)
+                return now_perf + avail / max(1, remaining_slices)
 
             timeframe_reports: dict[str, Any] = {}
-            for interval in sorted(by_tf_feats):
-                if time.perf_counter() >= deadline:
-                    break
+            for interval in tf_order_all:
                 tf_count = by_tf_candles[interval]
                 if tf_count < MIN_DOMAIN_CANDLES:
                     timeframe_reports[f"{domain}:{interval}"] = {
@@ -1361,46 +1491,96 @@ class ShadowAutoOptimizer:
                         "interval": interval,
                         "candles": tf_count,
                     }
-                    continue
-                timeframe_reports[f"{domain}:{interval}"] = self._optimize_scope(
-                    domain=domain,
-                    scope="TIMEFRAME",
-                    symbol=interval,
-                    series_features=by_tf_feats[interval],
-                    candle_count=tf_count,
-                    max_candidates=max(2, min(8, int(max_candidates))),
-                    now_ms=now_ms,
-                    deadline=deadline,
-                )
-                timeframe_reports[f"{domain}:{interval}"]["interval"] = interval
-            domain_reports[domain]["timeframes"] = timeframe_reports
 
-            # Per-asset optimization, strictly one timeframe per evaluation (no cross-timeframe pooling).
-            per_asset_budget = max(2, min(6, int(max_candidates) // 2))
-            for sym, interval in sorted(by_asset_tf_feats):
-                if time.perf_counter() >= deadline:
-                    break
-                feats_map = by_asset_tf_feats[(sym, interval)]
-                acount = sum(len(v) for v in feats_map.values())
-                # candle count is feature length == candle length
-                if acount < MIN_DOMAIN_CANDLES:
-                    continue
-                asset_key = f"{domain}:{sym}" if interval == "1m" else f"{domain}:{sym}:{interval}"
-                # Legacy asset champion key remains domain:symbol for 1m.
-                # Non-1m assets are optimized under TIMEFRAME? Keep asset scope but symbol includes interval
-                # only when interval != 1m so 1m and 5m champions cannot overwrite each other.
-                asset_symbol = sym if interval == "1m" else f"{sym}|{interval}"
-                asset_reports[asset_key] = self._optimize_scope(
-                    domain=domain,
-                    scope="ASSET",
-                    symbol=asset_symbol,
-                    series_features=feats_map,
-                    candle_count=acount,
-                    max_candidates=per_asset_budget,
-                    now_ms=now_ms,
-                    deadline=deadline,
+            asset_cursor = self._rotation_cursor(f"asset:{domain}", advance=False) if eligible_assets else 0
+            schedule_log: list[str] = []
+            for pos, (kind, ident) in enumerate(rotated):
+                remaining_slices = len(rotated) - pos
+                later_has_assets = any(k == "ASSETS" for k, _ in rotated[pos + 1:])
+                reserve = (
+                    ASSET_SLICE_RESERVE_FRACTION * budget_s
+                    if later_has_assets
+                    else 0.0
                 )
-                asset_reports[asset_key]["interval"] = interval
+                if kind == "DOMAIN":
+                    domain_reports[domain] = self._optimize_scope(
+                        domain=domain,
+                        scope="DOMAIN",
+                        symbol="",
+                        series_features=by_tf_feats[domain_interval],
+                        candle_count=by_tf_candles[domain_interval],
+                        max_candidates=max(1, int(max_candidates)),
+                        now_ms=now_ms,
+                        deadline=min(soft_deadline, _fair_share(remaining_slices, reserve)),
+                        min_evaluations=MIN_SLICE_EVALUATIONS,
+                        hard_deadline=hard_deadline,
+                    )
+                    domain_reports[domain]["interval"] = domain_interval
+                    schedule_log.append(f"DOMAIN:{domain_interval}")
+                elif kind == "TIMEFRAME":
+                    interval = ident
+                    timeframe_reports[f"{domain}:{interval}"] = self._optimize_scope(
+                        domain=domain,
+                        scope="TIMEFRAME",
+                        symbol=interval,
+                        series_features=by_tf_feats[interval],
+                        candle_count=by_tf_candles[interval],
+                        max_candidates=max(2, min(8, int(max_candidates))),
+                        now_ms=now_ms,
+                        deadline=min(soft_deadline, _fair_share(remaining_slices, reserve)),
+                        min_evaluations=MIN_SLICE_EVALUATIONS,
+                        hard_deadline=hard_deadline,
+                    )
+                    timeframe_reports[f"{domain}:{interval}"]["interval"] = interval
+                    schedule_log.append(f"TIMEFRAME:{interval}")
+                else:
+                    # Per-asset optimization, strictly one timeframe per evaluation (no cross-timeframe pooling).
+                    per_asset_budget = max(2, min(6, int(max_candidates) // 2))
+                    n_assets = len(eligible_assets)
+                    a_off = asset_cursor % n_assets
+                    rotated_assets = eligible_assets[a_off:] + eligible_assets[:a_off]
+                    guaranteed_assets = min(MIN_ASSETS_PER_CYCLE, n_assets)
+                    assets_done = 0
+                    for sym, interval in rotated_assets:
+                        now_perf = time.perf_counter()
+                        if now_perf >= hard_deadline:
+                            break
+                        if now_perf >= soft_deadline and assets_done >= guaranteed_assets:
+                            break
+                        feats_map = by_asset_tf_feats[(sym, interval)]
+                        acount = sum(len(v) for v in feats_map.values())
+                        asset_key = f"{domain}:{sym}" if interval == "1m" else f"{domain}:{sym}:{interval}"
+                        # Legacy asset champion key remains domain:symbol for 1m.
+                        # Non-1m assets keep symbol|interval so 1m and 5m champions cannot overwrite each other.
+                        asset_symbol = sym if interval == "1m" else f"{sym}|{interval}"
+                        left = max(1, guaranteed_assets - assets_done)
+                        asset_reports[asset_key] = self._optimize_scope(
+                            domain=domain,
+                            scope="ASSET",
+                            symbol=asset_symbol,
+                            series_features=feats_map,
+                            candle_count=acount,
+                            max_candidates=per_asset_budget,
+                            now_ms=now_ms,
+                            deadline=min(soft_deadline, _fair_share(left, 0.0)) if assets_done < guaranteed_assets else soft_deadline,
+                            min_evaluations=MIN_SLICE_EVALUATIONS if assets_done < guaranteed_assets else 0,
+                            hard_deadline=hard_deadline,
+                        )
+                        asset_reports[asset_key]["interval"] = interval
+                        assets_done += 1
+                        schedule_log.append(f"ASSET:{asset_key}")
+                    # Advance by the number of assets actually served so the next cycle
+                    # resumes right after the last evaluated asset (full coverage, no overlap).
+                    self._advance_rotation_cursor(f"asset:{domain}", assets_done)
+            if domain not in domain_reports:
+                domain_reports[domain] = {"skipped": False, "domain": domain}
+            domain_reports[domain]["timeframes"] = timeframe_reports
+            domain_reports[domain]["schedule"] = {
+                "rotation_cursor": cursor,
+                "slice_order": schedule_log,
+                "asset_rotation_cursor": asset_cursor,
+                "fair_round_robin": True,
+            }
 
         total_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
         self.last_cycle_latency_ms = total_latency_ms
@@ -1424,6 +1604,35 @@ class ShadowAutoOptimizer:
             force=False,
             now_ms=now_ms,
         )
+
+    def _champion_wilson_ev(
+        self, domain: str, scope: str, symbol: str, champ: dict[str, Any]
+    ) -> tuple[int | None, float | None, float | None]:
+        """Wilson LCB 95% + EV @85% for a champion, from its recorded OOS run.
+
+        Falls back to hits derived from the stored hit_rate * directional_n when the
+        ledger row predates the oos_hits column. Read-only.
+        """
+        n = int(champ.get("oos_directional_n") or 0)
+        hit_rate = champ.get("oos_hit_rate")
+        row = self._conn.execute(
+            """SELECT oos_hits, oos_directional_n, oos_wilson_lcb_95, oos_ev_at_85_payout
+               FROM shadow_optimizer_runs
+               WHERE domain=? AND scope=? AND symbol=? AND config_hash=?
+               ORDER BY id DESC LIMIT 1""",
+            (domain, scope, symbol, champ["config_hash"]),
+        ).fetchone()
+        hits: int | None = None
+        wilson: float | None = None
+        if row is not None and row["oos_hits"] is not None:
+            hits = int(row["oos_hits"])
+            wilson = row["oos_wilson_lcb_95"]
+        elif hit_rate is not None and n > 0:
+            hits = int(round(float(hit_rate) * n))
+        if wilson is None and hits is not None and n > 0:
+            wilson = wilson_lcb_95(hits, n)
+        ev = ev_at_85_payout(float(hit_rate)) if hit_rate is not None else None
+        return hits, wilson, ev
 
     def status(
         self,
@@ -1497,7 +1706,13 @@ class ShadowAutoOptimizer:
             base = baseline_by_key.get((dom, "DOMAIN", ""))
             delta = _delta(d, base)
             c_stats = counts_by_domain.get(dom, {"total": 0, "accepted": 0, "discarded": 0})
+            d_hits, d_wilson, d_ev = self._champion_wilson_ev(dom, "DOMAIN", "", d)
             champions_by_domain[dom] = {
+                "oos_hits": d_hits,
+                "oos_wilson_lcb_95": d_wilson,
+                "wilson_lcb_95": d_wilson,
+                "oos_ev_at_85_payout": d_ev,
+                "ev_at_85_payout": d_ev,
                 "config_hash": d["config_hash"],
                 "config": json.loads(d["config_json"]),
                 "oos_brier": d["oos_brier"],
@@ -1597,7 +1812,7 @@ class ShadowAutoOptimizer:
             "champions_by_asset": champions_by_asset,
             "champions_by_timeframe": champions_by_timeframe,
             "timeframe_isolation": True,
-            "signal_modes": list(SIGNAL_MODE_GRID),
+            "signal_modes": [*SIGNAL_MODE_GRID, WICK_REJECTION_SIGNAL_MODE],
             "top_improvement_opportunities": opportunities,
             "recent_runs": [dict(r) for r in recent],
         }

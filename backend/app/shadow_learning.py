@@ -37,7 +37,9 @@ from .shadow_optimizer import (
     DEFAULT_MAX_CANDIDATES,
     ShadowAutoOptimizer,
     classify_causal_context,
+    ev_at_85_payout,
     safety_flags,
+    wilson_lcb_95,
 )
 
 log = logging.getLogger(__name__)
@@ -1003,6 +1005,72 @@ class ShadowLearningEngine:
             "improvement_opportunities": opportunities,
         }
 
+    def direction_breakdown(self) -> dict[str, Any]:
+        """Scored shadow directional results split by CALL (SHADOW_UP) vs PUT (SHADOW_DOWN).
+
+        Read-only aggregate over real scored shadow predictions, overall and per
+        domain:interval. Never mixes domains.
+        """
+        with self._lock:
+            if self._closed:
+                rows = []
+            else:
+                rows = self._conn.execute(
+                    """SELECT domain, interval, prediction,
+                              SUM(CASE WHEN hit=1 THEN 1 ELSE 0 END) AS hits,
+                              SUM(CASE WHEN hit=0 THEN 1 ELSE 0 END) AS losses,
+                              COUNT(*) AS total
+                       FROM shadow_predictions
+                       WHERE outcome IS NOT NULL AND hit IS NOT NULL AND prediction IN (?, ?)
+                       GROUP BY domain, interval, prediction""",
+                    (SHADOW_UP, SHADOW_DOWN),
+                ).fetchall()
+
+        def _empty() -> dict[str, int]:
+            return {"hits": 0, "losses": 0, "total": 0}
+
+        def _finish(acc: dict[str, int]) -> dict[str, Any]:
+            total = int(acc["total"])
+            hits = int(acc["hits"])
+            hr = (hits / total) if total > 0 else None
+            return {
+                "hits": hits,
+                "losses": int(acc["losses"]),
+                "total": total,
+                "hit_rate": hr,
+                "wilson_lcb_95": wilson_lcb_95(hits, total) if total > 0 else None,
+                "ev_at_85_payout": ev_at_85_payout(hr),
+            }
+
+        label = {SHADOW_UP: "CALL", SHADOW_DOWN: "PUT"}
+        overall = {"CALL": _empty(), "PUT": _empty()}
+        by_tf: dict[str, dict[str, dict[str, int]]] = {}
+        by_dom: dict[str, dict[str, dict[str, int]]] = {}
+        for r in rows:
+            side = label[str(r["prediction"])]
+            vals = {"hits": int(r["hits"] or 0), "losses": int(r["losses"] or 0), "total": int(r["total"] or 0)}
+            tf_key = f"{r['domain']}:{r['interval']}"
+            slot_tf = by_tf.setdefault(tf_key, {"CALL": _empty(), "PUT": _empty()})[side]
+            slot_dom = by_dom.setdefault(str(r["domain"]), {"CALL": _empty(), "PUT": _empty()})[side]
+            for k, v in vals.items():
+                overall[side][k] += v
+                slot_tf[k] += v
+                slot_dom[k] += v
+        return {
+            "CALL": {**_finish(overall["CALL"]), "prediction": SHADOW_UP, "action": "COMPRA"},
+            "PUT": {**_finish(overall["PUT"]), "prediction": SHADOW_DOWN, "action": "VENDA"},
+            "by_timeframe": {
+                k: {side: _finish(v[side]) for side in ("CALL", "PUT")}
+                for k, v in sorted(by_tf.items(), key=lambda kv: (kv[0].split(":")[0], _interval_to_ms(kv[0].split(":")[1]), kv[0]))
+            },
+            "by_domain": {
+                k: {side: _finish(v[side]) for side in ("CALL", "PUT")}
+                for k, v in sorted(by_dom.items())
+            },
+            "mapping": {"CALL": SHADOW_UP, "PUT": SHADOW_DOWN},
+            "shadow_only": True,
+        }
+
     def latest_metrics(self) -> dict[str, Any] | None:
         with self._lock:
             if self._closed:
@@ -1076,6 +1144,7 @@ class ShadowLearningEngine:
             "shadow_pending_predictions": pending,
             "shadow_scored_predictions": scored,
             "shadow_metrics": self.latest_metrics(),
+            "by_direction": self.direction_breakdown(),
             "blocked_repeat_loss_patterns": blocked_patterns,
             "repeat_loss_policy": {
                 "min_n": REPEAT_LOSS_MIN_N,
