@@ -1966,6 +1966,26 @@ class UltronOrchestrator:
                     )
                 if asset_champs:
                     lines.append(f"- Campeões por ativo registrados: {len(asset_champs)} ativo(s).")
+                tf_champs = opt.get("champions_by_timeframe") or {}
+                for key, info in sorted(tf_champs.items()):
+                    hr = info.get("oos_hit_rate")
+                    hr_s = f"{hr * 100:.2f}%" if hr is not None else "n/d"
+                    br = info.get("oos_brier")
+                    br_s = f"{br:.4f}" if br is not None else "n/d"
+                    ece = info.get("oos_ece")
+                    ece_s = f"{ece:.4f}" if ece is not None else "n/d"
+                    wil = info.get("oos_wilson_lcb_95")
+                    wil_s = f"{wil * 100:.2f}%" if wil is not None else "n/d"
+                    ev = info.get("oos_ev_at_85_payout")
+                    ev_s = f"{ev:+.4f}" if ev is not None else "n/d"
+                    ab = info.get("oos_abstain_rate")
+                    ab_s = f"{ab * 100:.1f}%" if ab is not None else "n/d"
+                    lines.append(
+                        f"- Campeão por timeframe [{key}]: modo={info['config'].get('signal_mode')}, "
+                        f"hit_rate_OOS={hr_s}, wilson_lcb_95={wil_s}, ev_at_85_payout={ev_s}, "
+                        f"brier_OOS={br_s}, ece_OOS={ece_s}, abstain_rate={ab_s} "
+                        f"(n={info.get('oos_directional_n', 0)})."
+                    )
                 lines.append(
                     f"- Travas: shadow_only=True, Operar={'ON' if st.get('operar_enabled') else 'OFF (banca congelada)'}, "
                     "DECISION=AGUARDAR, REAL_ORDERS=0."

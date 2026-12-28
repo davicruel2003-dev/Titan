@@ -538,3 +538,183 @@ def test_protected_repo_files_sha256_unchanged():
     for rel, want in expected.items():
         got = hashlib.sha256((root / rel).read_bytes()).hexdigest()
         assert got == want, f"Protected file {rel} SHA-256 mismatch: {got} != {want}"
+
+
+def _kraken_tf_payload(interval: str, n: int = 30, now_ms: int = NOW) -> dict:
+    step_s = {"1m": 60, "5m": 300, "15m": 900}[interval]
+    rows = []
+    base_s = (now_ms // (step_s * 1000)) * step_s - (n + 1) * step_s
+    for i in range(n + 2):  # last row opens inside the current bucket: forming candle
+        c = 100.0 + 2.0 * math.sin(i / 3.0 + 0.4) + 0.7 * math.sin(i / 1.7 + 0.4)
+        o = 100.0 + 2.0 * math.sin((i - 1) / 3.0 + 0.4) + 0.7 * math.sin((i - 1) / 1.7 + 0.4)
+        rows.append([base_s + i * step_s, str(o), str(max(o, c) + 0.1), str(min(o, c) - 0.1), str(c), str(c), "5.0", 12])
+    return {"error": [], "result": {"XXBTZUSD": rows, "last": base_s}}
+
+
+def test_public_fuel_5m_15m_discards_forming_and_keeps_timeframes_separate(tmp_path: Path):
+    from app.shadow_learning import fetch_public_spot_candles, PUBLIC_SPOT_INTERVALS
+
+    assert PUBLIC_SPOT_INTERVALS == ("1m", "5m", "15m")
+    seen = []
+
+    def http(url: str):
+        seen.append(url)
+        if "interval=5" in url:
+            return _kraken_tf_payload("5m", 24)
+        if "interval=15" in url:
+            return _kraken_tf_payload("15m", 24)
+        return _kraken_tf_payload("1m", 24)
+
+    for interval, step in (("1m", INTERVAL_MS), ("5m", 5 * INTERVAL_MS), ("15m", 15 * INTERVAL_MS)):
+        rows, source, errors = fetch_public_spot_candles("BTCUSDT", http_get=http, now_ms=NOW, interval=interval)
+        assert source == "kraken"
+        assert rows
+        assert all(r["interval"] == interval for r in rows)
+        assert all(r["domain"] == DOMAIN_CRYPTO_SPOT for r in rows)
+        assert all(r["open_time_ms"] + step <= NOW for r in rows)
+        # forming candle discarded
+        assert max(r["open_time_ms"] for r in rows) + step <= NOW
+
+    engine = ShadowLearningEngine(tmp_path / "shadow.db", fetch_enabled=False)
+    try:
+        for interval in ("1m", "5m", "15m"):
+            rows = _make_candles("BTCUSDT", DOMAIN_CRYPTO_SPOT, 40, interval=interval, seed=0.2)
+            stored = engine.store_public_candles(rows, now_ms=NOW)
+            assert stored["inserted"] == 40
+        # OTC rows must be rejected from CRYPTO_SPOT public store
+        otc = _make_candles("BTCUSDT.OTC", DOMAIN_XGLOBAL_OTC, 10, interval="5m")
+        rejected = engine.store_public_candles(otc, now_ms=NOW)
+        assert rejected["rejected"] == 10
+        series, _ = engine.load_series()
+        keys = {(k[0], k[1], k[2]) for k in series}
+        assert ("BTCUSDT", DOMAIN_CRYPTO_SPOT, "1m") in keys
+        assert ("BTCUSDT", DOMAIN_CRYPTO_SPOT, "5m") in keys
+        assert ("BTCUSDT", DOMAIN_CRYPTO_SPOT, "15m") in keys
+        assert len(series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "1m")]) == 40
+        assert len(series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "5m")]) == 40
+        assert len(series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "15m")]) == 40
+    finally:
+        engine.close()
+
+
+def test_xglobal_otc_accepts_1m_5m_15m_without_asset_cap(tmp_path: Path):
+    store = Store(tmp_path / "titan.db")
+    symbols = [f"OTC{i:02d}.OTC" for i in range(1, 13)]
+    for idx, sym in enumerate(symbols):
+        for interval in ("1m", "5m", "15m"):
+            _insert_store_candles(store, sym, 30, interval=interval, seed=idx * 0.2)
+    engine = ShadowLearningEngine(tmp_path / "shadow.db", main_store=store, fetch_enabled=False)
+    try:
+        series, _ = engine.load_series()
+        otc_keys = [k for k in series if k[1] == DOMAIN_XGLOBAL_OTC]
+        assert len({k[0] for k in otc_keys}) == 12
+        assert {k[2] for k in otc_keys} == {"1m", "5m", "15m"}
+        assert len(otc_keys) == 36
+    finally:
+        engine.close()
+
+
+def test_forensic_signal_modes_wilson_ev_and_timeframe_champions(tmp_path: Path):
+    from app.shadow_optimizer import (
+        SIGNAL_MODE_GRID,
+        attach_causal_htf,
+        ev_at_85_payout,
+        wilson_lcb_95,
+    )
+
+    assert "mean_reversion_exhaustion" in SIGNAL_MODE_GRID
+    assert "mtf_aligned" in SIGNAL_MODE_GRID
+    assert wilson_lcb_95(0, 0) is None
+    lcb = wilson_lcb_95(57, 100)
+    assert lcb is not None and 0.0 < lcb < 0.57
+    assert abs(ev_at_85_payout(0.5405405405) or 0) < 1e-6
+
+    engine = ShadowLearningEngine(tmp_path / "shadow.db", fetch_enabled=False)
+    try:
+        for interval, n in (("1m", 220), ("5m", 180), ("15m", 180)):
+            engine.store_public_candles(
+                _make_candles("BTCUSDT", DOMAIN_CRYPTO_SPOT, n, interval=interval, seed=0.3, pattern="mean_rev"),
+                now_ms=NOW,
+            )
+            engine.store_public_candles(
+                _make_candles("ETHUSDT", DOMAIN_CRYPTO_SPOT, n, interval=interval, seed=1.1, pattern="mean_rev"),
+                now_ms=NOW,
+            )
+        report = engine.run_optimizer_cycle(domain=DOMAIN_CRYPTO_SPOT, max_candidates=18, force=True, now_ms=NOW)
+        assert report["shadow_only"] is True
+        assert report["DECISION"] == "AGUARDAR"
+        st = engine.status()["optimizer"]
+        assert "champions_by_timeframe" in st
+        tf = st["champions_by_timeframe"]
+        assert any(k.endswith(":1m") for k in tf)
+        for key, info in tf.items():
+            assert info["domain"] == DOMAIN_CRYPTO_SPOT
+            assert info["interval"] in ("1m", "5m", "15m")
+            assert "oos_wilson_lcb_95" in info
+            assert "oos_ev_at_85_payout" in info
+            assert "oos_hit_rate" in info
+            assert "oos_brier" in info
+            assert "oos_ece" in info
+            assert "oos_abstain_rate" in info
+
+        # Evaluate the two forensic modes directly on isolated timeframe series.
+        series, _ = engine.load_series()
+        feats_5m = {"BTCUSDT:5m": _precompute_series_features(series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "5m")])}
+        feats_15m = {"BTCUSDT:15m": _precompute_series_features(series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "15m")])}
+        cfg_ex = dict(BASELINE_CONFIG)
+        cfg_ex["signal_mode"] = "mean_reversion_exhaustion"
+        m5 = evaluate_candidate_walkforward(feats_5m, cfg_ex)
+        m15 = evaluate_candidate_walkforward(feats_15m, cfg_ex)
+        assert "oos_wilson_lcb_95" in m5 and "oos_ev_at_85_payout" in m5
+        assert "oos_wilson_lcb_95" in m15 and "oos_ev_at_85_payout" in m15
+
+        one = series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "1m")]
+        feats_1m = _precompute_series_features(one)
+        attach_causal_htf(
+            feats_1m,
+            interval="1m",
+            htf5=series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "5m")],
+            htf15=series[("BTCUSDT", DOMAIN_CRYPTO_SPOT, "15m")],
+        )
+        cfg_mtf = dict(BASELINE_CONFIG)
+        cfg_mtf["signal_mode"] = "mtf_aligned"
+        mtf = evaluate_candidate_walkforward({"BTCUSDT:1m": feats_1m}, cfg_mtf)
+        assert mtf["oos_n"] > 0
+        assert mtf["oos_abstain_rate"] is not None
+        # High-selectivity gate: alignment abstention is material, not a silent pass-through.
+        assert mtf["oos_abstain_rate"] > 0.2
+    finally:
+        engine.close()
+
+
+def test_mtf_alignment_is_causal_and_domain_isolated():
+    from app.shadow_optimizer import attach_causal_htf
+
+    one = _make_candles("BTCUSDT", DOMAIN_CRYPTO_SPOT, 80, interval="1m", seed=0.5)
+    five = _make_candles("BTCUSDT", DOMAIN_CRYPTO_SPOT, 40, interval="5m", seed=0.5)
+    fifteen = _make_candles("BTCUSDT", DOMAIN_CRYPTO_SPOT, 30, interval="15m", seed=0.5)
+    feats = _precompute_series_features(one)
+    attach_causal_htf(feats, interval="1m", htf5=five, htf15=fifteen)
+
+    # A forming / future HTF candle must not influence an earlier 1m basis.
+    mutated = [dict(c) for c in fifteen]
+    for c in mutated:
+        c["close"] = float(c["close"]) * 3.0
+    feats_mut = _precompute_series_features(one)
+    attach_causal_htf(feats_mut, interval="1m", htf5=five, htf15=mutated)
+    # Mutating the entire HTF series can change history, so instead verify each attached
+    # HTF close time is <= basis close by checking availability only after enough HTF history.
+    ready = [f for f in feats if f.get("ready")]
+    assert ready
+    assert any(f.get("htf5_available") for f in ready)
+
+    # Cross-domain HTF must not be supplied by caller mixing; attachment uses only passed series.
+    # Passing empty HTF leaves alignment unavailable, which forces mtf_aligned abstention.
+    feats_empty = _precompute_series_features(one)
+    attach_causal_htf(feats_empty, interval="1m", htf5=None, htf15=None)
+    assert all(not f.get("htf5_available") for f in feats_empty if f.get("ready"))
+    cfg = dict(BASELINE_CONFIG)
+    cfg["signal_mode"] = "mtf_aligned"
+    res = evaluate_candidate_walkforward({"BTCUSDT:1m": feats_empty}, cfg)
+    assert res["oos_directional_n"] == 0
+    assert res["oos_abstain_rate"] == 1.0

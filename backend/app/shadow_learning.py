@@ -128,7 +128,29 @@ def _f(value: Any) -> float | None:
     return out if math.isfinite(out) else None
 
 
-def _row(symbol: str, open_s: Any, o: Any, h: Any, l: Any, c: Any, v: Any, source: str) -> dict[str, Any] | None:
+PUBLIC_SPOT_INTERVALS: tuple[str, ...] = ("1m", "5m", "15m")
+_KRAKEN_INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15}
+_COINBASE_GRANULARITY = {"1m": 60, "5m": 300, "15m": 900}
+
+
+def normalize_public_interval(interval: str | None) -> str:
+    raw = str(interval or INTERVAL).strip().lower()
+    if raw not in PUBLIC_SPOT_INTERVALS:
+        raise ValueError("INTERVAL_NOT_IN_PUBLIC_SPOT_TIMEFRAMES")
+    return raw
+
+
+def _row(
+    symbol: str,
+    open_s: Any,
+    o: Any,
+    h: Any,
+    l: Any,
+    c: Any,
+    v: Any,
+    source: str,
+    interval: str = INTERVAL,
+) -> dict[str, Any] | None:
     t = _f(open_s)
     vals = [_f(o), _f(h), _f(l), _f(c)]
     if t is None or any(x is None or x <= 0 for x in vals):
@@ -140,7 +162,7 @@ def _row(symbol: str, open_s: Any, o: Any, h: Any, l: Any, c: Any, v: Any, sourc
     return {
         "symbol": symbol,
         "domain": DOMAIN_CRYPTO_SPOT,
-        "interval": INTERVAL,
+        "interval": interval,
         "open_time_ms": int(round(t * 1000)),
         "open": op,
         "high": hi,
@@ -151,13 +173,14 @@ def _row(symbol: str, open_s: Any, o: Any, h: Any, l: Any, c: Any, v: Any, sourc
     }
 
 
-def _closed_only(rows: list[dict[str, Any]], now_ms: int) -> list[dict[str, Any]]:
-    closed = [r for r in rows if r["open_time_ms"] + INTERVAL_MS <= now_ms]
+def _closed_only(rows: list[dict[str, Any]], now_ms: int, interval: str = INTERVAL) -> list[dict[str, Any]]:
+    step_ms = _interval_to_ms(interval)
+    closed = [r for r in rows if r["open_time_ms"] + step_ms <= now_ms]
     closed.sort(key=lambda r: r["open_time_ms"])
     return closed
 
 
-def parse_kraken(symbol: str, payload: Any, now_ms: int) -> list[dict[str, Any]]:
+def parse_kraken(symbol: str, payload: Any, now_ms: int, interval: str = INTERVAL) -> list[dict[str, Any]]:
     if not isinstance(payload, dict) or payload.get("error"):
         raise ValueError("KRAKEN_ERROR")
     result = payload.get("result") or {}
@@ -168,13 +191,13 @@ def parse_kraken(symbol: str, payload: Any, now_ms: int) -> list[dict[str, Any]]
     for r in rows[0]:
         if not isinstance(r, list) or len(r) < 7:
             continue
-        item = _row(symbol, r[0], r[1], r[2], r[3], r[4], r[6], "KRAKEN_PUBLIC_OHLC")
+        item = _row(symbol, r[0], r[1], r[2], r[3], r[4], r[6], "KRAKEN_PUBLIC_OHLC", interval)
         if item:
             out.append(item)
-    return _closed_only(out, now_ms)
+    return _closed_only(out, now_ms, interval)
 
 
-def parse_coinbase(symbol: str, payload: Any, now_ms: int) -> list[dict[str, Any]]:
+def parse_coinbase(symbol: str, payload: Any, now_ms: int, interval: str = INTERVAL) -> list[dict[str, Any]]:
     if not isinstance(payload, list):
         raise ValueError("COINBASE_ERROR")
     out = []
@@ -182,44 +205,59 @@ def parse_coinbase(symbol: str, payload: Any, now_ms: int) -> list[dict[str, Any
         # [time, low, high, open, close, volume]
         if not isinstance(r, list) or len(r) < 6:
             continue
-        item = _row(symbol, r[0], r[3], r[2], r[1], r[4], r[5], "COINBASE_PUBLIC_CANDLES")
+        item = _row(symbol, r[0], r[3], r[2], r[1], r[4], r[5], "COINBASE_PUBLIC_CANDLES", interval)
         if item:
             out.append(item)
-    return _closed_only(out, now_ms)
+    return _closed_only(out, now_ms, interval)
 
 
-def parse_binance(symbol: str, payload: Any, now_ms: int) -> list[dict[str, Any]]:
+def parse_binance(symbol: str, payload: Any, now_ms: int, interval: str = INTERVAL) -> list[dict[str, Any]]:
     if not isinstance(payload, list):
         raise ValueError("BINANCE_ERROR")
     out = []
     for r in payload:
         if not isinstance(r, list) or len(r) < 6:
             continue
-        item = _row(symbol, (_f(r[0]) or 0) / 1000.0, r[1], r[2], r[3], r[4], r[5], "BINANCE_PUBLIC_KLINES")
+        item = _row(symbol, (_f(r[0]) or 0) / 1000.0, r[1], r[2], r[3], r[4], r[5], "BINANCE_PUBLIC_KLINES", interval)
         if item:
             out.append(item)
-    return _closed_only(out, now_ms)
+    return _closed_only(out, now_ms, interval)
 
 
-PUBLIC_SOURCES: tuple[tuple[str, Callable[[str], str], Callable[[str, Any, int], list[dict[str, Any]]]], ...] = (
-    ("kraken", lambda s: "https://api.kraken.com/0/public/OHLC?pair=" + _KRAKEN_PAIR[s] + "&interval=1", parse_kraken),
-    ("coinbase", lambda s: "https://api.exchange.coinbase.com/products/" + _COINBASE_PRODUCT[s] + "/candles?granularity=60", parse_coinbase),
-    ("binance", lambda s: "https://api.binance.com/api/v3/klines?symbol=" + s + "&interval=1m&limit=200", parse_binance),
-)
+def _public_sources(interval: str) -> tuple[tuple[str, Callable[[str], str], Callable[..., list[dict[str, Any]]]], ...]:
+    kraken_iv = _KRAKEN_INTERVAL_MIN[interval]
+    coinbase_g = _COINBASE_GRANULARITY[interval]
+    return (
+        ("kraken", lambda s: "https://api.kraken.com/0/public/OHLC?pair=" + _KRAKEN_PAIR[s] + "&interval=" + str(kraken_iv), parse_kraken),
+        ("coinbase", lambda s: "https://api.exchange.coinbase.com/products/" + _COINBASE_PRODUCT[s] + "/candles?granularity=" + str(coinbase_g), parse_coinbase),
+        ("binance", lambda s: "https://api.binance.com/api/v3/klines?symbol=" + s + "&interval=" + interval + "&limit=200", parse_binance),
+    )
+
+
+PUBLIC_SOURCES = _public_sources(INTERVAL)
 
 
 def fetch_public_spot_candles(
-    symbol: str, *, http_get: HttpGet | None = None, now_ms: int | None = None
+    symbol: str,
+    *,
+    http_get: HttpGet | None = None,
+    now_ms: int | None = None,
+    interval: str = INTERVAL,
 ) -> tuple[list[dict[str, Any]], str | None, list[dict[str, str]]]:
-    """Busca candles 1m fechados reais com failover Kraken -> Coinbase -> Binance."""
+    """Busca candles fechados reais (1m/5m/15m) com failover Kraken -> Coinbase -> Binance.
+
+    Descarta estritamente o candle ainda em formação. Cada timeframe é buscado e
+    armazenado separadamente; nunca mistura intervalos nem domínios.
+    """
     if symbol not in PUBLIC_SPOT_SYMBOLS:
         raise ValueError("SYMBOL_NOT_IN_PUBLIC_SPOT_UNIVERSE")
+    interval = normalize_public_interval(interval)
     getter = http_get or _default_http_get
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     errors: list[dict[str, str]] = []
-    for name, url_fn, parser in PUBLIC_SOURCES:
+    for name, url_fn, parser in _public_sources(interval):
         try:
-            rows = parser(symbol, getter(url_fn(symbol)), now_ms)
+            rows = parser(symbol, getter(url_fn(symbol)), now_ms, interval)
             if rows:
                 return rows, name, errors
             errors.append({"source": name, "error": "NO_CLOSED_CANDLES"})
@@ -503,11 +541,27 @@ class ShadowLearningEngine:
 
     def fetch_fuel(self, now_ms: int | None = None) -> dict[str, Any]:
         now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-        report: dict[str, Any] = {"enabled": True, "domain": DOMAIN_CRYPTO_SPOT, "symbols": {}, "fetched_at_ms": now_ms}
+        report: dict[str, Any] = {
+            "enabled": True,
+            "domain": DOMAIN_CRYPTO_SPOT,
+            "intervals": list(PUBLIC_SPOT_INTERVALS),
+            "symbols": {},
+            "fetched_at_ms": now_ms,
+        }
         for sym in PUBLIC_SPOT_SYMBOLS:
-            rows, source, errors = fetch_public_spot_candles(sym, http_get=self.http_get, now_ms=now_ms)
-            stored = self.store_public_candles(rows, now_ms) if rows else {"inserted": 0, "duplicates_ignored": 0, "rejected": 0}
-            report["symbols"][sym] = {"source": source, "closed_candles_received": len(rows), **stored, "errors": errors}
+            per_tf: dict[str, Any] = {}
+            for interval in PUBLIC_SPOT_INTERVALS:
+                rows, source, errors = fetch_public_spot_candles(
+                    sym, http_get=self.http_get, now_ms=now_ms, interval=interval
+                )
+                rows = [r for r in rows if r.get("interval") == interval and r.get("domain") == DOMAIN_CRYPTO_SPOT]
+                stored = self.store_public_candles(rows, now_ms) if rows else {"inserted": 0, "duplicates_ignored": 0, "rejected": 0}
+                per_tf[interval] = {"source": source, "closed_candles_received": len(rows), **stored, "errors": errors}
+            # Keep the historical 1m summary at symbols[sym] for compatibility,
+            # and expose every timeframe under by_interval without mixing them.
+            summary = dict(per_tf.get("1m") or {})
+            summary["by_interval"] = per_tf
+            report["symbols"][sym] = summary
         self.last_fetch_ms = now_ms
         self.fetch_report = report
         return report
@@ -1035,6 +1089,8 @@ class ShadowLearningEngine:
                 "enabled": self.fetch_enabled,
                 "domain": DOMAIN_CRYPTO_SPOT,
                 "sources": [s[0] for s in PUBLIC_SOURCES],
+                "intervals": list(PUBLIC_SPOT_INTERVALS),
+                "timeframe_isolation": True,
                 "last_fetch_ms": self.last_fetch_ms,
                 "report": self.fetch_report,
                 "stored_by_domain": {r["domain"]: {"candles": r["n"], "symbols": r["s"]} for r in shadow_candles},
