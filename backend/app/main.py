@@ -50,6 +50,8 @@ from .ultron_ai import UltronOrchestrator
 from .ultron_routes import build_ultron_router
 from .companion_bridge import CompanionBridge
 from .companion_routes import build_companion_router
+from .shadow_learning import ShadowLearningEngine, resolve_shadow_db_path
+from .shadow_learning_routes import build_shadow_learning_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -117,9 +119,14 @@ def build_app(
         )
         app.state.background = background
         app.state.persistence_task = persistence_task
+        shadow_task = asyncio.create_task(shadow_engine.loop())
+        app.state.shadow_task = shadow_task
         try:
             yield
         finally:
+            shadow_task.cancel()
+            await asyncio.gather(shadow_task, return_exceptions=True)
+            shadow_engine.close()
             app.state.hub._stop_scan = True
             background.cancel()
             if persistence_task is not None:
@@ -140,6 +147,8 @@ def build_app(
     app.state.ops_diagnostics = ops_tracker
     app.state.ultron = UltronOrchestrator(data_dir=db.path.parent, repo_root=ROOT)
     app.state.companion = CompanionBridge(db_path=db.path.parent / "companion_bridge.db")
+    shadow_engine = ShadowLearningEngine(resolve_shadow_db_path(db.path.parent), main_store=db)
+    app.state.shadow_learning = shadow_engine
 
     @app.middleware("http")
     async def shell_cache(request, call_next):
@@ -709,6 +718,7 @@ def build_app(
     app.include_router(build_bridge_router())
     app.include_router(build_ultron_router())
     app.include_router(build_companion_router())
+    app.include_router(build_shadow_learning_router())
 
     return app
 
