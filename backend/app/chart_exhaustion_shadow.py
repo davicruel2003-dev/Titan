@@ -31,6 +31,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Sequence
 
+from .online_loss_learner import OnlineLossLearner, extract_causal_fingerprint
+
 from .safety import MARTINGALE, REAL_ORDERS
 from .shadow_optimizer import wilson_lcb_95
 
@@ -173,6 +175,9 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("dual_consensus_hit_c2c", "INTEGER"),
     ("dual_consensus_hit_o2c", "INTEGER"),
     ("system_version", "TEXT"),
+    ("online_loss_meta_p", "REAL"),
+    ("online_loss_vetoed", "INTEGER NOT NULL DEFAULT 0"),
+    ("online_loss_veto_reason", "TEXT"),
 )
 
 
@@ -1068,12 +1073,14 @@ class ChartExhaustionShadowTracker:
         tau: float = DEFAULT_TAU,
         min_train_bars: int = DEFAULT_MIN_TRAIN_BARS,
         max_train_bars: int = DEFAULT_MAX_TRAIN_BARS,
+        online_loss_learner: OnlineLossLearner | None = None,
     ) -> None:
         self._conn = conn
         self._lock = lock
         self.tau = float(tau)
         self.min_train_bars = int(min_train_bars)
         self.max_train_bars = int(max_train_bars)
+        self.online_loss_learner = online_loss_learner
         with self._lock:
             self._conn.executescript(_SCHEMA)
             self._ensure_anti_loss_columns()
@@ -1143,8 +1150,9 @@ class ChartExhaustionShadowTracker:
         inserted = 0
 
         with self._lock:
+            by_idx = {int(c["open_time_ms"]): i for i, c in enumerate(candles)}
             pending = self._conn.execute(
-                """SELECT id, direction, dual_consensus_direction, target_open_time_ms, close_price_t
+                """SELECT id, direction, dual_consensus_direction, p_up, basis_open_time_ms, target_open_time_ms, close_price_t
                    FROM chart_exhaustion_shadow_signals
                    WHERE symbol=? AND domain=? AND interval=? AND settled_at_ms IS NULL""",
                 (symbol, domain, interval),
@@ -1201,6 +1209,29 @@ class ChartExhaustionShadowTracker:
                     ),
                 )
                 settled += 1
+                if self.online_loss_learner is not None:
+                    basis_ms = int(row["basis_open_time_ms"]) if "basis_open_time_ms" in row.keys() and row["basis_open_time_ms"] is not None else 0
+                    b_idx = by_idx.get(basis_ms)
+                    learn_dir = dc_dir if (dc_dir in ("CALL", "PUT") and dc_hit_cc is not None) else direction
+                    learn_hit = dc_hit_cc if (dc_dir in ("CALL", "PUT") and dc_hit_cc is not None) else hit_cc
+                    learn_src = "dual_consensus_1m" if (dc_dir in ("CALL", "PUT") and dc_hit_cc is not None) else f"chart_exhaustion_{interval}"
+                    if learn_dir in ("CALL", "PUT") and learn_hit in (0, 1):
+                        fp = extract_causal_fingerprint(
+                            candles, symbol=symbol, direction=learn_dir, basis_idx=b_idx
+                        )
+                        p_raw = float(row["p_up"]) if "p_up" in row.keys() and row["p_up"] is not None else None
+                        self.online_loss_learner.record_closed_trade(
+                            source=learn_src,
+                            symbol=symbol,
+                            domain=domain,
+                            interval=interval,
+                            direction=learn_dir,
+                            won=(learn_hit == 1),
+                            basis_open_time_ms=basis_ms,
+                            settled_at_ms=now_ms,
+                            fingerprint=fp,
+                            p_up_raw=p_raw,
+                        )
 
             last = candles[-1]
             basis_t = int(last["open_time_ms"])
@@ -1226,6 +1257,20 @@ class ChartExhaustionShadowTracker:
                     max_train_bars=self.max_train_bars,
                     consec_losses=consec_losses,
                 )
+                online_meta_p: float | None = None
+                online_vetoed = 0
+                online_veto_reason: str | None = None
+                eval_dir = str(pred.get("dual_consensus_direction", "ABSTAIN"))
+                if eval_dir not in ("CALL", "PUT"):
+                    eval_dir = str(pred["direction"])
+                if self.online_loss_learner is not None and eval_dir in ("CALL", "PUT"):
+                    fp_now = extract_causal_fingerprint(
+                        candles, symbol=symbol, direction=eval_dir, basis_idx=len(candles) - 1
+                    )
+                    ev_now = self.online_loss_learner.evaluate_signal(fp_now)
+                    online_meta_p = float(ev_now["meta_reliability"])
+                    online_vetoed = 1 if ev_now["vetoed"] else 0
+                    online_veto_reason = ev_now["veto_reason"]
                 self._conn.execute(
                     """INSERT OR IGNORE INTO chart_exhaustion_shadow_signals (
                            symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
@@ -1233,8 +1278,9 @@ class ChartExhaustionShadowTracker:
                            anti_loss_veto_reason, anti_loss_allowed, htf_trend_aligned,
                            dual_consensus_direction, dual_consensus_aligned,
                            dual_consensus_p_up_c2c, dual_consensus_p_up_o2c,
-                           system_version, close_price_t, created_at_ms
-                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           system_version, close_price_t, created_at_ms,
+                           online_loss_meta_p, online_loss_vetoed, online_loss_veto_reason
+                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         symbol,
                         domain,
@@ -1257,6 +1303,9 @@ class ChartExhaustionShadowTracker:
                         str(pred.get("system_version", SHADOW_SYSTEM_VERSION)),
                         float(last["close"]),
                         now_ms,
+                        online_meta_p,
+                        online_vetoed,
+                        online_veto_reason,
                     ),
                 )
                 inserted = 1

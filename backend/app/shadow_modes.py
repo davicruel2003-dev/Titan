@@ -412,6 +412,99 @@ def reset_shadow_scoreboard_epoch(
     return ts_ms, ver
 
 
+
+def _read_online_loss_learner_summary(
+    shadow_db_path: str | Path | None,
+    *,
+    epoch_ms: int | None,
+) -> dict[str, Any]:
+    conn = _connect_ro(shadow_db_path)
+    if conn is None:
+        return {
+            "enabled": True,
+            "losses_analyzed_total": 0,
+            "losses_analyzed_epoch": 0,
+            "total_closed_learned": 0,
+            "vetoes_triggered": 0,
+            "active_veto_patterns_count": 0,
+            "top_active_avoidance_patterns": [],
+        }
+    try:
+        if not _table_exists(conn, "shadow_loss_autopsy"):
+            return {
+                "enabled": True,
+                "losses_analyzed_total": 0,
+                "losses_analyzed_epoch": 0,
+                "total_closed_learned": 0,
+                "vetoes_triggered": 0,
+                "active_veto_patterns_count": 0,
+                "top_active_avoidance_patterns": [],
+            }
+        total = int(conn.execute("SELECT COUNT(*) FROM shadow_loss_autopsy").fetchone()[0])
+        if epoch_ms is not None:
+            ep = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM shadow_loss_autopsy WHERE settled_at_ms >= ?",
+                    (int(epoch_ms),),
+                ).fetchone()[0]
+            )
+        else:
+            ep = total
+        wrow = (
+            conn.execute(
+                "SELECT losses_learned, wins_learned, vetoes_triggered FROM shadow_loss_learner_weights LIMIT 1"
+            ).fetchone()
+            if _table_exists(conn, "shadow_loss_learner_weights")
+            else None
+        )
+        learned = (int(wrow[0]) + int(wrow[1])) if wrow is not None else 0
+        vetoes = int(wrow[2]) if wrow is not None else 0
+        active_vetos = 0
+        top_pats: list[dict[str, Any]] = []
+        if _table_exists(conn, "shadow_loss_pattern_stats"):
+            active_vetos = int(
+                conn.execute("SELECT COUNT(*) FROM shadow_loss_pattern_stats WHERE active_veto = 1").fetchone()[0]
+            )
+            for r in conn.execute(
+                """SELECT pattern_key, posterior_wr, n_eff, total_losses, total_wins, active_veto
+                   FROM shadow_loss_pattern_stats
+                   WHERE total_losses > 0
+                   ORDER BY active_veto DESC, posterior_wr ASC, total_losses DESC
+                   LIMIT 5"""
+            ).fetchall():
+                top_pats.append(
+                    {
+                        "pattern_key": str(r[0]),
+                        "posterior_wr": round(float(r[1]), 4),
+                        "n_eff": round(float(r[2]), 2),
+                        "total_losses": int(r[3]),
+                        "total_wins": int(r[4]),
+                        "active_veto": bool(int(r[5])),
+                    }
+                )
+        return {
+            "enabled": True,
+            "losses_analyzed_total": total,
+            "losses_analyzed_epoch": ep,
+            "total_closed_learned": learned,
+            "vetoes_triggered": vetoes,
+            "active_veto_patterns_count": active_vetos,
+            "top_active_avoidance_patterns": top_pats,
+        }
+    except sqlite3.Error:
+        return {
+            "enabled": True,
+            "losses_analyzed_total": 0,
+            "losses_analyzed_epoch": 0,
+            "total_closed_learned": 0,
+            "vetoes_triggered": 0,
+            "active_veto_patterns_count": 0,
+            "top_active_avoidance_patterns": [],
+        }
+    finally:
+        conn.close()
+
+
 def build_shadow_modes_report(
     shadow_db_path: str | Path | None,
     *,
@@ -484,6 +577,7 @@ def build_shadow_modes_report(
         "daily_reset_timezone": DAILY_RESET_TIMEZONE,
         "daily_window_start_ms": effective_daily_start_ms,
         "history_preserved": True,
+        "online_loss_learner": _read_online_loss_learner_summary(shadow_db_path, epoch_ms=epoch_ms),
         "leaders": {
             "daily": {"highest_accuracy_mode": daily_acc, "highest_profit_mode": daily_profit},
             "all_time": {"highest_accuracy_mode": all_acc, "highest_profit_mode": all_profit},
