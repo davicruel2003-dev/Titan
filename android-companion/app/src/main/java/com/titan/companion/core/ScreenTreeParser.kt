@@ -24,6 +24,7 @@ data class ParsedScreenSnapshot(
 )
 
 object ScreenTreeParser {
+    private val LIVE_PRICE_REGEX = Regex("^\\s*(\\d{1,7}\\.\\d{2,6})\\s*$")
     private val REAL_REGEX = Regex("\\b(CONTA\\s+REAL|REAL\\s+ACCOUNT|SALDO\\s+REAL|LIVE\\s+ACCOUNT|CONTA\\s+LIVE|REAL|LIVE)\\b", RegexOption.IGNORE_CASE)
     private val DEMO_REGEX = Regex("\\b(CONTA\\s+DEMO|DEMO\\s+ACCOUNT|SALDO\\s+DEMO|PRACTICE|CONTA\\s+TREINO|DEMO)\\b", RegexOption.IGNORE_CASE)
     private val CLOSED_REGEX = Regex("\\b(MERCADO\\s+FECHADO|MARKET\\s+CLOSED|FECHADO|CLOSED|INDISPON[ÍI]VEL)\\b", RegexOption.IGNORE_CASE)
