@@ -19,6 +19,7 @@ import com.titan.companion.core.OrbAudioLevel
 import com.titan.companion.core.JarvisVoiceSelector
 import com.titan.companion.core.VoiceCandidate
 import com.titan.companion.core.JarvisLocalResponder
+import com.titan.companion.core.JarvisConversationGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -547,5 +548,20 @@ class CompanionCoreTest {
         assertNull(JarvisLocalResponder.replyFor("Jarvis qual a banca", null))
         assertEquals(WakeRoute.CHAT, UltronWakeWord.route("Jarvis qual a banca", false).route)
         assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Jarvis", false).route)
+    }
+
+    @Test
+    fun testPassiveStandbyIgnoresSpeechWithoutJarvisWakeWord() {
+        assertFalse(JarvisConversationGate.acceptsUtterance("bom dia", false))
+        assertFalse(JarvisConversationGate.acceptsUtterance("você tá me escutando?", false))
+        assertFalse(JarvisConversationGate.acceptsUtterance("qual a banca", false))
+        assertFalse(JarvisConversationGate.acceptsUtterance("", false))
+        assertTrue(JarvisConversationGate.acceptsUtterance("Jarvis", false))
+        assertTrue(JarvisConversationGate.acceptsUtterance("ei jarvis", false))
+        assertTrue(JarvisConversationGate.acceptsUtterance("qual a banca", true))
+        assertFalse(JarvisConversationGate.drivesMicLevel(false, false))
+        assertTrue(JarvisConversationGate.drivesMicLevel(true, false))
+        assertTrue(JarvisConversationGate.drivesMicLevel(false, true))
+        assertEquals(WakeRoute.IGNORE, UltronWakeWord.route("bom dia", false).route)
     }
 }

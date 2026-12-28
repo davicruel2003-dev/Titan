@@ -20,6 +20,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -44,7 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var voiceNameText: TextView
     private lateinit var btnDownloadMaleVoice: Button
     private lateinit var btnMode: Button
-    private lateinit var orbPreview: UltronOrbView
+    private lateinit var orbPreview: JarvisHudView
     private lateinit var connectionCard: LinearLayout
 
     private var launchPermissionPrompted = false
@@ -76,7 +77,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
         })
 
-        orbPreview = UltronOrbView(this).apply {
+        orbPreview = JarvisHudView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(300))
         }
         root.addView(orbPreview)
@@ -101,20 +102,20 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(12), 0, dp(6))
         }
-        btnOrb = hudButton("ESFERA") {
+        btnOrb = hudButton("◎") {
             CompanionStateHolder.floatingOrbEnabled = !CompanionStateHolder.floatingOrbEnabled
             if (CompanionStateHolder.floatingOrbEnabled) CompanionStateHolder.orbHiddenForSession = false
             prefs.edit().putBoolean("floating_orb_enabled", CompanionStateHolder.floatingOrbEnabled).apply()
             CompanionStateHolder.notifyChanged()
         }
-        val btnTalk = hudButton("MIC") {
+        val btnTalk = hudButton("◉") {
             CompanionStateHolder.awaitingFollowUp = true
             CompanionStateHolder.updateListening(true)
             CompanionStateHolder.lastStatusMessage = "OUVINDO..."
             ensureMicThenListen(pushToTalk = true)
         }
         btnTalk.textSize = 16f
-        btnMode = hudButton("DEMO") {
+        btnMode = hudButton("◇") {
             if (CompanionStateHolder.selectedMode == AccountMode.REAL) {
                 CompanionStateHolder.selectedMode = AccountMode.DEMO
                 CompanionStateHolder.lastStatusMessage = "Modo DEMO selecionado"
@@ -124,12 +125,12 @@ class MainActivity : AppCompatActivity() {
                 confirmSwitchToReal()
             }
         }
-        val btnKill = hudButton("PARAR") {
+        val btnKill = hudButton("⚙") {
             CompanionStateHolder.triggerKillSwitch("Botão Kill-Switch pressionado")
             CompanionWebSocketClient.sendKillSwitch("manual_apk_kill_switch")
         }
         btnKill.setTextColor(Color.parseColor("#FCA5A5"))
-        for (b in listOf(btnOrb, btnTalk, btnMode, btnKill)) {
+        for (b in listOf(btnMode, btnTalk, btnOrb, btnKill)) {
             b.layoutParams = LinearLayout.LayoutParams(0, dp(58), 1f).apply { marginEnd = dp(6) }
             bar.addView(b)
         }
@@ -257,6 +258,38 @@ class MainActivity : AppCompatActivity() {
         val notice = label(11f, "#52737A")
         notice.text = "Android 14+: se a acessibilidade estiver bloqueada, abra Informações do app > Permitir configurações restritas. O APK só toca se o modo da tela coincidir com DEMO ou REAL selecionado."
         root.addView(notice)
+
+        val settingsContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(18), dp(16), dp(28))
+            setBackgroundColor(Color.parseColor("#F2030C11"))
+        }
+        val transcriptCardView = transcriptText.parent as View
+        val moving = ArrayList<View>()
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child !== root.getChildAt(0) && child !== orbPreview && child !== transcriptCardView && child !== bar) {
+                moving.add(child)
+            }
+        }
+        for (child in moving) {
+            root.removeView(child)
+            settingsContent.addView(child)
+        }
+        val settingsPanel = ScrollView(this).apply {
+            visibility = View.GONE
+            addView(settingsContent)
+            setBackgroundColor(Color.parseColor("#F2000000"))
+        }
+        hudRoot.addView(settingsPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        btnKill.setOnClickListener {
+            settingsPanel.visibility = if (settingsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        btnMode.setOnLongClickListener {
+            CompanionStateHolder.triggerKillSwitch("Toque longo no escudo")
+            CompanionWebSocketClient.sendKillSwitch("manual_apk_kill_switch")
+            true
+        }
 
         setContentView(hudRoot)
         startTaskCleanupWatcher()
@@ -410,8 +443,8 @@ class MainActivity : AppCompatActivity() {
 
         CompanionStateHolder.refreshOrbState()
         orbPreview.setOrbState(CompanionStateHolder.orbState)
-        btnOrb.text = if (CompanionStateHolder.floatingOrbEnabled) "ESFERA ON" else "ESFERA OFF"
-        btnMode.text = mode.name
+        btnOrb.text = if (CompanionStateHolder.floatingOrbEnabled) "◎" else "○"
+        btnMode.text = if (mode == AccountMode.REAL) "◆" else "◇"
         btnListen.text = if (CompanionStateHolder.voiceListenEnabled) "Escuta por Voz ('Jarvis'): ON" else "Escuta por Voz ('Jarvis'): OFF"
         val voiceLabel = CompanionStateHolder.selectedVoiceName.ifBlank { "padrão do aparelho" }
         voiceNameText.text = "Voz do Jarvis: " + voiceLabel

@@ -36,6 +36,14 @@ class HudBackgroundLayout @JvmOverloads constructor(
             y += hex * 0.86f
             row++
         }
+        paint.color = Color.parseColor("#1400F3FF")
+        paint.strokeWidth = 1.2f
+        val span = width + height
+        var d = -height.toFloat()
+        while (d < span) {
+            canvas.drawLine(d, 0f, d + height, height.toFloat(), paint)
+            d += 86f * resources.displayMetrics.density
+        }
         super.dispatchDraw(canvas)
     }
 

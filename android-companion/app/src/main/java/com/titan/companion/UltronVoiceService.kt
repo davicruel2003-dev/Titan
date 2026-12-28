@@ -21,6 +21,7 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.titan.companion.core.AccountMode
+import com.titan.companion.core.JarvisConversationGate
 import com.titan.companion.core.OrbAudioLevel
 import com.titan.companion.core.UltronVoiceProfile
 import com.titan.companion.core.UltronWakeWord
@@ -45,6 +46,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     private var beepSuppressor: BeepSuppressor? = null
     private var followUpClear: Runnable? = null
     private var partialWakeHandled = false
+    private var activeConversationMode = false
 
     companion object {
         private const val CHANNEL_ID = "titan_ultron_voice_channel"
@@ -210,8 +212,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             speak(TEST_PHRASE)
         }
         if (intent?.action == ACTION_PUSH_TO_TALK) {
-            CompanionStateHolder.awaitingFollowUp = true
-            CompanionStateHolder.updateListening(true)
+            enterConversation()
             CompanionStateHolder.lastStatusMessage = "OUVINDO..."
         }
         CompanionStateHolder.notifyChanged()
@@ -281,6 +282,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         pcmAudioSeen = false
         CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
+        if (activeConversationMode) {
+            scheduleConversationExpiry()
+        } else {
+            CompanionStateHolder.updateAudioLevel(0f)
+        }
         if (active) {
             handler.postDelayed({ startListening() }, 350L)
         }
@@ -356,6 +362,10 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 }
                 override fun onRmsChanged(rmsdB: Float) {
                     if (ttsSpeaking) return
+                    if (!JarvisConversationGate.drivesMicLevel(activeConversationMode, ttsSpeaking)) {
+                        CompanionStateHolder.updateAudioLevel(0f)
+                        return
+                    }
                     CompanionStateHolder.updateAudioLevel(OrbAudioLevel.normalizeMicRms(rmsdB))
                 }
                 override fun onBufferReceived(buffer: ByteArray?) {}
@@ -370,7 +380,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 override fun onPartialResults(partialResults: Bundle?) {
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = matches?.firstOrNull().orEmpty()
-                    if (spoken.isNotBlank()) {
+                    if (spoken.isNotBlank() && JarvisConversationGate.acceptsUtterance(spoken, activeConversationMode)) {
                         CompanionStateHolder.lastHeardText = spoken
                         if (UltronWakeWord.containsWakeWord(spoken)) {
                             CompanionStateHolder.listening = true
@@ -392,10 +402,14 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                     if (gen != listenGeneration) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = matches?.firstOrNull().orEmpty()
+                    val alreadyAcknowledged = partialWakeHandled
                     partialWakeHandled = false
-                    if (spoken.isNotBlank()) {
+                    if (spoken.isNotBlank() && JarvisConversationGate.acceptsUtterance(spoken, activeConversationMode)) {
                         backoffStep = 0
-                        handleSpokenText(spoken)
+                        handleSpokenText(spoken, alreadyAcknowledged)
+                    } else if (!activeConversationMode) {
+                        CompanionStateHolder.updateAudioLevel(0f)
+                        CompanionStateHolder.listening = false
                     }
                     if (active && !ttsSpeaking) scheduleRestart(null)
                 }
@@ -421,21 +435,41 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     }
 
 
-    private fun acknowledgeWake() {
+    private fun enterConversation() {
+        activeConversationMode = true
         CompanionStateHolder.awaitingFollowUp = true
-        CompanionStateHolder.listening = true
-        CompanionStateHolder.lastStatusMessage = "OUVINDO..."
-        CompanionStateHolder.notifyChanged()
+        CompanionStateHolder.updateListening(true)
+    }
+
+    private fun leaveConversation() {
+        activeConversationMode = false
+        CompanionStateHolder.awaitingFollowUp = false
+        CompanionStateHolder.listening = false
+        CompanionStateHolder.updateAudioLevel(0f)
+        followUpClear?.let { handler.removeCallbacks(it) }
+        followUpClear = null
+    }
+
+    private fun scheduleConversationExpiry() {
         followUpClear?.let { handler.removeCallbacks(it) }
         val clear = Runnable {
-            CompanionStateHolder.awaitingFollowUp = false
+            if (!ttsSpeaking) leaveConversation()
         }
         followUpClear = clear
-        handler.postDelayed(clear, 10_000L)
+        handler.postDelayed(clear, JarvisConversationGate.FOLLOW_UP_WINDOW_MS)
+    }
+
+    private fun acknowledgeWake() {
+        enterConversation()
+        CompanionStateHolder.lastStatusMessage = "OUVINDO..."
+        CompanionStateHolder.notifyChanged()
         speak(com.titan.companion.core.JarvisLocalResponder.WAKE_REPLY)
     }
 
-    private fun handleSpokenText(spoken: String) {
+    private fun handleSpokenText(spoken: String, alreadyAcknowledged: Boolean = false) {
+        if (UltronWakeWord.containsWakeWord(spoken) || activeConversationMode) {
+            activeConversationMode = true
+        }
         CompanionStateHolder.lastHeardText = spoken
         val decision = UltronWakeWord.route(spoken, CompanionStateHolder.awaitingFollowUp)
         when (decision.route) {
@@ -443,11 +477,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 CompanionStateHolder.notifyChanged()
             }
             WakeRoute.WAKE_ONLY -> {
-                if (partialWakeHandled) {
-                    partialWakeHandled = false
-                } else {
-                    acknowledgeWake()
-                }
+                if (!alreadyAcknowledged) acknowledgeWake()
             }
             WakeRoute.CONTROL_COMMAND -> {
                 CompanionStateHolder.awaitingFollowUp = false
