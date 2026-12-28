@@ -277,7 +277,7 @@ def test_public_fuel_kraken_drops_forming_candle_and_scores_shadow(tmp_path):
     assert "CRYPTO_SPOT" in m["by_domain"]
     s = eng.status()
     assert s["status"] == "ACTIVE"
-    assert s["public_fuel"]["stored_by_domain"]["CRYPTO_SPOT"]["symbols"] == 5
+    assert s["public_fuel"]["stored_by_domain"]["CRYPTO_SPOT"]["symbols"] == len(PUBLIC_SPOT_SYMBOLS)
     assert all(x["domain"] == "CRYPTO_SPOT" for x in s["series"])
     assert s["operar_enabled"] is False and _ops(s) == (0, 0, 0.0, 20.0)
     eng.close()
