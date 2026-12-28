@@ -9,6 +9,7 @@ Strictly SHADOW-ONLY module built from closed OHLCV candles with:
 - Explainable Anti-Loss Level 1 (brake/abstain only):
   - 1m: VETO_SHORT_AMPLITUDE_LT_6BP (atr_bps < 6.0)
         VETO_TAKER_ALIGNED_BREAKOUT (aligned strong breakout against reversion)
+        VETO_HIGH_OPEN_GAP_GT_2BP (max |O[k]-C[k-1]|/C[k-1] over closed bars k in [t-4..t] > 2.0 bps)
   - 15m: VETO_TRENDING_ER_VR_REGIME (er14 >= 0.45 and vr4 >= 1.05)
          VETO_LOSS_CLUSTER_COOLDOWN (causal consec_losses >= 2)
   - Parallel selective tag: htf_trend_aligned (EMA50/100 alignment)
@@ -46,12 +47,14 @@ VETO_SHORT_AMPLITUDE_LT_6BP = "VETO_SHORT_AMPLITUDE_LT_6BP"
 VETO_TAKER_ALIGNED_BREAKOUT = "VETO_TAKER_ALIGNED_BREAKOUT"
 VETO_TRENDING_ER_VR_REGIME = "VETO_TRENDING_ER_VR_REGIME"
 VETO_LOSS_CLUSTER_COOLDOWN = "VETO_LOSS_CLUSTER_COOLDOWN"
+VETO_HIGH_OPEN_GAP_GT_2BP = "VETO_HIGH_OPEN_GAP_GT_2BP"
 
 ALL_VETO_REASONS: tuple[str, ...] = (
     VETO_SHORT_AMPLITUDE_LT_6BP,
     VETO_TAKER_ALIGNED_BREAKOUT,
     VETO_TRENDING_ER_VR_REGIME,
     VETO_LOSS_CLUSTER_COOLDOWN,
+    VETO_HIGH_OPEN_GAP_GT_2BP,
 )
 
 # Exact validated thresholds from GB-170 walk-forward study
@@ -63,6 +66,8 @@ BREAKOUT_RNG_ATR_MIN = 1.50
 TRENDING_ER14_MIN = 0.45
 TRENDING_VR4_MIN = 1.05
 LOSS_CLUSTER_CONSEC_MIN = 2
+# GB-176: causal 1m open-gap lock (max open gap over the last 5 closed bars)
+ANTILOSS_1M_MAX_OPEN_GAP_5BAR_BPS = 2.0
 
 SHADOW_GUARDRAILS: dict[str, Any] = {
     "shadow_only": True,
@@ -256,9 +261,19 @@ def _compute_causal_series(
         else:
             streak[i] = 0.0
 
+    # Causal open gap in bps: |O[k] - C[k-1]| / C[k-1] * 1e4 (bar 0 has no prior close -> 0.0)
+    open_gap_bps = [0.0] * n
+    for k in range(1, n):
+        prev_c = C[k - 1]
+        if prev_c > 0.0 and math.isfinite(prev_c) and math.isfinite(O[k]):
+            open_gap_bps[k] = abs(O[k] - prev_c) / prev_c * 10_000.0
+
     feat_rows: list[dict[str, float]] = []
     diag_rows: list[dict[str, float | None]] = []
     for i in range(n):
+        # Strictly causal: only closed bars k in [max(1, i-4) .. i]; never i+1.
+        gap_lo = max(1, i - 4)
+        max_open_gap_5bar_bps = max(open_gap_bps[gap_lo : i + 1]) if gap_lo <= i else 0.0
         atr_i = max(atr14[i], 1e-12)
         atr_pct_i = atr_i / max(C[i], 1e-12)
         atr_bps_i = atr_pct_i * 10_000.0
@@ -339,6 +354,7 @@ def _compute_causal_series(
                 "candle_sign": candle_sign,
                 "close_at_extreme": close_at_extreme,
                 "taker_aligned_with_candle": taker_aligned,
+                "max_open_gap_5bar_bps": max_open_gap_5bar_bps,
             }
         )
     return feat_rows, diag_rows
@@ -411,6 +427,16 @@ def evaluate_explainable_anti_loss(
                 and (sig_dir * candle_sign) < 0.0
             ):
                 veto_reason = VETO_TAKER_ALIGNED_BREAKOUT
+        if veto_reason is None:
+            # GB-176 causal high open-gap lock; absent diagnostic (legacy callers) -> no veto
+            raw_gap = diagnostics.get("max_open_gap_5bar_bps")
+            if raw_gap is not None:
+                try:
+                    gap_bps = float(raw_gap)
+                except (TypeError, ValueError):
+                    gap_bps = 0.0
+                if math.isfinite(gap_bps) and gap_bps > ANTILOSS_1M_MAX_OPEN_GAP_5BAR_BPS:
+                    veto_reason = VETO_HIGH_OPEN_GAP_GT_2BP
     elif interval == "15m":
         er14 = float(diagnostics.get("er14") or 0.0)
         vr4 = float(diagnostics.get("vr4") or 1.0)
@@ -1046,11 +1072,16 @@ class ChartExhaustionShadowTracker:
                 "level2_inversion_enabled": ANTI_LOSS_LEVEL2_INVERSION_ENABLED,
                 "level2_rejection_reason": ANTI_LOSS_LEVEL2_REJECTION_REASON,
                 "rules": {
-                    "1m": [VETO_SHORT_AMPLITUDE_LT_6BP, VETO_TAKER_ALIGNED_BREAKOUT],
+                    "1m": [
+                        VETO_SHORT_AMPLITUDE_LT_6BP,
+                        VETO_TAKER_ALIGNED_BREAKOUT,
+                        VETO_HIGH_OPEN_GAP_GT_2BP,
+                    ],
                     "15m": [VETO_TRENDING_ER_VR_REGIME, VETO_LOSS_CLUSTER_COOLDOWN],
                 },
                 "thresholds": {
                     "1m_min_atr_bps": MIN_ATR_BPS_1M,
+                    "1m_max_open_gap_5bar_bps": ANTILOSS_1M_MAX_OPEN_GAP_5BAR_BPS,
                     "1m_breakout_taker_aligned_min": BREAKOUT_TAKER_ALIGNED_MIN,
                     "1m_breakout_body_ratio_min": BREAKOUT_BODY_RATIO_MIN,
                     "15m_trending_er14_min": TRENDING_ER14_MIN,
