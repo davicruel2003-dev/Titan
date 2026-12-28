@@ -779,6 +779,151 @@ _SNAP_COLS = (
 )
 
 
+
+def evaluate_sniper_champion_alignment(
+    candles_1m: list[dict[str, Any]],
+    candles_15m: list[dict[str, Any]],
+    direction: str,
+    symbol: str,
+    captured_at_ms: int,
+    *,
+    consec_losses_1m: int = 0,
+    consec_losses_15m: int = 0,
+) -> dict[str, Any]:
+    """Avaliação estritamente causal da aderência do sinal Sniper ao motor campeão
+    (Exaustão Gráfica + Freio Anti-Loss Explicável Nível 1 + tag htf_trend_aligned).
+    """
+    from .chart_exhaustion_shadow import (
+        evaluate_explainable_anti_loss,
+        predict_shadow_chart_signal,
+    )
+
+    dir_upper = str(direction or "").upper()
+    if dir_upper not in ("CALL", "PUT"):
+        return {
+            "aligned": False,
+            "anti_loss_allowed": False,
+            "htf_trend_aligned": False,
+            "veto_reasons": ["INVALID_DIRECTION"],
+            "interval_evaluated": None,
+            "strictly_causal": True,
+        }
+
+    # Filtra estritamente candles fechados até captured_at_ms
+    closed_1m = [c for c in candles_1m if int(c["open_time_ms"]) + 60_000 <= int(captured_at_ms)]
+    closed_15m = [c for c in candles_15m if int(c["open_time_ms"]) + 900_000 <= int(captured_at_ms)]
+
+    pred_1m = predict_shadow_chart_signal(closed_1m) if closed_1m else None
+    pred_15m = predict_shadow_chart_signal(closed_15m) if closed_15m else None
+
+    chosen_iv = None
+    chosen_pred = None
+    chosen_losses = 0
+    if pred_1m and pred_1m.get("direction") in ("CALL", "PUT"):
+        chosen_iv = "1m"
+        chosen_pred = pred_1m
+        chosen_losses = int(consec_losses_1m)
+    elif pred_15m and pred_15m.get("direction") in ("CALL", "PUT"):
+        chosen_iv = "15m"
+        chosen_pred = pred_15m
+        chosen_losses = int(consec_losses_15m)
+
+    if chosen_pred is None or chosen_iv is None:
+        return {
+            "aligned": False,
+            "anti_loss_allowed": False,
+            "htf_trend_aligned": False,
+            "veto_reasons": ["NO_CHART_EXHAUSTION_SIGNAL"],
+            "interval_evaluated": None,
+            "model_direction": None,
+            "strictly_causal": True,
+        }
+
+    anti = evaluate_explainable_anti_loss(
+        interval=chosen_iv,
+        direction=str(chosen_pred["direction"]),
+        diagnostics=chosen_pred.get("anti_loss_diagnostics") or {},
+        consec_losses=chosen_losses,
+    )
+    dir_match = str(chosen_pred["direction"]) == dir_upper
+    veto_reasons = list(anti.get("veto_reasons") or [])
+    if not dir_match:
+        veto_reasons.append("CHART_EXHAUSTION_DIRECTION_MISMATCH")
+
+    return {
+        "symbol": symbol,
+        "captured_at_ms": int(captured_at_ms),
+        "interval_evaluated": chosen_iv,
+        "model_direction": chosen_pred.get("direction"),
+        "sniper_direction": dir_upper,
+        "p_up": chosen_pred.get("p_up"),
+        "aligned": bool(dir_match and anti.get("allowed")),
+        "anti_loss_allowed": bool(anti.get("allowed")),
+        "htf_trend_aligned": bool(anti.get("htf_trend_aligned")),
+        "veto_reasons": veto_reasons,
+        "level2_inversion_enabled": False,
+        "strictly_causal": True,
+    }
+
+
+def _replay_focused_simulation(
+    trades: list[dict[str, Any]],
+    *,
+    start_bankroll: float = SNIPER_SIM_START_BANKROLL,
+) -> dict[str, Any]:
+    """Reexecuta de forma causal e isolada a simulação de banca ($20) para um subconjunto de trades."""
+    bankroll = float(start_bankroll)
+    peak = bankroll
+    max_dd = 0.0
+    wins = 0
+    losses = 0
+    ties = 0
+    total_pnl = 0.0
+    executed = 0
+
+    for t in trades:
+        if bankroll <= 0.0:
+            break
+        stake = min(float(t.get("stake") or 0.0), bankroll)
+        if stake <= 0.0:
+            continue
+        result = str(t.get("result") or "")
+        payout = float(t.get("observed_payout") if t.get("observed_payout") is not None else PAYOUT_85)
+        if result == "WIN":
+            pnl = round(stake * payout, 6)
+            wins += 1
+        elif result == "LOSS":
+            pnl = round(-stake, 6)
+            losses += 1
+        elif result == "TIE":
+            pnl = 0.0
+            ties += 1
+        else:
+            continue
+        executed += 1
+        bankroll = round(max(0.0, bankroll + pnl), 6)
+        total_pnl = round(total_pnl + pnl, 6)
+        peak = max(peak, bankroll)
+        max_dd = round(max(max_dd, peak - bankroll), 6)
+
+    mb = metric_block(wins, losses, ties)
+    return {
+        "trades": executed,
+        "wins": wins,
+        "losses": losses,
+        "ties": ties,
+        "hit_rate": mb["hit_rate"],
+        "wilson_lcb_95": mb["wilson_lcb_95"],
+        "ev_at_85_payout": mb["ev_at_85_payout"],
+        "starting_bankroll": round(float(start_bankroll), 6),
+        "simulated_bankroll": round(bankroll, 6),
+        "total_pnl": round(total_pnl, 6),
+        "max_drawdown": round(max_dd, 6),
+        "isolated_bankroll_cap": round(float(start_bankroll), 6),
+        "martingale": "1.0x_HARD_BLOCKED",
+    }
+
+
 class MicrostructureShadowCollector:
     def __init__(
         self,
@@ -1064,7 +1209,7 @@ class MicrostructureShadowCollector:
         m = self._direction_metrics("raw_signal", "raw_hit", as_of_ms=captured_at_ms)
         return direction_gate_state(m["CALL"], m["PUT"])
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, max_active_assets: int | None = None) -> dict[str, Any]:
         with self._lock:
             counts = {r["symbol"]: int(r["n"]) for r in self._conn.execute("SELECT symbol, COUNT(*) AS n FROM microstructure_snapshots GROUP BY symbol")}
             latest: dict[str, Any] = {}
@@ -1229,6 +1374,7 @@ class MicrostructureShadowCollector:
                 "sniper_release_allowed": any(sniper_eval[h]["release_gate"]["overall"]["sniper_release_allowed"] for h in sniper_eval),
                 "simulation": self.sniper_simulation(),
                 "asymmetric_payoff_shadow": self.asymmetric_payoff_evaluation(),
+                **self.sniper_champion_engine(max_active_assets=max_active_assets),
                 "shadow_only": True,
                 "DECISION": "AGUARDAR",
                 "REAL_ORDERS": 0,
@@ -1580,6 +1726,155 @@ class MicrostructureShadowCollector:
             "DECISION": "AGUARDAR",
             "REAL_ORDERS": 0,
             "cost": "R$ 0",
+        }
+
+    def sniper_champion_engine(self, *, max_active_assets: int | None = None) -> dict[str, Any]:
+        """Integra o Modo Sniper ao motor campeão (Exaustão Gráfica + Freio Anti-Loss Nível 1 +
+        htf_trend_aligned) e à rotação dinâmica do ativo campeão + seletor multi-ativo (1..20).
+        Consulta O(N) em passagem única no SQLite, sem impacto em latência.
+        """
+        from .all_assets_scanner import scan_shadow_opportunities
+
+        shadow_scan = scan_shadow_opportunities(self.path, max_active_assets=max_active_assets)
+        dyn_champ = shadow_scan.get("dynamic_champion") or {}
+        multi_ranking = shadow_scan.get("qualified_multi_asset_ranking") or {}
+        champ_asset = dyn_champ.get("current_champion_asset")
+        champ_symbol = str(champ_asset["symbol"]) if isinstance(champ_asset, dict) and champ_asset.get("symbol") else None
+        active_multi_symbols = {
+            str(a["symbol"])
+            for a in (multi_ranking.get("active_assets") or [])
+            if isinstance(a, dict) and a.get("symbol")
+        }
+
+        with self._lock:
+            has_ces = (
+                self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chart_exhaustion_shadow_signals'"
+                ).fetchone()
+                is not None
+            )
+            all_trades = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT snapshot_id, symbol, direction, interval, timestamp_ms, settled_at_ms, "
+                    "result, stake, pnl, bankroll_after, risk_guard_allowed, observed_payout "
+                    "FROM sniper_sim_trades ORDER BY settled_at_ms ASC, snapshot_id ASC"
+                ).fetchall()
+            ]
+            # O(N) single pass: carrega último estado causal de chart_exhaustion_shadow_signals por símbolo
+            ces_by_symbol: dict[str, list[dict[str, Any]]] = {}
+            ces_summary: dict[str, Any] = {
+                "available": False,
+                "level2_inversion_enabled": False,
+                "unfiltered": metric_block(0, 0, 0),
+                "level1_filtered": metric_block(0, 0, 0),
+                "htf_selective": metric_block(0, 0, 0),
+            }
+            if has_ces:
+                ces_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(chart_exhaustion_shadow_signals)")}
+                time_col = "target_open_time_ms" if "target_open_time_ms" in ces_cols else ("basis_open_time_ms" if "basis_open_time_ms" in ces_cols else "signal_time_ms")
+                hit_col = "hit_close_to_close" if "hit_close_to_close" in ces_cols else ("hit" if "hit" in ces_cols else "NULL")
+                settled_expr = "settled" if "settled" in ces_cols else (f"CASE WHEN {hit_col} IS NOT NULL THEN 1 ELSE 0 END")
+                has_al = "anti_loss_allowed" in ces_cols
+                has_htf = "htf_trend_aligned" in ces_cols
+                sel_al = "anti_loss_allowed" if has_al else "1 AS anti_loss_allowed"
+                sel_htf = "htf_trend_aligned" if has_htf else "0 AS htf_trend_aligned"
+                ces_rows = self._conn.execute(
+                    f"SELECT symbol, interval, {time_col} AS signal_time_ms, direction, {settled_expr} AS settled, {hit_col} AS hit, {sel_al}, {sel_htf} "
+                    "FROM chart_exhaustion_shadow_signals "
+                    "WHERE direction IN ('CALL', 'PUT') "
+                    f"ORDER BY {time_col} ASC"
+                ).fetchall()
+                u_w = u_l = u_t = 0
+                l1_w = l1_l = l1_t = 0
+                htf_w = htf_l = htf_t = 0
+                for r in ces_rows:
+                    row_d = dict(r)
+                    ces_by_symbol.setdefault(str(row_d["symbol"]), []).append(row_d)
+                    if int(row_d["settled"] or 0) == 1:
+                        h = row_d["hit"]
+                        al_ok = int(row_d["anti_loss_allowed"] if row_d["anti_loss_allowed"] is not None else 1) == 1
+                        htf_ok = int(row_d["htf_trend_aligned"] or 0) == 1
+                        if h == 1:
+                            u_w += 1
+                            if al_ok:
+                                l1_w += 1
+                                if htf_ok:
+                                    htf_w += 1
+                        elif h == 0:
+                            u_l += 1
+                            if al_ok:
+                                l1_l += 1
+                                if htf_ok:
+                                    htf_l += 1
+                        else:
+                            u_t += 1
+                            if al_ok:
+                                l1_t += 1
+                                if htf_ok:
+                                    htf_t += 1
+                ces_summary = {
+                    "available": True,
+                    "level2_inversion_enabled": False,
+                    "unfiltered": metric_block(u_w, u_l, u_t),
+                    "level1_filtered": metric_block(l1_w, l1_l, l1_t),
+                    "htf_selective": metric_block(htf_w, htf_l, htf_t),
+                }
+
+        # Associação causal O(N) via ponteiro monotônico por símbolo (signal_time_ms <= trade.timestamp_ms)
+        ces_ptr: dict[str, int] = {sym: 0 for sym in ces_by_symbol}
+        champion_focused_trades: list[dict[str, Any]] = []
+        multi_asset_focused_trades: list[dict[str, Any]] = []
+        level1_aligned_trades: list[dict[str, Any]] = []
+        htf_aligned_trades: list[dict[str, Any]] = []
+
+        for tr in all_trades:
+            sym = str(tr["symbol"])
+            if champ_symbol is not None and sym == champ_symbol:
+                champion_focused_trades.append(tr)
+            if sym in active_multi_symbols:
+                multi_asset_focused_trades.append(tr)
+            sym_ces = ces_by_symbol.get(sym)
+            if sym_ces:
+                idx = ces_ptr[sym]
+                ts = int(tr["timestamp_ms"])
+                while idx + 1 < len(sym_ces) and int(sym_ces[idx + 1]["signal_time_ms"]) <= ts:
+                    idx += 1
+                ces_ptr[sym] = idx
+                latest_ces = sym_ces[idx] if int(sym_ces[idx]["signal_time_ms"]) <= ts else None
+                if latest_ces is not None:
+                    al_ok = int(latest_ces["anti_loss_allowed"] if latest_ces["anti_loss_allowed"] is not None else 1) == 1
+                    dir_ok = str(latest_ces["direction"]) == str(tr["direction"])
+                    if al_ok and dir_ok:
+                        level1_aligned_trades.append(tr)
+                        if int(latest_ces["htf_trend_aligned"] or 0) == 1:
+                            htf_aligned_trades.append(tr)
+
+        return {
+            "dynamic_champion": dyn_champ,
+            "qualified_multi_asset_ranking": multi_ranking,
+            "sniper_champion_engine": {
+                "engine_name": "CHART_EXHAUSTION_ANTILOSS_L1_PLUS_DYNAMIC_CHAMPION",
+                "strictly_causal": True,
+                "level2_inversion_enabled": False,
+                "chart_exhaustion_level1_summary": ces_summary,
+                "champion_focus_symbol": champ_symbol,
+                "active_multi_asset_symbols": sorted(active_multi_symbols),
+                "simulation_comparison": {
+                    "all_assets": _replay_focused_simulation(all_trades),
+                    "dynamic_champion_focused": _replay_focused_simulation(champion_focused_trades),
+                    "multi_asset_focused": _replay_focused_simulation(multi_asset_focused_trades),
+                    "champion_engine_level1_aligned": _replay_focused_simulation(level1_aligned_trades),
+                    "champion_engine_htf_aligned": _replay_focused_simulation(htf_aligned_trades),
+                },
+                "risk_guard_preserved": True,
+                "isolated_bankroll_usd": SNIPER_SIM_START_BANKROLL,
+                "shadow_only": True,
+                "DECISION": "AGUARDAR",
+                "REAL_ORDERS": 0,
+                "MARTINGALE": "1.0x_HARD_BLOCKED",
+                "cost": "R$ 0",
+            },
         }
 
     def asymmetric_payoff_evaluation(self) -> dict[str, Any]:
