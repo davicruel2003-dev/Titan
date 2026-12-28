@@ -544,16 +544,18 @@ def build_app(
     def scanner_state():
         from .all_assets_scanner import rank_open_assets
 
+        shadow_db = getattr(getattr(app.state, "shadow_learning", None), "path", None)
         payload = dict(app.state.hub.scanner.view())
-        payload["top_ranked"] = rank_open_assets(app.state.hub, "all")
+        payload["top_ranked"] = rank_open_assets(app.state.hub, "all", shadow_db_path=shadow_db)
         return payload
 
     @app.get("/api/scanner/top-ranked")
     def scanner_top_ranked(limit: str | None = None):
         from .all_assets_scanner import rank_open_assets
 
+        shadow_db = getattr(getattr(app.state, "shadow_learning", None), "path", None)
         try:
-            return rank_open_assets(app.state.hub, limit)
+            return rank_open_assets(app.state.hub, limit, shadow_db_path=shadow_db)
         except ValueError:
             raise HTTPException(status_code=400, detail="limit inválido: use um inteiro >= 0 ou 'all'")
 
@@ -561,7 +563,8 @@ def build_app(
     def scanner_top_one():
         from .all_assets_scanner import rank_open_assets
 
-        return rank_open_assets(app.state.hub, alias_top_one=True)
+        shadow_db = getattr(getattr(app.state, "shadow_learning", None), "path", None)
+        return rank_open_assets(app.state.hub, alias_top_one=True, shadow_db_path=shadow_db)
 
     @app.get("/api/filter-monitor")
     def filter_monitor():
