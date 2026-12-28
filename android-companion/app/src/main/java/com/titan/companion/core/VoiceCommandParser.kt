@@ -51,7 +51,7 @@ object VoiceCommandParser {
             val selectAll = ALL_ASSETS_REGEX.containsMatchIn(raw)
             val assetCount = if (!selectAll) {
                 COUNT_ASSETS_REGEX.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
-                    if (n > 0) min(n, CompanionSafetyEngine.ASSET_CATALOG.size) else null
+                    if (n > 0) n else null
                 }
             } else {
                 null

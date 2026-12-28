@@ -19,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.titan.companion.core.AccountMode
+import android.view.Gravity
 
 class MainActivity : AppCompatActivity() {
 
@@ -30,6 +31,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnModeDemo: Button
     private lateinit var btnModeReal: Button
     private lateinit var btnArm: Button
+    private lateinit var btnOrb: Button
+    private lateinit var orbPreview: UltronOrbView
+    private lateinit var orbPreviewLabel: TextView
 
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -170,6 +174,38 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnVision)
 
+        CompanionStateHolder.floatingOrbEnabled = prefs.getBoolean("floating_orb_enabled", true)
+
+        orbPreview = UltronOrbView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (220 * resources.displayMetrics.density).toInt()
+            )
+        }
+        root.addView(orbPreview)
+
+        orbPreviewLabel = TextView(this).apply {
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, 4, 0, 12)
+            setTextColor(Color.parseColor("#67E8F9"))
+        }
+        root.addView(orbPreviewLabel)
+
+        btnOrb = Button(this).apply {
+            setOnClickListener {
+                CompanionStateHolder.floatingOrbEnabled = !CompanionStateHolder.floatingOrbEnabled
+                prefs.edit().putBoolean("floating_orb_enabled", CompanionStateHolder.floatingOrbEnabled).apply()
+                CompanionStateHolder.lastStatusMessage = if (CompanionStateHolder.floatingOrbEnabled) {
+                    "Botao flutuante ULTRON ligado"
+                } else {
+                    "Botao flutuante ULTRON desligado"
+                }
+                CompanionStateHolder.notifyChanged()
+            }
+        }
+        root.addView(btnOrb)
+
         val btnKill = Button(this).apply {
             text = "PARAR TUDO / KILL-SWITCH"
             setBackgroundColor(Color.parseColor("#DC2626"))
@@ -259,6 +295,15 @@ class MainActivity : AppCompatActivity() {
             }
         )
         btnArm.text = if (CompanionStateHolder.armed) "Desarmar Companion" else "Armar Companion (${mode.name})"
+        CompanionStateHolder.refreshOrbState()
+        val orb = CompanionStateHolder.orbState
+        orbPreview.setOrbState(orb)
+        orbPreviewLabel.text = "Orbe ULTRON: " + orb.label
+        btnOrb.text = if (CompanionStateHolder.floatingOrbEnabled) {
+            "Botão Flutuante ULTRON: ON"
+        } else {
+            "Botão Flutuante ULTRON: OFF"
+        }
         telemetryText.text = "Tela detectada: ${snap?.accountMode?.name ?: "AGUARDANDO"} | Ativo: ${snap?.activeAsset ?: "--"} | Banca: ${snap?.balanceText ?: "--"} | Mercado Fechado: ${snap?.marketClosed ?: false}"
     }
 }

@@ -8,6 +8,8 @@ import com.titan.companion.core.ScreenTreeParser
 import com.titan.companion.core.UiTextNode
 import com.titan.companion.core.VoiceCommandParser
 import com.titan.companion.core.VoiceIntent
+import com.titan.companion.core.OrbState
+import com.titan.companion.core.UltronVoiceProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -249,5 +251,75 @@ class CompanionCoreTest {
 
         val deltaDown = ScreenTreeParser.computeTickDelta(1.08462, 1.08457)
         assertEquals(-0.00005, deltaDown ?: 0.0, 0.0000001)
+    }
+
+    @Test
+    fun testOrbStateVisualParametersOrderingAndStoppedIsStatic() {
+        val idle = OrbState.IDLE.visual()
+        val monitoring = OrbState.MONITORING.visual()
+        val speaking = OrbState.SPEAKING.visual()
+        val stopped = OrbState.STOPPED.visual()
+
+        assertEquals("EM ESPERA", OrbState.IDLE.label)
+        assertEquals("MONITORANDO", OrbState.MONITORING.label)
+        assertEquals("FALANDO", OrbState.SPEAKING.label)
+        assertEquals("PARADO", OrbState.STOPPED.label)
+
+        assertEquals(0.78f, idle.scale, 0.0001f)
+        assertEquals(0.92f, monitoring.scale, 0.0001f)
+        assertEquals(1.05f, speaking.scale, 0.0001f)
+
+        assertTrue(speaking.scale > monitoring.scale)
+        assertTrue(monitoring.scale > idle.scale)
+        assertTrue(speaking.rotationSpeed > monitoring.rotationSpeed)
+        assertTrue(monitoring.rotationSpeed > idle.rotationSpeed)
+        assertTrue(speaking.waveSpeed > monitoring.waveSpeed)
+        assertTrue(monitoring.waveSpeed > idle.waveSpeed)
+        assertTrue(speaking.waveAmplitude > monitoring.waveAmplitude)
+        assertTrue(monitoring.waveAmplitude > idle.waveAmplitude)
+
+        assertFalse(stopped.animated)
+        assertTrue(stopped.muted)
+        assertEquals(0f, stopped.rotationSpeed, 0.0001f)
+        assertEquals(0f, stopped.waveSpeed, 0.0001f)
+        assertEquals(0f, stopped.waveAmplitude, 0.0001f)
+        assertTrue(monitoring.coreVisible)
+        assertFalse(idle.coreVisible)
+
+        assertEquals(OrbState.STOPPED, OrbState.resolve(killSwitch = true, speaking = true, monitoring = true))
+        assertEquals(OrbState.SPEAKING, OrbState.resolve(killSwitch = false, speaking = true, monitoring = true))
+        assertEquals(OrbState.MONITORING, OrbState.resolve(killSwitch = false, speaking = false, monitoring = true))
+        assertEquals(OrbState.IDLE, OrbState.resolve(killSwitch = false, speaking = false, monitoring = false))
+
+        assertEquals(0.80f, UltronVoiceProfile.PITCH, 0.0001f)
+        assertEquals(1.18f, UltronVoiceProfile.SPEECH_RATE, 0.0001f)
+    }
+
+    @Test
+    fun testDynamicMultiAssetSelectionKeepsSymbolsOutsideSeedCatalog() {
+        val dynamic = listOf(
+            "BTCUSDT.OTC", "ETHUSDT.OTC", "SOLUSDT.OTC", "XRPUSDT.OTC", "ADAUSDT.OTC",
+            "EURUSD.OTC", "GBPUSD.OTC", "EURGBP.OTC", "USDJPY.OTC", "GOOGLUSDT.OTC",
+            "NZDUSD.OTC", "AUDCAD.OTC", "DOGEUSDT.OTC", "USDCHF.OTC", "NZDJPY.OTC", "LTCUSDT.OTC"
+        )
+        assertEquals("NZDUSD.OTC", CompanionSafetyEngine.normalizeAsset("NZDUSD.OTC"))
+        assertEquals("AUDCAD.OTC", CompanionSafetyEngine.normalizeAsset("AUDCAD"))
+        assertEquals("DOGEUSDT.OTC", CompanionSafetyEngine.normalizeAsset("DOGEUSDT.OTC"))
+        assertEquals("NZDUSD.OTC", CompanionSafetyEngine.normalizeAsset("NZD/USD"))
+
+        val candidates = dynamic.mapIndexed { idx, sym ->
+            AssetCandidate(sym, score = 0.99 - idx * 0.01, marketClosed = false)
+        }
+        val allOpen = CompanionSafetyEngine.selectOpenAssets(candidates, selectAll = true)
+        assertEquals(16, allOpen.size)
+        assertTrue(allOpen.contains("NZDUSD.OTC"))
+        assertTrue(allOpen.contains("AUDCAD.OTC"))
+        assertTrue(allOpen.contains("DOGEUSDT.OTC"))
+
+        val top15 = CompanionSafetyEngine.selectOpenAssets(candidates, targetAssetCount = 15)
+        assertEquals(15, top15.size)
+
+        val voice15 = VoiceCommandParser.parse("Ultron, operar em 15 ativos")
+        assertEquals(15, voice15.targetAssetCount)
     }
 }

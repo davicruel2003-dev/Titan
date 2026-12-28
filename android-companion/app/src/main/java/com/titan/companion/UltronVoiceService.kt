@@ -13,13 +13,19 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
+import com.titan.companion.core.UltronVoiceProfile
 import com.titan.companion.core.VoiceCommandParser
 import com.titan.companion.core.VoiceIntent
+import java.util.Locale
 
-class UltronVoiceService : Service() {
+class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady: Boolean = false
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var active: Boolean = false
 
@@ -31,6 +37,75 @@ class UltronVoiceService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        tts = TextToSpeech(this, this)
+    }
+
+    override fun onInit(status: Int) {
+        val engine = tts ?: return
+        if (status != TextToSpeech.SUCCESS) {
+            ttsReady = false
+            return
+        }
+        val locale = Locale("pt", "BR")
+        val result = engine.setLanguage(locale)
+        ttsReady = result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
+        preferAdultMalePtBrVoice(engine, locale)
+        engine.setPitch(UltronVoiceProfile.PITCH)
+        engine.setSpeechRate(UltronVoiceProfile.SPEECH_RATE)
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                handler.post { CompanionStateHolder.setSpeaking(true) }
+            }
+
+            override fun onDone(utteranceId: String?) {
+                handler.post { CompanionStateHolder.setSpeaking(false) }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                handler.post { CompanionStateHolder.setSpeaking(false) }
+            }
+        })
+    }
+
+
+    /**
+     * Prefer an adult male pt-BR system voice when the device exposes one.
+     * This only selects among installed Android TTS voices; it does not clone any actor voice.
+     */
+    private fun preferAdultMalePtBrVoice(engine: TextToSpeech, locale: Locale) {
+        val voices = try {
+            engine.voices
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val ptBr = voices.filter { voice ->
+            val loc = voice.locale ?: return@filter false
+            loc.language.equals("pt", ignoreCase = true) &&
+                (loc.country.equals("BR", ignoreCase = true) || loc.toLanguageTag().contains("BR", ignoreCase = true))
+        }
+        if (ptBr.isEmpty()) return
+        val maleHints = listOf("male", "masculin", "masculino", "homem", "#male", "pte")
+        val femaleHints = listOf("female", "femin", "mulher", "#female")
+        val ranked = ptBr.sortedByDescending { voice ->
+            val name = (voice.name ?: "").lowercase()
+            val features = voice.features?.joinToString(" ")?.lowercase().orEmpty()
+            val blob = name + " " + features
+            var score = 0
+            val female = femaleHints.any { blob.contains(it) }
+            if (!female && maleHints.any { blob.contains(it) }) score += 5
+            if (female) score -= 6
+            if (!voice.isNetworkConnectionRequired) score += 1
+            score
+        }
+        val chosen = ranked.firstOrNull() ?: return
+        val chosenBlob = ((chosen.name ?: "") + " " + (chosen.features?.joinToString(" ") ?: "")).lowercase()
+        val chosenFemale = femaleHints.any { chosenBlob.contains(it) }
+        if (chosenFemale || maleHints.none { chosenBlob.contains(it) }) return
+        try {
+            engine.voice = chosen
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -46,10 +121,13 @@ class UltronVoiceService : Service() {
     override fun onDestroy() {
         active = false
         CompanionStateHolder.voiceServiceRunning = false
-        CompanionStateHolder.notifyChanged()
+        CompanionStateHolder.setSpeaking(false)
         handler.removeCallbacksAndMessages(null)
         speechRecognizer?.destroy()
         speechRecognizer = null
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
         super.onDestroy()
     }
 
@@ -74,6 +152,18 @@ class UltronVoiceService : Service() {
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
+    }
+
+    private fun speak(text: String) {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        engine.setPitch(UltronVoiceProfile.PITCH)
+        engine.setSpeechRate(UltronVoiceProfile.SPEECH_RATE)
+        CompanionStateHolder.setSpeaking(true)
+        val spoken = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ultron-" + System.currentTimeMillis())
+        if (spoken != TextToSpeech.SUCCESS) {
+            CompanionStateHolder.setSpeaking(false)
+        }
     }
 
     private fun startListening() {
@@ -123,14 +213,16 @@ class UltronVoiceService : Service() {
     private fun handleSpokenText(spoken: String) {
         val parsed = VoiceCommandParser.parse(spoken)
         if (parsed.intent == VoiceIntent.STOP) {
-            CompanionStateHolder.triggerKillSwitch("Comando de voz: $spoken")
-            CompanionWebSocketClient.sendKillSwitch("voice_stop:$spoken")
+            CompanionStateHolder.triggerKillSwitch("Comando de voz: " + spoken)
+            CompanionWebSocketClient.sendKillSwitch("voice_stop:" + spoken)
+            speak("Parando tudo.")
             return
         }
         if (spoken.contains("ultron", ignoreCase = true) || parsed.intent == VoiceIntent.OPERATE) {
-            CompanionStateHolder.lastStatusMessage = "Voz recebida: $spoken"
+            CompanionStateHolder.lastStatusMessage = "Voz recebida: " + spoken
             CompanionStateHolder.notifyChanged()
             CompanionWebSocketClient.sendVoiceCommand(spoken)
+            speak("Entendido. Estou acompanhando.")
         }
     }
 }

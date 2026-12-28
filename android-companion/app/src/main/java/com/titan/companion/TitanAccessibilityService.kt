@@ -17,12 +17,18 @@ import org.json.JSONObject
 class TitanAccessibilityService : AccessibilityService() {
 
     @Volatile private var lastSnapshotSentMs: Long = 0L
+    private var orbController: FloatingOrbController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         CompanionWebSocketClient.onServerCommand = { cmd -> handleServerCommand(cmd) }
+        CompanionStateHolder.accessibilityConnected = true
+        CompanionStateHolder.orbMonitoringPaused = false
+        val prefs = getSharedPreferences("titan_companion_prefs", MODE_PRIVATE)
+        CompanionStateHolder.floatingOrbEnabled = prefs.getBoolean("floating_orb_enabled", true)
         CompanionStateHolder.lastStatusMessage = "Acessibilidade ativa (Modo ${CompanionStateHolder.selectedMode.name})"
         CompanionStateHolder.notifyChanged()
+        orbController = FloatingOrbController(this).also { it.attach() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -49,6 +55,10 @@ class TitanAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        orbController?.detach()
+        orbController = null
+        CompanionStateHolder.accessibilityConnected = false
+        CompanionStateHolder.notifyChanged()
         CompanionWebSocketClient.onServerCommand = null
         super.onDestroy()
     }
