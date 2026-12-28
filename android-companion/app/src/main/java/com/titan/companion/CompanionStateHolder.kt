@@ -48,7 +48,7 @@ object CompanionStateHolder {
         )
     }
 
-    fun setSpeaking(value: Boolean) {
+    fun updateSpeaking(value: Boolean) {
         speaking = value
         notifyChanged()
     }

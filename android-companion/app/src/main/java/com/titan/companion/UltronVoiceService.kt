@@ -54,16 +54,16 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         engine.setSpeechRate(UltronVoiceProfile.SPEECH_RATE)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                handler.post { CompanionStateHolder.setSpeaking(true) }
+                handler.post { CompanionStateHolder.updateSpeaking(true) }
             }
 
             override fun onDone(utteranceId: String?) {
-                handler.post { CompanionStateHolder.setSpeaking(false) }
+                handler.post { CompanionStateHolder.updateSpeaking(false) }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                handler.post { CompanionStateHolder.setSpeaking(false) }
+                handler.post { CompanionStateHolder.updateSpeaking(false) }
             }
         })
     }
@@ -121,7 +121,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         active = false
         CompanionStateHolder.voiceServiceRunning = false
-        CompanionStateHolder.setSpeaking(false)
+        CompanionStateHolder.updateSpeaking(false)
         handler.removeCallbacksAndMessages(null)
         speechRecognizer?.destroy()
         speechRecognizer = null
@@ -159,10 +159,10 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         if (!ttsReady) return
         engine.setPitch(UltronVoiceProfile.PITCH)
         engine.setSpeechRate(UltronVoiceProfile.SPEECH_RATE)
-        CompanionStateHolder.setSpeaking(true)
+        CompanionStateHolder.updateSpeaking(true)
         val spoken = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ultron-" + System.currentTimeMillis())
         if (spoken != TextToSpeech.SUCCESS) {
-            CompanionStateHolder.setSpeaking(false)
+            CompanionStateHolder.updateSpeaking(false)
         }
     }
 
