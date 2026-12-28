@@ -45,6 +45,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var orbPreview: UltronOrbView
     private lateinit var connectionCard: LinearLayout
 
+    private var launchPermissionPrompted = false
+    private var accessibilityDialogShown = false
+
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
     }
@@ -229,15 +232,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeRequestMicOnce() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            UltronVoiceService.startIfAllowed(this)
+        requestMissingLaunchPermissions()
+    }
+
+    private fun missingRuntimePermissions(): Array<String> {
+        val missing = ArrayList<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return missing.toTypedArray()
+    }
+
+    private fun requestMissingLaunchPermissions() {
+        val missing = missingRuntimePermissions()
+        if (missing.isNotEmpty()) {
+            if (!launchPermissionPrompted) {
+                launchPermissionPrompted = true
+                ActivityCompat.requestPermissions(this, missing, 1001)
+            }
             return
         }
-        val prefs = getSharedPreferences("titan_companion_prefs", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("mic_prompted", false)) {
-            prefs.edit().putBoolean("mic_prompted", true).apply()
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
-        }
+        UltronVoiceService.startIfAllowed(this)
+        maybePromptAccessibilityOnce()
+    }
+
+    private fun maybePromptAccessibilityOnce() {
+        if (isAccessibilityServiceEnabled()) return
+        if (accessibilityDialogShown) return
+        accessibilityDialogShown = true
+        AlertDialog.Builder(this)
+            .setTitle("Ativar leitura de tela e esfera flutuante JARVIS")
+            .setMessage("Para o JARVIS ler a tela e mostrar a esfera flutuante, ative o serviço de acessibilidade do TITAN Companion.")
+            .setPositiveButton("Ativar agora") { _, _ ->
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .setNegativeButton("Agora não", null)
+            .show()
     }
 
     private fun ensureMicThenListen(pushToTalk: Boolean) {
@@ -256,12 +291,14 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 1001) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (micGranted) {
                 UltronVoiceService.startIfAllowed(this)
             } else {
                 CompanionStateHolder.voiceDiagnostic = "Microfone sem permissão. A escuta por voz 'Jarvis' não pode começar."
                 CompanionStateHolder.notifyChanged()
             }
+            maybePromptAccessibilityOnce()
         }
     }
 
