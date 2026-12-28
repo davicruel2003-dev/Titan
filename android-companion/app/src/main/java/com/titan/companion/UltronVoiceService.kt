@@ -42,6 +42,9 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     private var listenGeneration: Int = 0
     @Volatile private var pcmAudioSeen: Boolean = false
     private var syllableDrop: Runnable? = null
+    private var beepSuppressor: BeepSuppressor? = null
+    private var followUpClear: Runnable? = null
+    private var partialWakeHandled = false
 
     companion object {
         private const val CHANNEL_ID = "titan_ultron_voice_channel"
@@ -49,6 +52,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_PUSH_TO_TALK = "com.titan.companion.PUSH_TO_TALK"
         const val PREFS = "titan_companion_prefs"
         const val KEY_LISTEN = "voice_listen_enabled"
+        const val ACTION_TEST_VOICE = "com.titan.companion.TEST_VOICE"
+        const val TEST_PHRASE = "Bom dia, senhor. Sistemas TITAN operacionais e prontos."
 
         fun hasMicPermission(context: Context): Boolean {
             return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -86,7 +91,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        tts = TextToSpeech(this, this)
+        beepSuppressor = BeepSuppressor.get(this)
+        tts = createTts()
     }
 
     override fun onInit(status: Int) {
@@ -100,9 +106,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         val locale = Locale("pt", "BR")
         val result = engine.setLanguage(locale)
         ttsReady = result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
-        preferAdultMalePtBrVoice(engine, locale)
-        engine.setPitch(UltronVoiceProfile.PITCH)
-        engine.setSpeechRate(UltronVoiceProfile.SPEECH_RATE)
+        applySelectedVoice(engine)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 handler.post {
@@ -141,43 +145,50 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         })
     }
 
-    private fun preferAdultMalePtBrVoice(engine: TextToSpeech, locale: Locale) {
-        val voices = try {
-            engine.voices
+    private fun createTts(): TextToSpeech {
+        val googleInstalled = try {
+            packageManager.getPackageInfo("com.google.android.tts", 0)
+            true
         } catch (_: Throwable) {
-            null
-        } ?: return
-        val ptBr = voices.filter { voice ->
-            val loc = voice.locale ?: return@filter false
-            loc.language.equals("pt", ignoreCase = true) &&
-                (loc.country.equals("BR", ignoreCase = true) || loc.toLanguageTag().contains("BR", ignoreCase = true))
+            false
         }
-        if (ptBr.isEmpty()) return
-        val maleHints = listOf("male", "masculin", "masculino", "homem", "#male", "pte")
-        val femaleHints = listOf("female", "femin", "mulher", "#female")
-        val ranked = ptBr.sortedByDescending { voice ->
-            val name = (voice.name ?: "").lowercase()
-            val features = voice.features?.joinToString(" ")?.lowercase().orEmpty()
-            val blob = name + " " + features
-            var score = 0
-            val female = femaleHints.any { blob.contains(it) }
-            if (!female && maleHints.any { blob.contains(it) }) score += 5
-            if (female) score -= 6
-            if (!voice.isNetworkConnectionRequired) score += 1
-            score
-        }
-        val chosen = ranked.firstOrNull() ?: return
-        val chosenBlob = ((chosen.name ?: "") + " " + (chosen.features?.joinToString(" ") ?: "")).lowercase()
-        val chosenFemale = femaleHints.any { chosenBlob.contains(it) }
-        if (chosenFemale || maleHints.none { chosenBlob.contains(it) }) return
-        try {
-            engine.voice = chosen
-        } catch (_: Throwable) {
+        return if (googleInstalled) {
+            TextToSpeech(this, this, "com.google.android.tts")
+        } else {
+            TextToSpeech(this, this)
         }
     }
 
+    private fun applySelectedVoice(engine: TextToSpeech) {
+        val voices = try { engine.voices } catch (_: Throwable) { null }
+        val candidates = voices?.map { voice ->
+            com.titan.companion.core.VoiceCandidate(
+                name = voice.name ?: "",
+                language = voice.locale?.language ?: "",
+                country = voice.locale?.country ?: "",
+                networkRequired = voice.isNetworkConnectionRequired
+            )
+        } ?: emptyList()
+        val preferred = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, null)
+        val choice = com.titan.companion.core.JarvisVoiceSelector.pickBestMalePtBrVoice(candidates, preferred)
+        val match = voices?.firstOrNull { it.name == choice.name }
+        if (match != null) {
+            try { engine.voice = match } catch (_: Throwable) {}
+        } else {
+            try { engine.language = Locale("pt", "BR") } catch (_: Throwable) {}
+        }
+        engine.setPitch(choice.pitch)
+        engine.setSpeechRate(choice.speechRate)
+        CompanionStateHolder.maleVoiceInstalled = choice.maleVoiceInstalled
+        CompanionStateHolder.selectedVoiceName = choice.name ?: ""
+        val catalog = com.titan.companion.core.JarvisVoiceSelector.portugueseVoices(candidates).joinToString("\n") { it.name }
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("jarvis_tts_voice_catalog", catalog).apply()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!hasMicPermission(this)) {
+        val testOnly = intent?.action == ACTION_TEST_VOICE && !hasMicPermission(this)
+        if (!hasMicPermission(this) && !testOnly) {
             CompanionStateHolder.voiceDiagnostic = "Microfone sem permissão. Autorize o microfone no TITAN Companion."
             CompanionStateHolder.notifyChanged()
             stopSelf()
@@ -195,13 +206,19 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         CompanionStateHolder.voiceServiceRunning = true
         CompanionStateHolder.voiceDiagnostic = "Escuta por voz ativa. Diga Jarvis."
         CompanionStateHolder.lastStatusMessage = "Escuta por voz ativa. Diga Jarvis."
+        if (intent?.action == ACTION_TEST_VOICE) {
+            speak(TEST_PHRASE)
+        }
         if (intent?.action == ACTION_PUSH_TO_TALK) {
             CompanionStateHolder.awaitingFollowUp = true
             CompanionStateHolder.updateListening(true)
             CompanionStateHolder.lastStatusMessage = "OUVINDO..."
         }
         CompanionStateHolder.notifyChanged()
-        handler.post { startListening() }
+        val listenEnabled = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LISTEN, true)
+        if (!testOnly && listenEnabled) {
+            handler.post { startListening() }
+        }
         return START_STICKY
     }
 
@@ -216,6 +233,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        beepSuppressor?.restoreAll()
         super.onDestroy()
     }
 
@@ -277,9 +295,9 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
         stopRecognizer()
+        beepSuppressor?.restoreAll()
         ttsSpeaking = true
-        engine.setPitch(UltronVoiceProfile.PITCH)
-        engine.setSpeechRate(UltronVoiceProfile.SPEECH_RATE)
+        applySelectedVoice(engine)
         CompanionStateHolder.updateSpeaking(true)
         val spoken = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ultron-" + System.currentTimeMillis())
         if (spoken != TextToSpeech.SUCCESS) {
@@ -289,6 +307,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
 
     private fun stopRecognizer() {
         listenGeneration += 1
+        beepSuppressor?.muteForBeep()
         try {
             speechRecognizer?.cancel()
         } catch (_: Throwable) {
@@ -303,7 +322,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     private fun scheduleRestart(error: Int?) {
         if (!active || ttsSpeaking) return
         val delay = if (error == null) {
-            450L
+            600L
         } else {
             backoffStep = (backoffStep + 1).coerceAtMost(4)
             min(8000L, 700L * (1L shl backoffStep))
@@ -325,7 +344,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         val gen = listenGeneration
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    handler.postDelayed({
+                        if (!ttsSpeaking) beepSuppressor?.unmuteMusic()
+                    }, 300L)
+                }
                 override fun onBeginningOfSpeech() {
                     if (CompanionStateHolder.awaitingFollowUp) {
                         CompanionStateHolder.updateListening(true)
@@ -337,7 +360,10 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
-                    if (!ttsSpeaking) CompanionStateHolder.updateAudioLevel(0f)
+                    if (!ttsSpeaking) {
+                        CompanionStateHolder.updateAudioLevel(0f)
+                        beepSuppressor?.muteForBeep()
+                    }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
@@ -350,6 +376,10 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                             CompanionStateHolder.listening = true
                         }
                         CompanionStateHolder.notifyChanged()
+                        if (!partialWakeHandled && UltronWakeWord.isWakeOnly(spoken)) {
+                            partialWakeHandled = true
+                            acknowledgeWake()
+                        }
                     }
                 }
 
@@ -362,6 +392,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                     if (gen != listenGeneration) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = matches?.firstOrNull().orEmpty()
+                    partialWakeHandled = false
                     if (spoken.isNotBlank()) {
                         backoffStep = 0
                         handleSpokenText(spoken)
@@ -377,12 +408,31 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
         }
+        beepSuppressor?.muteForBeep()
         try {
             speechRecognizer?.startListening(recognizerIntent)
         } catch (_: Throwable) {
             scheduleRestart(SpeechRecognizer.ERROR_CLIENT)
         }
+    }
+
+
+    private fun acknowledgeWake() {
+        CompanionStateHolder.awaitingFollowUp = true
+        CompanionStateHolder.listening = true
+        CompanionStateHolder.lastStatusMessage = "OUVINDO..."
+        CompanionStateHolder.notifyChanged()
+        followUpClear?.let { handler.removeCallbacks(it) }
+        val clear = Runnable {
+            CompanionStateHolder.awaitingFollowUp = false
+        }
+        followUpClear = clear
+        handler.postDelayed(clear, 10_000L)
+        speak(com.titan.companion.core.JarvisLocalResponder.WAKE_REPLY)
     }
 
     private fun handleSpokenText(spoken: String) {
@@ -393,11 +443,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 CompanionStateHolder.notifyChanged()
             }
             WakeRoute.WAKE_ONLY -> {
-                CompanionStateHolder.awaitingFollowUp = true
-                CompanionStateHolder.listening = true
-                CompanionStateHolder.lastStatusMessage = "OUVINDO..."
-                CompanionStateHolder.notifyChanged()
-                speak("Sim, senhor. Estou ouvindo.")
+                if (partialWakeHandled) {
+                    partialWakeHandled = false
+                } else {
+                    acknowledgeWake()
+                }
             }
             WakeRoute.CONTROL_COMMAND -> {
                 CompanionStateHolder.awaitingFollowUp = false
@@ -405,6 +455,16 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 handleControl(spoken, decision.payload)
             }
             WakeRoute.CHAT -> {
+                val local = com.titan.companion.core.JarvisLocalResponder.replyFor(
+                    spoken,
+                    CompanionStateHolder.lastUltronReply
+                )
+                if (local != null) {
+                    CompanionStateHolder.awaitingFollowUp = false
+                    CompanionStateHolder.listening = false
+                    speak(local)
+                    return
+                }
                 CompanionStateHolder.awaitingFollowUp = false
                 CompanionStateHolder.listening = false
                 CompanionStateHolder.lastStatusMessage = "Consultando o TITAN..."

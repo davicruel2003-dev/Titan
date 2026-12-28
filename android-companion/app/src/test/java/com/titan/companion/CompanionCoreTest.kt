@@ -16,6 +16,9 @@ import com.titan.companion.core.OrbOverlayMath
 import com.titan.companion.core.OrbSingletonState
 import com.titan.companion.core.UltronVoiceProfile
 import com.titan.companion.core.OrbAudioLevel
+import com.titan.companion.core.JarvisVoiceSelector
+import com.titan.companion.core.VoiceCandidate
+import com.titan.companion.core.JarvisLocalResponder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -503,5 +506,46 @@ class CompanionCoreTest {
             i += 2
         }
         assertTrue(OrbAudioLevel.pcmRmsLevel(loudPcm) > 0.4f)
+    }
+
+    @Test
+    fun testJarvisVoiceSelectorPrefersMalePtBrAndFlagsFemaleOnlyDevices() {
+        fun v(name: String, network: Boolean = false) = VoiceCandidate(name, "pt", "BR", network)
+        val mixed = listOf(
+            v("pt-br-x-afs-local"),
+            v("pt-br-x-ptb-local"),
+            v("pt-br-x-pte-network", true),
+            v("pt-br-x-ptd-local"),
+            v("pt-br-x-pte-local")
+        )
+        val picked = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed)
+        assertEquals("pt-br-x-ptd-local", picked.name)
+        assertTrue(picked.maleVoiceInstalled)
+        assertEquals(0.80f, picked.pitch, 0.0001f)
+        assertEquals(1.15f, picked.speechRate, 0.0001f)
+
+        val pteOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-pte-local")))
+        assertEquals("pt-br-x-pte-local", pteOnly.name)
+
+        val femaleOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-ptb-local")))
+        assertFalse(femaleOnly.maleVoiceInstalled)
+        assertEquals(0.70f, femaleOnly.pitch, 0.0001f)
+        assertEquals(1.12f, femaleOnly.speechRate, 0.0001f)
+
+        val manual = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed, "pt-br-x-pte-local")
+        assertEquals("pt-br-x-pte-local", manual.name)
+        assertEquals("pt-br-x-afs-local", JarvisVoiceSelector.nextVoiceName(listOf(v("pt-br-x-afs-local"), v("pt-br-x-ptd-local")), "pt-br-x-ptd-local"))
+    }
+
+    @Test
+    fun testJarvisLocalResponderAnswersGreetingsOfflineAndLeavesMarketQuestionsForChat() {
+        assertEquals("Sim, senhor. Estou escutando.", JarvisLocalResponder.replyFor("Jarvis, você tá me escutando?", null))
+        assertEquals("Bom dia, senhor. Estou à disposição.", JarvisLocalResponder.replyFor("bom dia", null))
+        assertEquals("Eu sou o Jarvis, assistente do TITAN, senhor.", JarvisLocalResponder.replyFor("quem é você?", null))
+        assertEquals("Sim, senhor. Estou ouvindo.", JarvisLocalResponder.replyFor("não entendi", "Sim, senhor. Estou ouvindo."))
+        assertEquals(JarvisLocalResponder.WAKE_REPLY, JarvisLocalResponder.replyFor("Jarvis", null))
+        assertNull(JarvisLocalResponder.replyFor("Jarvis qual a banca", null))
+        assertEquals(WakeRoute.CHAT, UltronWakeWord.route("Jarvis qual a banca", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Jarvis", false).route)
     }
 }

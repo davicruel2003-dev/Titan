@@ -41,6 +41,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnArm: Button
     private lateinit var btnOrb: Button
     private lateinit var btnListen: Button
+    private lateinit var voiceNameText: TextView
+    private lateinit var btnDownloadMaleVoice: Button
     private lateinit var btnMode: Button
     private lateinit var orbPreview: UltronOrbView
     private lateinit var connectionCard: LinearLayout
@@ -144,11 +146,44 @@ class MainActivity : AppCompatActivity() {
                 ensureMicThenListen(pushToTalk = false)
             } else {
                 stopService(Intent(this, UltronVoiceService::class.java))
+                BeepSuppressor.get(this).restoreAll()
                 CompanionStateHolder.lastStatusMessage = "Escuta por voz desligada"
             }
             CompanionStateHolder.notifyChanged()
         }
         root.addView(btnListen)
+
+        voiceNameText = label(12f, "#00F3FF")
+        root.addView(voiceNameText)
+        root.addView(hudButton("Testar voz do Jarvis") {
+            val intent = Intent(this, UltronVoiceService::class.java).setAction(UltronVoiceService.ACTION_TEST_VOICE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        })
+        root.addView(hudButton("Trocar voz") {
+            val catalog = prefs.getString("jarvis_tts_voice_catalog", "").orEmpty()
+                .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+            if (catalog.isEmpty()) {
+                CompanionStateHolder.lastStatusMessage = "As vozes instaladas aparecem depois que o Jarvis falar uma vez."
+                CompanionStateHolder.notifyChanged()
+            } else {
+                val current = prefs.getString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, CompanionStateHolder.selectedVoiceName)
+                val index = catalog.indexOfFirst { it.equals(current, ignoreCase = true) }
+                val next = catalog[if (index < 0) 0 else (index + 1) % catalog.size]
+                prefs.edit().putString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, next).apply()
+                CompanionStateHolder.selectedVoiceName = next
+                CompanionStateHolder.lastStatusMessage = "Voz selecionada: " + next
+                CompanionStateHolder.notifyChanged()
+            }
+        })
+        btnDownloadMaleVoice = hudButton("Baixar voz masculina pt-BR (Google)") {
+            try {
+                startActivity(Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+            } catch (_: Throwable) {
+                CompanionStateHolder.lastStatusMessage = "Não foi possível abrir a instalação de vozes."
+                CompanionStateHolder.notifyChanged()
+            }
+        }
+        root.addView(btnDownloadMaleVoice)
 
         btnArm = hudButton("Armar Companion (DEMO)") {
             if (CompanionStateHolder.armed) {
@@ -378,6 +413,9 @@ class MainActivity : AppCompatActivity() {
         btnOrb.text = if (CompanionStateHolder.floatingOrbEnabled) "ESFERA ON" else "ESFERA OFF"
         btnMode.text = mode.name
         btnListen.text = if (CompanionStateHolder.voiceListenEnabled) "Escuta por Voz ('Jarvis'): ON" else "Escuta por Voz ('Jarvis'): OFF"
+        val voiceLabel = CompanionStateHolder.selectedVoiceName.ifBlank { "padrão do aparelho" }
+        voiceNameText.text = "Voz do Jarvis: " + voiceLabel
+        btnDownloadMaleVoice.visibility = if (CompanionStateHolder.maleVoiceInstalled) View.GONE else View.VISIBLE
 
         val heard = CompanionStateHolder.lastHeardText.ifBlank { "—" }
         val reply = CompanionStateHolder.lastUltronReply.ifBlank { "Sim, senhor. Estou ouvindo." }

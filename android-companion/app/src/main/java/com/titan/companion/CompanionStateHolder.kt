@@ -31,6 +31,8 @@ object CompanionStateHolder {
     @Volatile var voiceDiagnostic: String = ""
     @Volatile var audioLevel: Float = 0f
     @Volatile var audioLevelUpdatedAtMs: Long = 0L
+    @Volatile var maleVoiceInstalled: Boolean = false
+    @Volatile var selectedVoiceName: String = ""
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -97,6 +99,7 @@ object CompanionStateHolder {
     fun triggerKillSwitch(reason: String = "Kill-Switch acionado") {
         killSwitch = true
         armed = false
+        BeepSuppressor.restoreIfCreated()
         speaking = false
         listening = false
         awaitingFollowUp = false
