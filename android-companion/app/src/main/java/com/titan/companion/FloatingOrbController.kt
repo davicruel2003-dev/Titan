@@ -33,7 +33,6 @@ class FloatingOrbController(private val service: AccessibilityService) {
     private val handler = Handler(Looper.getMainLooper())
     private var root: LinearLayout? = null
     private var orbView: UltronOrbView? = null
-    private var pill: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var dismissView: FrameLayout? = null
     private var dismissLabel: TextView? = null
@@ -107,19 +106,7 @@ class FloatingOrbController(private val service: AccessibilityService) {
         val orb = UltronOrbView(service).apply {
             layoutParams = LinearLayout.LayoutParams(orbSize, orbSize)
         }
-        val status = TextView(service).apply {
-            textSize = 10f
-            setTextColor(Color.parseColor("#E6FFFF"))
-            gravity = Gravity.CENTER
-            setPadding((8 * density).toInt(), (2 * density).toInt(), (8 * density).toInt(), (3 * density).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 20 * density
-                setColor(Color.parseColor("#CC0B1220"))
-                setStroke((1 * density).toInt().coerceAtLeast(1), Color.parseColor("#6600FFFF"))
-            }
-        }
         container.addView(orb)
-        container.addView(status)
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -137,8 +124,8 @@ class FloatingOrbController(private val service: AccessibilityService) {
         val screen = screenSize()
         val savedX = prefs.getInt(KEY_X, (16 * density).toInt())
         val savedY = prefs.getInt(KEY_Y, (180 * density).toInt())
-        val estimatedW = (110 * density).toInt()
-        val estimatedH = (124 * density).toInt()
+        val estimatedW = orbSize
+        val estimatedH = orbSize
         val clamped = OrbOverlayMath.clampPosition(savedX, savedY, estimatedW, estimatedH, screen.first, screen.second)
         lp.x = clamped.first
         lp.y = clamped.second
@@ -148,7 +135,6 @@ class FloatingOrbController(private val service: AccessibilityService) {
             wm.addView(container, lp)
             root = container
             orbView = orb
-            pill = status
             params = lp
             container.post { clampAndPersist(container, lp, persist = false) }
         } catch (_: Throwable) {
@@ -167,7 +153,6 @@ class FloatingOrbController(private val service: AccessibilityService) {
         }
         root = null
         orbView = null
-        pill = null
         params = null
         OrbSingletonState.releaseOrb()
     }
@@ -176,9 +161,6 @@ class FloatingOrbController(private val service: AccessibilityService) {
         CompanionStateHolder.refreshOrbState()
         val state = CompanionStateHolder.orbState
         orbView?.setOrbState(state)
-        pill?.text = state.label
-        val color = if (state == OrbState.STOPPED) "#FDBA74" else "#E6FFFF"
-        pill?.setTextColor(Color.parseColor(color))
     }
 
     private fun installGestures(view: View, lp: WindowManager.LayoutParams) {

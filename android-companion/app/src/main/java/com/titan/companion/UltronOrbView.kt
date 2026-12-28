@@ -122,11 +122,13 @@ class UltronOrbView @JvmOverloads constructor(
                 val x = ringR * cos(theta)
                 val z = ringR * sin(theta)
                 if (z < -0.15f) continue
-                val depth = ((z + 1f) / 2f).coerceIn(0f, 1f)
+                val front = ((z + 1f) / 2f).coerceIn(0f, 1f)
+                val radial = kotlin.math.sqrt(x * x + y * y).coerceIn(0f, 1f)
+                val closeness = (front * (1f - 0.55f * radial)).coerceIn(0f, 1f)
                 val px = cx + x * coreR * 0.92f
                 val py = cy + y * coreR * 0.92f
-                val dot = coreR * (0.018f + 0.028f * depth)
-                fill.color = withAlpha(cyan, (70 + 170 * depth).toInt())
+                val dot = coreR * (0.012f + 0.036f * closeness)
+                fill.color = withAlpha(cyan, (55 + 200 * closeness).toInt())
                 canvas.drawCircle(px, py, dot, fill)
             }
         }
@@ -177,10 +179,20 @@ class UltronOrbView @JvmOverloads constructor(
             stroke.maskFilter = BlurMaskFilter(radius * (0.035f + 0.045f * level), BlurMaskFilter.Blur.NORMAL)
             canvas.drawPath(ribbonPath, stroke)
             stroke.maskFilter = null
-            stroke.strokeWidth = radius * 0.012f
-            stroke.color = withAlpha(Color.parseColor("#00E5FF"), (150 + 90 * level).toInt().coerceIn(120, 255))
+            stroke.strokeWidth = radius * 0.014f
+            stroke.color = withAlpha(Color.parseColor("#00E5FF"), (160 + 80 * level).toInt().coerceIn(140, 255))
             canvas.drawPath(ribbonPath, stroke)
+            if (strand == 1) {
+                stroke.strokeWidth = radius * 0.006f
+                stroke.color = withAlpha(Color.parseColor("#D8FFFF"), (190 + 60 * level).toInt().coerceIn(180, 255))
+                canvas.drawPath(ribbonPath, stroke)
+            }
         }
+        stroke.maskFilter = BlurMaskFilter(radius * (0.08f + 0.05f * level), BlurMaskFilter.Blur.NORMAL)
+        stroke.strokeWidth = radius * (0.05f + 0.02f * level)
+        stroke.color = withAlpha(Color.parseColor("#00E5FF"), (55 + 70 * level).toInt().coerceIn(40, 160))
+        canvas.drawCircle(cx, cy, radius, stroke)
+        stroke.maskFilter = null
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int {

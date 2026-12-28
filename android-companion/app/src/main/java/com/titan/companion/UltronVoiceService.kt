@@ -346,7 +346,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     handler.postDelayed({
-                        if (!ttsSpeaking) beepSuppressor?.unmuteMusic()
+                        if (!ttsSpeaking) beepSuppressor?.restoreAll()
                     }, 300L)
                 }
                 override fun onBeginningOfSpeech() {

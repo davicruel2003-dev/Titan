@@ -300,8 +300,8 @@ class CompanionCoreTest {
         assertEquals(OrbState.MONITORING, OrbState.resolve(killSwitch = false, speaking = false, monitoring = true))
         assertEquals(OrbState.IDLE, OrbState.resolve(killSwitch = false, speaking = false, monitoring = false))
 
-        assertEquals(0.80f, UltronVoiceProfile.PITCH, 0.0001f)
-        assertEquals(1.18f, UltronVoiceProfile.SPEECH_RATE, 0.0001f)
+        assertEquals(0.98f, UltronVoiceProfile.PITCH, 0.0001f)
+        assertEquals(1.08f, UltronVoiceProfile.SPEECH_RATE, 0.0001f)
     }
 
     @Test
@@ -521,16 +521,16 @@ class CompanionCoreTest {
         val picked = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed)
         assertEquals("pt-br-x-ptd-local", picked.name)
         assertTrue(picked.maleVoiceInstalled)
-        assertEquals(0.80f, picked.pitch, 0.0001f)
-        assertEquals(1.15f, picked.speechRate, 0.0001f)
+        assertEquals(0.98f, picked.pitch, 0.0001f)
+        assertEquals(1.08f, picked.speechRate, 0.0001f)
 
         val pteOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-pte-local")))
         assertEquals("pt-br-x-pte-local", pteOnly.name)
 
         val femaleOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-ptb-local")))
         assertFalse(femaleOnly.maleVoiceInstalled)
-        assertEquals(0.70f, femaleOnly.pitch, 0.0001f)
-        assertEquals(1.12f, femaleOnly.speechRate, 0.0001f)
+        assertEquals(0.96f, femaleOnly.pitch, 0.0001f)
+        assertEquals(1.08f, femaleOnly.speechRate, 0.0001f)
 
         val manual = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed, "pt-br-x-pte-local")
         assertEquals("pt-br-x-pte-local", manual.name)

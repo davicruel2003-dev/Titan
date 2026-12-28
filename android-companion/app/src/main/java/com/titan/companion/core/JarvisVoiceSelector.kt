@@ -19,10 +19,10 @@ data class VoiceChoice(
  * Pure Kotlin so JVM unit tests can cover the ranking.
  */
 object JarvisVoiceSelector {
-    const val MALE_PITCH = 0.80f
-    const val MALE_RATE = 1.15f
-    const val FEMALE_FALLBACK_PITCH = 0.70f
-    const val FEMALE_FALLBACK_RATE = 1.12f
+    const val MALE_PITCH = 0.98f
+    const val MALE_RATE = 1.08f
+    const val FEMALE_FALLBACK_PITCH = 0.96f
+    const val FEMALE_FALLBACK_RATE = 1.08f
     const val PREF_VOICE = "jarvis_tts_voice"
 
     private val preferredMaleIds = listOf(
