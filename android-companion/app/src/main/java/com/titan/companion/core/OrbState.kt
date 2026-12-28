@@ -8,6 +8,7 @@ enum class OrbState(val label: String) {
     IDLE("EM ESPERA"),
     MONITORING("MONITORANDO"),
     SPEAKING("FALANDO"),
+    LISTENING("OUVINDO"),
     STOPPED("PARADO");
 
     fun visual(): OrbVisualParams = when (this) {
@@ -41,6 +42,16 @@ enum class OrbState(val label: String) {
             animated = true,
             muted = false
         )
+        LISTENING -> OrbVisualParams(
+            scale = 1.00f,
+            rotationSpeed = 1.05f,
+            waveSpeed = 1.45f,
+            waveAmplitude = 0.12f,
+            glow = 1.0f,
+            coreVisible = true,
+            animated = true,
+            muted = false
+        )
         STOPPED -> OrbVisualParams(
             scale = 0.72f,
             rotationSpeed = 0f,
@@ -61,10 +72,12 @@ enum class OrbState(val label: String) {
         fun resolve(
             killSwitch: Boolean,
             speaking: Boolean,
-            monitoring: Boolean
+            monitoring: Boolean,
+            listening: Boolean = false
         ): OrbState = when {
             killSwitch -> STOPPED
             speaking -> SPEAKING
+            listening -> LISTENING
             monitoring -> MONITORING
             else -> IDLE
         }

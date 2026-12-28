@@ -29,6 +29,7 @@ class TitanAccessibilityService : AccessibilityService() {
         CompanionStateHolder.lastStatusMessage = "Acessibilidade ativa (Modo ${CompanionStateHolder.selectedMode.name})"
         CompanionStateHolder.notifyChanged()
         orbController = FloatingOrbController(this).also { it.attach() }
+        UltronVoiceService.startIfAllowed(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -41,6 +42,7 @@ class TitanAccessibilityService : AccessibilityService() {
         val nodes = ArrayList<UiTextNode>(64)
         collectNodes(root, nodes, 0)
         val parsed = ScreenTreeParser.parseNodes(nodes)
+        CompanionStateHolder.markMonitoring()
         CompanionStateHolder.lastSnapshot = parsed
         CompanionStateHolder.notifyChanged()
 

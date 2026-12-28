@@ -398,25 +398,22 @@ class FloatingOrbController(private val service: AccessibilityService) {
             CompanionStateHolder.notifyChanged()
             return
         }
-        if (CompanionStateHolder.orbMonitoringPaused) {
-            CompanionStateHolder.orbMonitoringPaused = false
-            CompanionStateHolder.lastStatusMessage = "Monitoramento ativo (toque no orbe)"
-        } else {
-            CompanionStateHolder.orbMonitoringPaused = true
-            CompanionStateHolder.lastStatusMessage = "Monitoramento em espera (toque no orbe)"
-        }
-        startVoiceListen()
+        CompanionStateHolder.awaitingFollowUp = true
+        CompanionStateHolder.updateListening(true)
+        CompanionStateHolder.lastStatusMessage = "OUVINDO..."
         CompanionStateHolder.notifyChanged()
+        startVoiceListen()
     }
 
     private fun startVoiceListen() {
-        if (CompanionStateHolder.voiceServiceRunning) return
         if (androidx.core.content.ContextCompat.checkSelfPermission(service, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             CompanionStateHolder.lastStatusMessage = "Permita o microfone no TITAN Companion para a escuta de voz"
+            CompanionStateHolder.voiceDiagnostic = "Microfone sem permissão."
+            CompanionStateHolder.notifyChanged()
             return
         }
         try {
-            val intent = Intent(service, UltronVoiceService::class.java)
+            val intent = Intent(service, UltronVoiceService::class.java).setAction(UltronVoiceService.ACTION_PUSH_TO_TALK)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 service.startForegroundService(intent)
             } else {

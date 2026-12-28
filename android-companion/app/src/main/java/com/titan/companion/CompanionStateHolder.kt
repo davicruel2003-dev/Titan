@@ -1,6 +1,7 @@
 package com.titan.companion
 
 import com.titan.companion.core.AccountMode
+import com.titan.companion.core.OrbHysteresis
 import com.titan.companion.core.OrbState
 import com.titan.companion.core.ParsedScreenSnapshot
 import java.util.concurrent.CopyOnWriteArrayList
@@ -16,10 +17,17 @@ object CompanionStateHolder {
     @Volatile var voiceServiceRunning: Boolean = false
     @Volatile var accessibilityConnected: Boolean = false
     @Volatile var floatingOrbEnabled: Boolean = true
+    @Volatile var voiceListenEnabled: Boolean = true
     @Volatile var speaking: Boolean = false
+    @Volatile var listening: Boolean = false
+    @Volatile var awaitingFollowUp: Boolean = false
     @Volatile var orbMonitoringPaused: Boolean = false
     @Volatile var orbHiddenForSession: Boolean = false
+    @Volatile var lastMonitoringAtMs: Long = 0L
     @Volatile var orbState: OrbState = OrbState.IDLE
+    @Volatile var lastHeardText: String = ""
+    @Volatile var lastUltronReply: String = ""
+    @Volatile var voiceDiagnostic: String = ""
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -41,16 +49,36 @@ object CompanionStateHolder {
         }
     }
 
-    fun refreshOrbState() {
+    fun markMonitoring(nowMs: Long = System.currentTimeMillis()) {
+        lastMonitoringAtMs = nowMs
+    }
+
+    fun refreshOrbState(nowMs: Long = System.currentTimeMillis()) {
+        if (accessibilityConnected && !orbMonitoringPaused) {
+            lastMonitoringAtMs = nowMs
+        }
+        val monitoring = OrbHysteresis.monitoringActive(
+            accessibilityConnected = accessibilityConnected,
+            paused = orbMonitoringPaused,
+            lastMonitoringAtMs = lastMonitoringAtMs,
+            nowMs = nowMs
+        )
         orbState = OrbState.resolve(
             killSwitch = killSwitch,
             speaking = speaking,
-            monitoring = accessibilityConnected && !orbMonitoringPaused && !killSwitch
+            monitoring = monitoring && !killSwitch,
+            listening = listening && !speaking && !killSwitch
         )
     }
 
     fun updateSpeaking(value: Boolean) {
         speaking = value
+        if (value) listening = false
+        notifyChanged()
+    }
+
+    fun updateListening(value: Boolean) {
+        listening = value
         notifyChanged()
     }
 
@@ -58,6 +86,8 @@ object CompanionStateHolder {
         killSwitch = true
         armed = false
         speaking = false
+        listening = false
+        awaitingFollowUp = false
         lastStatusMessage = "PARADO (KILL-SWITCH): $reason"
         notifyChanged()
     }

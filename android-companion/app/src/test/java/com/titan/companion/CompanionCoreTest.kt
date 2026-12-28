@@ -9,6 +9,9 @@ import com.titan.companion.core.UiTextNode
 import com.titan.companion.core.VoiceCommandParser
 import com.titan.companion.core.VoiceIntent
 import com.titan.companion.core.OrbState
+import com.titan.companion.core.UltronWakeWord
+import com.titan.companion.core.WakeRoute
+import com.titan.companion.core.OrbHysteresis
 import com.titan.companion.core.OrbOverlayMath
 import com.titan.companion.core.OrbSingletonState
 import com.titan.companion.core.UltronVoiceProfile
@@ -380,5 +383,68 @@ class CompanionCoreTest {
         OrbSingletonState.releaseDismiss()
         assertFalse(OrbSingletonState.dismissAttached)
         OrbSingletonState.resetForTest()
+    }
+
+    @Test
+    fun testWakeWordDetectionAndRouting() {
+        assertTrue(UltronWakeWord.containsWakeWord("Ultron"))
+        assertTrue(UltronWakeWord.containsWakeWord("ultro"))
+        assertTrue(UltronWakeWord.containsWakeWord("ei ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("Ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("Ei Ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("Olá Ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("O Ultron"))
+
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Ultron", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("ultro", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("ei ultron", false).route)
+
+        val operate = UltronWakeWord.route("Ultron operar com 20 dólares", false)
+        assertEquals(WakeRoute.CONTROL_COMMAND, operate.route)
+
+        val bank = UltronWakeWord.route("Ultron qual a banca", false)
+        assertEquals(WakeRoute.CHAT, bank.route)
+
+        assertEquals(WakeRoute.IGNORE, UltronWakeWord.route("qual a banca", false).route)
+        assertEquals(WakeRoute.CHAT, UltronWakeWord.route("qual a banca", true).route)
+        assertEquals(WakeRoute.CONTROL_COMMAND, UltronWakeWord.route("operar com 20 dólares", true).route)
+    }
+
+    @Test
+    fun testOrbHysteresisHoldsMonitoringAndListeningHasPriority() {
+        val now = 100_000L
+        assertTrue(
+            OrbHysteresis.monitoringActive(
+                accessibilityConnected = false,
+                paused = false,
+                lastMonitoringAtMs = now - 5_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            OrbHysteresis.monitoringActive(
+                accessibilityConnected = false,
+                paused = false,
+                lastMonitoringAtMs = now - 16_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            OrbHysteresis.monitoringActive(
+                accessibilityConnected = true,
+                paused = true,
+                lastMonitoringAtMs = now,
+                nowMs = now
+            )
+        )
+        assertEquals(
+            OrbState.LISTENING,
+            OrbState.resolve(killSwitch = false, speaking = false, monitoring = true, listening = true)
+        )
+        assertEquals(
+            OrbState.SPEAKING,
+            OrbState.resolve(killSwitch = false, speaking = true, monitoring = true, listening = true)
+        )
+        assertEquals("OUVINDO", OrbState.LISTENING.label)
     }
 }
