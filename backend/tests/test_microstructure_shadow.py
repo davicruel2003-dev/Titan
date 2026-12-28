@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -416,3 +417,88 @@ def test_sniper_status_block_cadence_and_causality(tmp_path: Path):
     diffs = [abs(float(base[k]) - float(fut[k])) for k in base if isinstance(base[k], (int, float)) and base[k] is not None]
     assert max(diffs) == 0.0
     assert sniper_signal(confluence_priority(base, aligned_signal(base))) == sniper_signal(confluence_priority(fut, aligned_signal(fut)))
+
+
+
+def test_sniper_isolated_simulation_ledger_daily_history(tmp_path: Path):
+    c = MicrostructureShadowCollector(tmp_path / "m.db", enabled=False)
+    try:
+        day_ms = 86_400_000
+        # Dia 1: SNIPER CALL vencedor; Dia 2: SNIPER PUT perdedor (preço sobe)
+        d1 = T0
+        d2 = T0 + day_ms
+        s1 = c.record_snapshot("BTCUSDT", _strong_book("up"), _flow(d1, "up"), d1, "KRAKEN")
+        s2 = c.record_snapshot("ETHUSDT", _strong_book("down"), _flow(d2, "down"), d2, "KRAKEN")
+        assert s1["priority"] == "HIGH" and s1["sniper_signal"] == SHADOW_UP
+        assert s2["priority"] == "HIGH" and s2["sniper_signal"] == SHADOW_DOWN
+        # sinal NORMAL (não-HIGH) não pode entrar no ledger SNIPER
+        c.record_snapshot("SOLUSDT", _book([(100.0, 1.0)], [(100.01, 1.0)]), [], d1 + 60_000, "KRAKEN")
+        for base in (d1, d2):
+            for sym in ("BTCUSDT", "ETHUSDT"):
+                for h in (1, 5, 15):
+                    c.record_snapshot(sym, _book([(101.00, 1.0)], [(101.01, 1.0)]), [], base + h * 60_000, "KRAKEN")
+        c.score_pending(d2 + 16 * 60_000)
+        sim = c.status()["sniper_mode"]["simulation"]
+        assert sim["starting_bankroll"] == 20.0
+        assert sim["stake"] == 1.0 and sim["MARTINGALE"] == "1.0x_HARD_BLOCKED"
+        assert sim["isolated_from_normal_mode"] is True
+        assert sim["wins"] == 1 and sim["losses"] == 1 and sim["trades"] == 2
+        assert sim["current_simulated_bankroll"] == pytest.approx(20.0 + 0.85 - 1.0)
+        assert sim["cumulative_pnl"] == pytest.approx(-0.15)
+        hist = sim["daily_history"]
+        assert [d["day_index"] for d in hist] == [1, 2]
+        assert hist[0]["starting_bankroll"] == pytest.approx(20.0)
+        assert hist[0]["ending_bankroll"] == pytest.approx(20.85)
+        assert hist[0]["daily_pnl"] == pytest.approx(0.85) and hist[0]["wins"] == 1
+        assert hist[1]["starting_bankroll"] == pytest.approx(20.85)
+        assert hist[1]["ending_bankroll"] == pytest.approx(19.85)
+        assert hist[1]["losses"] == 1 and hist[1]["max_drawdown"] == pytest.approx(1.0)
+        assert hist[0]["date_brt"] != hist[1]["date_brt"]
+        assert sim["DECISION"] == "AGUARDAR" and sim["REAL_ORDERS"] == 0
+        conn = sqlite3.connect(tmp_path / "m.db")
+        syms = {r[0] for r in conn.execute("SELECT symbol FROM sniper_sim_trades")}
+        assert "SOLUSDT" not in syms
+        conn.close()
+        # idempotente
+        c.rebuild_sniper_ledger()
+        assert c.status()["sniper_mode"]["simulation"]["trades"] == 2
+    finally:
+        c.close()
+
+
+
+def test_sniper_simulation_persists_trades_today_summary_and_recent_trades(tmp_path: Path):
+    c = MicrostructureShadowCollector(tmp_path / "m.db", enabled=False)
+    try:
+        now = int(time.time() * 1000)
+        base = now - 3_600_000
+        a = c.record_snapshot("BTCUSDT", _strong_book("up"), _flow(base, "up"), base, "KRAKEN")
+        b = c.record_snapshot("ETHUSDT", _strong_book("down"), _flow(base + 1000, "down"), base + 1000, "KRAKEN")
+        assert a["sniper_signal"] == SHADOW_UP and b["sniper_signal"] == SHADOW_DOWN
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            for h in (1, 5, 15):
+                ts = base + (1000 if sym == "ETHUSDT" else 0) + h * 60_000
+                c.record_snapshot(sym, _book([(101.00, 1.0)], [(101.01, 1.0)]), [], ts, "KRAKEN")
+        c.score_pending(now)
+        sim = c.status()["sniper_mode"]["simulation"]
+        today = sim["today_summary"]
+        assert today["trades"] == 2 and today["wins"] == 1 and today["losses"] == 1
+        assert today["intraday_pnl"] == pytest.approx(-0.15)
+        assert today["simulated_bankroll"] == pytest.approx(19.85)
+        recent = sim["recent_trades"]
+        assert len(recent) == 2
+        for t in recent:
+            assert {"symbol", "direction", "interval", "timestamp_ms", "entry_price", "exit_price", "outcome", "stake", "pnl", "bankroll_after"} <= set(t)
+            assert t["interval"] == "5m" and t["stake"] == 1.0
+            assert t["entry_price"] == pytest.approx(100.005)
+            assert t["exit_price"] == pytest.approx(101.005)
+        assert sim["highest_accuracy_asset"]["symbol"] == "BTCUSDT"
+        assert recent[0]["symbol"] == "ETHUSDT"  # mais recente primeiro
+        conn = sqlite3.connect(tmp_path / "m.db")
+        rows = conn.execute("SELECT direction, interval, entry_price, exit_price, result FROM sniper_sim_trades ORDER BY timestamp_ms").fetchall()
+        conn.close()
+        assert rows[0][0] == "CALL" and rows[0][4] == "WIN"
+        assert rows[1][0] == "PUT" and rows[1][4] == "LOSS"
+        assert sim["REAL_ORDERS"] == 0 and sim["DECISION"] == "AGUARDAR"
+    finally:
+        c.close()

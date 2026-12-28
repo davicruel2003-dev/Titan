@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -460,6 +460,16 @@ def confluence_priority(feats: dict[str, Any], raw_signal: str) -> dict[str, Any
 
 
 SNIPER_TARGET_DAILY_CADENCE = 24
+SNIPER_SIM_START_BANKROLL = 20.0
+SNIPER_SIM_STAKE = 1.0
+SNIPER_SIM_HORIZON_MIN = 5
+SNIPER_MARTINGALE = "1.0x_HARD_BLOCKED"
+try:
+    from zoneinfo import ZoneInfo
+
+    _BRT = ZoneInfo("America/Sao_Paulo")
+except Exception:  # pragma: no cover
+    _BRT = timezone(timedelta(hours=-3))
 SNIPER_MIN_SAMPLES = 30
 
 
@@ -554,6 +564,42 @@ CREATE TABLE IF NOT EXISTS microstructure_outcomes (
   gated_hit INTEGER,
   scored_at_ms INTEGER NOT NULL,
   PRIMARY KEY (snapshot_id, horizon_min)
+);
+CREATE TABLE IF NOT EXISTS sniper_sim_trades (
+  snapshot_id INTEGER NOT NULL,
+  horizon_min INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  captured_at_ms INTEGER NOT NULL,
+  settled_at_ms INTEGER NOT NULL,
+  date_brt TEXT NOT NULL,
+  date_utc TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  interval TEXT NOT NULL DEFAULT '5m',
+  timestamp_ms INTEGER NOT NULL DEFAULT 0,
+  entry_price REAL,
+  exit_price REAL,
+  outcome TEXT NOT NULL,
+  result TEXT NOT NULL,
+  stake REAL NOT NULL,
+  pnl REAL NOT NULL,
+  bankroll_after REAL NOT NULL,
+  PRIMARY KEY (snapshot_id, horizon_min)
+);
+CREATE TABLE IF NOT EXISTS sniper_daily_ledger (
+  date_brt TEXT PRIMARY KEY,
+  date_utc TEXT NOT NULL,
+  horizon_min INTEGER NOT NULL,
+  starting_bankroll REAL NOT NULL,
+  ending_bankroll REAL NOT NULL,
+  daily_pnl REAL NOT NULL,
+  trades INTEGER NOT NULL,
+  wins INTEGER NOT NULL,
+  losses INTEGER NOT NULL,
+  ties INTEGER NOT NULL,
+  skipped_insufficient_bankroll INTEGER NOT NULL DEFAULT 0,
+  hit_rate REAL,
+  max_drawdown REAL NOT NULL,
+  updated_at_ms INTEGER NOT NULL
 );
 """
 
@@ -717,6 +763,8 @@ class MicrostructureShadowCollector:
                     )
                     scored += 1
             self._conn.commit()
+        if scored:
+            self.rebuild_sniper_ledger(now)
         return scored
 
     # -- métricas -----------------------------------------------------------
@@ -869,6 +917,7 @@ class MicrostructureShadowCollector:
                 "empirical_hit_rate": sniper_eval,
                 "release_gate_by_horizon": {h: sniper_eval[h]["release_gate"]["overall"] for h in sniper_eval},
                 "sniper_release_allowed": any(sniper_eval[h]["release_gate"]["overall"]["sniper_release_allowed"] for h in sniper_eval),
+                "simulation": self.sniper_simulation(),
                 "shadow_only": True,
                 "DECISION": "AGUARDAR",
                 "REAL_ORDERS": 0,
@@ -897,6 +946,160 @@ class MicrostructureShadowCollector:
         return {
             "snapshots": [dict(r) for r in rows],
             "count": len(rows),
+            "shadow_only": True,
+            "synthetic_data": False,
+            "DECISION": "AGUARDAR",
+            "REAL_ORDERS": 0,
+            "cost": "R$ 0",
+        }
+
+
+    # -- ledger isolado de simulação SNIPER ---------------------------------
+    def rebuild_sniper_ledger(self, now_ms: int | None = None) -> None:
+        """Reconstrói deterministicamente o ledger SNIPER a partir SOMENTE de sinais sniper_signal resolvidos.
+
+        Contabilidade 100% separada: nunca lê nem escreve métricas/banca do modo NORMAL.
+        Simulação sombra com stake fixo de $1.00 (martingale bloqueado) e payout 85% hipotético.
+        """
+        now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        h = SNIPER_SIM_HORIZON_MIN
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT o.snapshot_id, o.symbol, o.target_ms, o.outcome, o.entry_price, o.exit_price, s.captured_at_ms, s.sniper_signal "
+                "FROM microstructure_outcomes o JOIN microstructure_snapshots s ON s.id = o.snapshot_id "
+                "WHERE o.horizon_min=? AND o.outcome <> 'UNAVAILABLE' AND s.sniper_signal <> 'SHADOW_ABSTAIN' "
+                "ORDER BY o.target_ms ASC, o.snapshot_id ASC",
+                (h,),
+            ).fetchall()
+            self._conn.execute("DELETE FROM sniper_sim_trades")
+            self._conn.execute("DELETE FROM sniper_daily_ledger")
+            bankroll = SNIPER_SIM_START_BANKROLL
+            days: dict[str, dict[str, Any]] = {}
+            order: list[str] = []
+            for r in rows:
+                settled = int(r["target_ms"])
+                d_brt = datetime.fromtimestamp(settled / 1000, tz=_BRT).date().isoformat()
+                d_utc = datetime.fromtimestamp(settled / 1000, tz=timezone.utc).date().isoformat()
+                if d_brt not in days:
+                    days[d_brt] = {"date_utc": d_utc, "start": bankroll, "peak": bankroll, "max_dd": 0.0, "wins": 0, "losses": 0, "ties": 0, "skipped": 0, "pnl": 0.0}
+                    order.append(d_brt)
+                day = days[d_brt]
+                direction = direction_of(r["sniper_signal"])
+                outcome = r["outcome"]
+                if bankroll < SNIPER_SIM_STAKE:
+                    day["skipped"] += 1
+                    continue
+                if outcome == "TIE":
+                    result, pnl = "TIE", 0.0
+                    day["ties"] += 1
+                elif (direction == "CALL" and outcome == "UP") or (direction == "PUT" and outcome == "DOWN"):
+                    result, pnl = "WIN", SNIPER_SIM_STAKE * PAYOUT_85
+                    day["wins"] += 1
+                else:
+                    result, pnl = "LOSS", -SNIPER_SIM_STAKE
+                    day["losses"] += 1
+                bankroll = round(bankroll + pnl, 6)
+                day["pnl"] += pnl
+                day["peak"] = max(day["peak"], bankroll)
+                day["max_dd"] = max(day["max_dd"], day["peak"] - bankroll)
+                self._conn.execute(
+                    "INSERT INTO sniper_sim_trades (snapshot_id, horizon_min, symbol, captured_at_ms, settled_at_ms, date_brt, date_utc, direction, interval, timestamp_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (r["snapshot_id"], h, r["symbol"], r["captured_at_ms"], settled, d_brt, d_utc, direction, f"{h}m", int(r["captured_at_ms"]),
+                     r["entry_price"], r["exit_price"], outcome, result, SNIPER_SIM_STAKE, round(pnl, 6), bankroll),
+                )
+            for d in order:
+                day = days[d]
+                n = day["wins"] + day["losses"]
+                end = day["start"] + day["pnl"]
+                self._conn.execute(
+                    "INSERT INTO sniper_daily_ledger VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (d, day["date_utc"], h, round(day["start"], 6), round(end, 6), round(day["pnl"], 6), n, day["wins"], day["losses"], day["ties"], day["skipped"],
+                     (day["wins"] / n) if n else None, round(day["max_dd"], 6), now),
+                )
+            self._conn.commit()
+
+    def sniper_simulation(self) -> dict[str, Any]:
+        with self._lock:
+            ledger = [dict(r) for r in self._conn.execute("SELECT * FROM sniper_daily_ledger ORDER BY date_brt ASC")]
+            agg = self._conn.execute(
+                "SELECT SUM(CASE WHEN result='WIN' THEN 1 ELSE 0 END) AS w, SUM(CASE WHEN result='LOSS' THEN 1 ELSE 0 END) AS l, "
+                "SUM(CASE WHEN result='TIE' THEN 1 ELSE 0 END) AS t, MIN(bankroll_after) AS mn FROM sniper_sim_trades"
+            ).fetchone()
+            curve = [SNIPER_SIM_START_BANKROLL] + [float(r["bankroll_after"]) for r in self._conn.execute("SELECT bankroll_after FROM sniper_sim_trades ORDER BY settled_at_ms ASC, snapshot_id ASC")]
+        current = curve[-1]
+        peak, max_dd = curve[0], 0.0
+        for v in curve:
+            peak = max(peak, v)
+            max_dd = max(max_dd, peak - v)
+        wins, losses, ties = int(agg["w"] or 0), int(agg["l"] or 0), int(agg["t"] or 0)
+        for i, row in enumerate(ledger, start=1):
+            row["day_index"] = i
+            row["hit_rate"] = None if row["hit_rate"] is None else round(float(row["hit_rate"]), 6)
+        today_brt = datetime.now(tz=_BRT).date().isoformat()
+        today_row = next((r for r in ledger if r["date_brt"] == today_brt), None)
+        if today_row is None:
+            today_summary = {
+                "date_brt": today_brt, "trades": 0, "wins": 0, "losses": 0, "ties": 0,
+                "intraday_pnl": 0.0, "starting_bankroll": round(current, 6), "simulated_bankroll": round(current, 6),
+                "hit_rate": None, "max_drawdown": 0.0,
+            }
+        else:
+            today_summary = {
+                "date_brt": today_brt, "trades": today_row["trades"], "wins": today_row["wins"], "losses": today_row["losses"], "ties": today_row["ties"],
+                "intraday_pnl": today_row["daily_pnl"], "starting_bankroll": today_row["starting_bankroll"], "simulated_bankroll": today_row["ending_bankroll"],
+                "hit_rate": today_row["hit_rate"], "max_drawdown": today_row["max_drawdown"],
+            }
+        with self._lock:
+            per_symbol = {}
+            for r in self._conn.execute(
+                "SELECT symbol, SUM(CASE WHEN result='WIN' THEN 1 ELSE 0 END) AS w, SUM(CASE WHEN result='LOSS' THEN 1 ELSE 0 END) AS l "
+                "FROM sniper_sim_trades GROUP BY symbol"
+            ):
+                w, l = int(r["w"] or 0), int(r["l"] or 0)
+                per_symbol[r["symbol"]] = {"wins": w, "losses": l, "n": w + l, "hit_rate": (w / (w + l)) if (w + l) else None}
+            recent = [dict(r) for r in self._conn.execute(
+                "SELECT symbol, direction, interval, timestamp_ms, settled_at_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after "
+                "FROM sniper_sim_trades ORDER BY timestamp_ms DESC, snapshot_id DESC LIMIT 50"
+            )]
+        ranked = sorted(
+            (s for s, m in per_symbol.items() if m["hit_rate"] is not None),
+            key=lambda s: (-per_symbol[s]["hit_rate"], -per_symbol[s]["n"], s),
+        )
+        best = ranked[0] if ranked else None
+        for t in recent:
+            m = per_symbol.get(t["symbol"], {})
+            t["asset_hit_rate"] = None if m.get("hit_rate") is None else round(m["hit_rate"], 6)
+            t["asset_n"] = m.get("n", 0)
+            t["is_highest_accuracy_asset"] = best is not None and t["symbol"] == best
+        # Mais recentes primeiro; em empate de tempo, o ativo de maior acerto vem antes.
+        recent.sort(key=lambda t: (t["timestamp_ms"], t["asset_hit_rate"] if t["asset_hit_rate"] is not None else -1.0), reverse=True)
+        return {
+            "today_summary": today_summary,
+            "recent_trades": recent[:20],
+            "highest_accuracy_asset": None if best is None else {"symbol": best, **{k: (round(v, 6) if isinstance(v, float) else v) for k, v in per_symbol[best].items()}},
+            "by_symbol": {s: {**m, "hit_rate": None if m["hit_rate"] is None else round(m["hit_rate"], 6)} for s, m in per_symbol.items()},
+            "trades_table": "sniper_sim_trades",
+            "isolated_from_normal_mode": True,
+            "ledger_table": "sniper_daily_ledger",
+            "simulation_horizon": f"{SNIPER_SIM_HORIZON_MIN}m",
+            "starting_bankroll": SNIPER_SIM_START_BANKROLL,
+            "current_simulated_bankroll": round(current, 6),
+            "cumulative_pnl": round(current - SNIPER_SIM_START_BANKROLL, 6),
+            "stake": SNIPER_SIM_STAKE,
+            "stake_mode": "FLAT",
+            "MARTINGALE": SNIPER_MARTINGALE,
+            "payout_assumption": PAYOUT_85,
+            "payout_label": "85% payout assumption — shadow simulation only",
+            "wins": wins,
+            "losses": losses,
+            "ties": ties,
+            "trades": wins + losses,
+            "hit_rate": round(wins / (wins + losses), 6) if (wins + losses) else None,
+            "max_drawdown": round(max_dd, 6),
+            "days_recorded": len(ledger),
+            "daily_history": ledger,
+            "timezone_daily": "America/Sao_Paulo",
             "shadow_only": True,
             "synthetic_data": False,
             "DECISION": "AGUARDAR",
