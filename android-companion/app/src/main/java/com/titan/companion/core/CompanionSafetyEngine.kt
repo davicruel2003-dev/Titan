@@ -116,8 +116,8 @@ object CompanionSafetyEngine {
         val stripped = text.trim().uppercase()
         if (stripped.isEmpty()) return null
         if (stripped.contains(' ') && !stripped.contains('/')) return null
-        val compact = stripped.replace(Regex("\s+"), "")
-        val match = Regex("^([A-Z0-9]{2,16})(?:/([A-Z0-9]{2,12}))?(?:\.OTC)?$").matchEntire(compact) ?: return null
+        val compact = stripped.replace(Regex("""\s+"""), "")
+        val match = Regex("^([A-Z0-9]{2,16})(?:/([A-Z0-9]{2,12}))?(?:[.]OTC)?$").matchEntire(compact) ?: return null
         val base = match.groupValues[1] + match.groupValues[2]
         if (base.all { it.isDigit() } || base.length < 3) return null
         if (base.none { it.isLetter() }) return null
