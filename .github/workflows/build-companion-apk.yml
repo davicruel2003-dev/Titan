@@ -1,0 +1,63 @@
+name: Build TITAN Android Companion APK
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "android-companion/**"
+      - ".github/workflows/build-companion-apk.yml"
+  push:
+    branches:
+      - main
+      - "dev/titan-android-companion-apk-*"
+    paths:
+      - "android-companion/**"
+      - ".github/workflows/build-companion-apk.yml"
+
+jobs:
+  build-android-companion:
+    name: Kotlin Unit Tests & Debug APK Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure Android SDK 34 platform & build-tools
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Run Kotlin unit tests and build Debug APK
+        working-directory: android-companion
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Stage APK artifact
+        run: |
+          mkdir -p dist-apk
+          cp android-companion/app/build/outputs/apk/debug/app-debug.apk dist-apk/titan-companion-debug.apk
+          ls -lh dist-apk/titan-companion-debug.apk
+
+      - name: Upload titan-companion-debug.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: titan-companion-debug-apk
+          path: dist-apk/titan-companion-debug.apk
+          retention-days: 30

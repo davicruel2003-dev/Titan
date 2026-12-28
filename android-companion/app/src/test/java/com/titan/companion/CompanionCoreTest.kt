@@ -1,0 +1,253 @@
+package com.titan.companion
+
+import com.titan.companion.core.AccountMode
+import com.titan.companion.core.AssetCandidate
+import com.titan.companion.core.ButtonBox
+import com.titan.companion.core.CompanionSafetyEngine
+import com.titan.companion.core.ScreenTreeParser
+import com.titan.companion.core.UiTextNode
+import com.titan.companion.core.VoiceCommandParser
+import com.titan.companion.core.VoiceIntent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CompanionCoreTest {
+
+    @Test
+    fun testDefaultModeIsDemoAndRealRequiresExplicitConfirmation() {
+        assertEquals(AccountMode.DEMO, CompanionStateHolder.selectedMode)
+        val (blockedReal, reasonNo) = CompanionSafetyEngine.canSwitchMode(AccountMode.REAL, confirmed = false)
+        assertFalse(blockedReal)
+        assertEquals("REAL_MODE_CONFIRMATION_REQUIRED", reasonNo)
+
+        val (allowedReal, reasonYes) = CompanionSafetyEngine.canSwitchMode(AccountMode.REAL, confirmed = true)
+        assertTrue(allowedReal)
+        assertEquals("MODE_SET_REAL", reasonYes)
+    }
+
+    @Test
+    fun testModeMatchGuardBlocksMismatchAndAllowsMatchingScreen() {
+        val mismatchDemoOnReal = CompanionSafetyEngine.evaluateTapGuard(
+            selectedMode = AccountMode.DEMO,
+            detectedScreenMode = AccountMode.REAL,
+            armed = true,
+            killSwitch = false,
+            marketClosed = false
+        )
+        assertFalse(mismatchDemoOnReal.allowed)
+        assertEquals("BLOCKED_ACCOUNT_MODE_MISMATCH", mismatchDemoOnReal.reason)
+
+        val mismatchUnknown = CompanionSafetyEngine.evaluateTapGuard(
+            selectedMode = AccountMode.DEMO,
+            detectedScreenMode = AccountMode.UNKNOWN,
+            armed = true,
+            killSwitch = false,
+            marketClosed = false
+        )
+        assertFalse(mismatchUnknown.allowed)
+        assertEquals("BLOCKED_ACCOUNT_MODE_MISMATCH", mismatchUnknown.reason)
+
+        val matchDemo = CompanionSafetyEngine.evaluateTapGuard(
+            selectedMode = AccountMode.DEMO,
+            detectedScreenMode = AccountMode.DEMO,
+            armed = true,
+            killSwitch = false,
+            marketClosed = false
+        )
+        assertTrue(matchDemo.allowed)
+
+        val matchReal = CompanionSafetyEngine.evaluateTapGuard(
+            selectedMode = AccountMode.REAL,
+            detectedScreenMode = AccountMode.REAL,
+            armed = true,
+            killSwitch = false,
+            marketClosed = false
+        )
+        assertTrue(matchReal.allowed)
+    }
+
+    @Test
+    fun testKillSwitchHaltsInBothModesAndClosedMarketBlocked() {
+        for (mode in listOf(AccountMode.DEMO, AccountMode.REAL)) {
+            val res = CompanionSafetyEngine.evaluateTapGuard(
+                selectedMode = mode,
+                detectedScreenMode = mode,
+                armed = true,
+                killSwitch = true,
+                marketClosed = false
+            )
+            assertFalse(res.allowed)
+            assertEquals("BLOCKED_KILL_SWITCH", res.reason)
+        }
+
+        val closed = CompanionSafetyEngine.evaluateTapGuard(
+            selectedMode = AccountMode.DEMO,
+            detectedScreenMode = AccountMode.DEMO,
+            armed = true,
+            killSwitch = false,
+            marketClosed = true
+        )
+        assertFalse(closed.allowed)
+        assertEquals("BLOCKED_MARKET_CLOSED", closed.reason)
+    }
+
+    @Test
+    fun testScreenTreeParsingBankrollButtonsAndClosedMarket() {
+        val snap = ScreenTreeParser.parseNodes(
+            listOf(
+                UiTextNode("Conta Demo"),
+                UiTextNode("US$ 20.00"),
+                UiTextNode("BTCUSDT.OTC", ButtonBox(20.0, 40.0, 200.0, 60.0)),
+                UiTextNode("COMPRAR", ButtonBox(100.0, 600.0, 180.0, 80.0)),
+                UiTextNode("VENDER", ButtonBox(320.0, 600.0, 180.0, 80.0)),
+                UiTextNode("Valor", ButtonBox(100.0, 500.0, 140.0, 60.0))
+            )
+        )
+        assertEquals(AccountMode.DEMO, snap.accountMode)
+        assertEquals("BTCUSDT.OTC", snap.activeAsset)
+        assertEquals(20.0, snap.balanceValue ?: 0.0, 0.001)
+        assertEquals("USD", snap.balanceCurrency)
+        assertFalse(snap.marketClosed)
+        assertEquals(Pair(190.0, 640.0), snap.detectedButtons["buy"]?.center())
+        assertTrue(snap.detectedButtons.containsKey("sell"))
+        assertTrue(snap.detectedButtons.containsKey("stake"))
+
+        val closedSnap = ScreenTreeParser.parseNodes(
+            listOf(UiTextNode("Conta Demo"), UiTextNode("R$ 40,00"), UiTextNode("Mercado fechado"))
+        )
+        assertTrue(closedSnap.marketClosed)
+        assertEquals(40.0, closedSnap.balanceValue ?: 0.0, 0.001)
+        assertEquals("BRL", closedSnap.balanceCurrency)
+    }
+
+    @Test
+    fun testStakeCalculationAutoAndExplicitWithMartingaleBlocked() {
+        val auto20 = CompanionSafetyEngine.calculateStake(20.0)
+        assertTrue(auto20.ok)
+        assertEquals(1.0, auto20.stake ?: 0.0, 0.001)
+        assertEquals("1.0x_HARD_BLOCKED", auto20.martingale)
+
+        val explicitCap = CompanionSafetyEngine.calculateStake(20.0, explicitStake = 50.0)
+        assertTrue(explicitCap.ok)
+        assertEquals(20.0, explicitCap.stake ?: 0.0, 0.001)
+
+        val explicitMin = CompanionSafetyEngine.calculateStake(20.0, explicitStake = 0.50)
+        assertTrue(explicitMin.ok)
+        assertEquals(1.0, explicitMin.stake ?: 0.0, 0.001)
+
+        val negative = CompanionSafetyEngine.calculateStake(20.0, explicitStake = -5.0)
+        assertFalse(negative.ok)
+    }
+
+    @Test
+    fun testVoiceCommandParsingSingleAndMultiAssetCounts() {
+        val vAuto = VoiceCommandParser.parse("Ultron, operar")
+        assertEquals(VoiceIntent.OPERATE, vAuto.intent)
+        assertEquals("AUTO", vAuto.stakeMode)
+        assertNull(vAuto.targetAssetCount)
+
+        val v20 = VoiceCommandParser.parse("Ultron, operar com 20 dólares")
+        assertEquals(VoiceIntent.OPERATE, v20.intent)
+        assertEquals(20.0, v20.requestedStake ?: 0.0, 0.001)
+
+        val v50c = VoiceCommandParser.parse("Ultron, operar com 50 centavos")
+        assertEquals(0.50, v50c.requestedStake ?: 0.0, 0.001)
+
+        val vEth = VoiceCommandParser.parse("Ultron, operar em ETH com 5 dólares")
+        assertEquals("ETHUSDT.OTC", vEth.requestedAsset)
+        assertEquals(5.0, vEth.requestedStake ?: 0.0, 0.001)
+
+        val v4 = VoiceCommandParser.parse("Ultron, operar em 4 ativos")
+        assertEquals(4, v4.targetAssetCount)
+        assertFalse(v4.selectAllAssets)
+
+        val v10 = VoiceCommandParser.parse("Ultron, operar em 10 ativos")
+        assertEquals(10, v10.targetAssetCount)
+
+        val vAll = VoiceCommandParser.parse("Ultron, operar em todos os ativos")
+        assertTrue(vAll.selectAllAssets)
+
+        val vStop = VoiceCommandParser.parse("Ultron, parar")
+        assertEquals(VoiceIntent.STOP, vStop.intent)
+    }
+
+    @Test
+    fun testMultiAssetSelectionExcludesClosedMarkets() {
+        val candidates = CompanionSafetyEngine.ASSET_CATALOG.mapIndexed { idx, sym ->
+            AssetCandidate(sym, score = 0.95 - idx * 0.02, marketClosed = (idx == 0))
+        }
+        val top4 = CompanionSafetyEngine.selectOpenAssets(candidates, targetAssetCount = 4)
+        assertEquals(4, top4.size)
+        assertFalse(top4.contains("BTCUSDT.OTC"))
+
+        val allOpen = CompanionSafetyEngine.selectOpenAssets(candidates, selectAll = true)
+        assertEquals(9, allOpen.size)
+    }
+
+    @Test
+    fun testCountdownVisibleErrorsBlockTapAndDynamicButtonCoordinates() {
+        val snap1 = ScreenTreeParser.parseNodes(
+            listOf(
+                UiTextNode("Conta Demo"),
+                UiTextNode("$20.00"),
+                UiTextNode("0:15"),
+                UiTextNode("M1", ButtonBox(300.0, 400.0, 90.0, 40.0)),
+                UiTextNode("COMPRAR", ButtonBox(100.0, 500.0, 200.0, 80.0)),
+                UiTextNode("Valor", ButtonBox(50.0, 400.0, 120.0, 50.0)),
+                UiTextNode("Saldo insuficiente")
+            )
+        )
+        assertEquals(15, snap1.countdownSeconds)
+        assertTrue(snap1.visibleErrors.contains("SALDO_INSUFICIENTE"))
+        assertTrue(snap1.detectedButtons.containsKey("stake_input"))
+        assertTrue(snap1.detectedButtons.containsKey("timeframe_selector"))
+        assertEquals(Pair(200.0, 540.0), snap1.detectedButtons["buy"]?.center())
+
+        val guardErr = CompanionSafetyEngine.evaluateTapGuard(
+            selectedMode = AccountMode.DEMO,
+            detectedScreenMode = AccountMode.DEMO,
+            armed = true,
+            killSwitch = false,
+            marketClosed = false,
+            visibleErrors = snap1.visibleErrors
+        )
+        assertFalse(guardErr.allowed)
+        assertEquals("BLOCKED_VISIBLE_UI_ERROR", guardErr.reason)
+
+        // Shifted layout updates coordinates dynamically
+        val snap2 = ScreenTreeParser.parseNodes(
+            listOf(
+                UiTextNode("Conta Demo"),
+                UiTextNode("$20.00"),
+                UiTextNode("00:42"),
+                UiTextNode("COMPRAR", ButtonBox(160.0, 620.0, 200.0, 80.0))
+            )
+        )
+        assertEquals(42, snap2.countdownSeconds)
+        assertTrue(snap2.visibleErrors.isEmpty())
+        assertEquals(Pair(260.0, 660.0), snap2.detectedButtons["buy"]?.center())
+    }
+
+    @Test
+    fun testLivePriceExtractionAndTickDeltaTracking() {
+        val snap1 = ScreenTreeParser.parseNodes(
+            listOf(
+                UiTextNode("Conta Demo"),
+                UiTextNode("$20.00"),
+                UiTextNode("1.08452", ButtonBox(900.0, 300.0, 120.0, 30.0))
+            )
+        )
+        assertEquals(1.08452, snap1.livePrice ?: 0.0, 0.000001)
+        assertEquals("1.08452", snap1.livePriceRaw)
+        assertEquals(315.0, snap1.livePriceY ?: 0.0, 0.01)
+
+        val deltaUp = ScreenTreeParser.computeTickDelta(1.08452, 1.08462)
+        assertEquals(0.00010, deltaUp ?: 0.0, 0.0000001)
+
+        val deltaDown = ScreenTreeParser.computeTickDelta(1.08462, 1.08457)
+        assertEquals(-0.00005, deltaDown ?: 0.0, 0.0000001)
+    }
+}
