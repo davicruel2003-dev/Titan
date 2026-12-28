@@ -25,6 +25,15 @@ from typing import Any, Sequence
 
 from .candles import Candle, check_integrity
 from .protocol import INTERVAL_MS
+from .xglobal_asset_catalog import (
+    PRIMARY_SOURCE,
+    RESERVE_SOURCE,
+    load_bridge_observed_payouts,
+    lookup_catalog_asset,
+    resolve_asset_classification,
+    upsert_bridge_payout,
+    validate_payout_pct,
+)
 
 MIN_CANDLES = 30
 MIN_OUTCOMES = 30
@@ -35,7 +44,7 @@ MAX_CANDLES_PER_REQUEST = 20000
 ALLOWED_INTERVALS = ("1m",)
 
 _OTC_SUFFIX = re.compile(r"[\s._/\-]*\(?\s*OTC\s*\)?\s*$")
-_ALLOWED_RAW = re.compile(r"^[A-Za-z0-9\s._/\-()]+$")
+_ALLOWED_RAW = re.compile(r"^[A-Za-z0-9\s._/\-()']+$")
 _BASE_OK = re.compile(r"^[A-Z0-9]{2,24}$")
 
 
@@ -137,12 +146,41 @@ def ingest_bridge_candles(store, body: Any, *, now_ms: int | None = None) -> dic
             rejected_symbols.append({"symbol": symbol, "reason": "INTERVAL_INVALID"})
             continue
         closed_raw = block.get("marketClosed", block.get("market_closed"))
+        if closed_raw is None and ("market_open" in block or "marketOpen" in block):
+            open_raw = block.get("market_open", block.get("marketOpen"))
+            if not isinstance(open_raw, bool):
+                rejected_symbols.append({"symbol": symbol, "reason": "MARKET_OPEN_INVALID"})
+                continue
+            closed_raw = not open_raw
         if closed_raw is not None:
             if not isinstance(closed_raw, bool):
                 rejected_symbols.append({"symbol": symbol, "reason": "MARKET_CLOSED_INVALID"})
                 continue
             # Se qualquer alias do mesmo ativo disser fechado, prevalece fechado.
             flags[symbol] = bool(flags.get(symbol, False) or closed_raw)
+        raw_category = block.get("category")
+        raw_payout = block.get("payout_pct", block.get("payout"))
+        if raw_category is not None or raw_payout is not None:
+            try:
+                resolve_asset_classification(raw_symbol, raw_category)
+            except ValueError as exc:
+                rejected_symbols.append({"symbol": symbol, "reason": str(exc)})
+                continue
+        if raw_payout is not None:
+            try:
+                validate_payout_pct(raw_payout)
+            except ValueError as exc:
+                rejected_symbols.append({"symbol": symbol, "reason": str(exc)})
+                continue
+            upsert_bridge_payout(
+                store,
+                raw_symbol=raw_symbol,
+                payout_pct=raw_payout,
+                category=raw_category,
+                market_open=not flags.get(symbol, False),
+                observed_at_ms=block.get("observed_at_ms"),
+                now_ms=now_ms,
+            )
         rows = block.get("candles") or []
         if not isinstance(rows, list):
             rejected_symbols.append({"symbol": symbol, "reason": "CANDLES_INVALID"})
@@ -280,7 +318,7 @@ def parse_limit(limit: Any) -> int | None:
 
 
 
-SHADOW_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT")
+SHADOW_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT", "BCHUSDT")
 SHADOW_INTERVALS: tuple[str, ...] = ("1m", "5m", "15m")
 SHADOW_PAYOUT_85 = 0.85
 SHADOW_PAYOUT_88 = 0.88
@@ -988,6 +1026,8 @@ def rank_open_assets(
     excluded_closed = sorted(s for s in universe if s in closed)
     open_assets = [s for s in universe if s not in closed]
 
+    live_payouts = load_bridge_observed_payouts(store)
+
     ranking: list[dict[str, Any]] = []
     qualified: list[dict[str, Any]] = []
     for sym in open_assets:
@@ -997,7 +1037,16 @@ def rank_open_assets(
         wins = oc["wins"]
         hit = (wins / n) if n else None
         wl = _wilson_lower(wins, n)
-        ev = (hit * DEFAULT_PAYOUT - (1 - hit)) if hit is not None else None
+        payout_rec = live_payouts.get(sym)
+        live_pct = payout_rec["live_observed_payout_pct"] if payout_rec else None
+        eff_payout = (live_pct / 100.0) if live_pct is not None else DEFAULT_PAYOUT
+        ev = (hit * eff_payout - (1 - hit)) if hit is not None else None
+        cat_entry = lookup_catalog_asset(sym)
+        if cat_entry is not None:
+            asset_domain = cat_entry["domain"]
+            asset_category = cat_entry["category"]
+        else:
+            _, asset_category, asset_domain = resolve_asset_classification(sym)
         regimes = oc["regimes"]
         dominant_regime = max(sorted(regimes), key=lambda r: regimes[r]) if regimes else None
         coherence = (regimes[dominant_regime] / sum(regimes.values())) if dominant_regime else None
@@ -1019,13 +1068,19 @@ def rank_open_assets(
         if wl is not None:
             score = round(
                 0.55 * wl
-                + 0.25 * max(0.0, min(1.0, ((ev or 0.0) + 1.0) / (1.0 + DEFAULT_PAYOUT)))
+                + 0.25 * max(0.0, min(1.0, ((ev or 0.0) + 1.0) / (1.0 + eff_payout)))
                 + 0.10 * (coherence or 0.0)
                 + 0.10 * alignment,
                 6,
             )
         item = {
             "symbol": sym,
+            "category": asset_category,
+            "domain": asset_domain,
+            "data_source": PRIMARY_SOURCE,
+            "source_priority": 1,
+            "live_observed_payout_pct": live_pct,
+            "payout_source": "BRIDGE_OBSERVED" if live_pct is not None else "DEFAULT_ESTIMATE",
             "candles": candles_n,
             "settled_outcomes": n,
             "wins": wins,
@@ -1073,18 +1128,94 @@ def rank_open_assets(
 
     shadow_scan = scan_shadow_opportunities(resolved_shadow_path, max_active_assets=parsed_max_active)
 
+    bridge_symbols = set(open_assets) | set(excluded_closed)
+    deduped_reserve_symbols: list[str] = []
     shadow_fallback_active = False
-    effective_qualified = unique_qualified
+    effective_qualified = list(unique_qualified)
     selection_status = "QUALIFIED" if unique_qualified else "NO_QUALIFIED_OPEN_ASSET"
     reason: str | None = None if unique_qualified else "NO_QUALIFIED_OPEN_ASSET"
     total_scanned = len(open_assets)
 
     if not unique_qualified and shadow_scan["qualified_count"] > 0:
-        shadow_fallback_active = True
-        effective_qualified = list(shadow_scan["qualified_opportunities"])
-        selection_status = "QUALIFIED_SHADOW_FALLBACK"
-        reason = None
-        total_scanned = max(len(open_assets), len(shadow_scan["symbols_scanned"]))
+        reserve_opps: list[dict[str, Any]] = []
+        for opp in shadow_scan["qualified_opportunities"]:
+            opp_sym = str(opp.get("symbol") or "")
+            if opp_sym in bridge_symbols:
+                if opp_sym not in deduped_reserve_symbols:
+                    deduped_reserve_symbols.append(opp_sym)
+                continue
+            reserve_opps.append({
+                **opp,
+                "category": "CRYPTO",
+                "domain": "CRYPTO_SPOT",
+                "data_source": RESERVE_SOURCE,
+                "source_priority": 2,
+            })
+        if reserve_opps:
+            shadow_fallback_active = True
+            effective_qualified = reserve_opps
+            selection_status = "QUALIFIED_SHADOW_FALLBACK"
+            reason = None
+            total_scanned = max(len(open_assets), len(shadow_scan["symbols_scanned"]))
+    elif unique_qualified and shadow_scan["qualified_count"] > 0:
+        # Prioridade estrita: X Global (ponte) vence sempre; Binance/public spot entra APENAS como
+        # reserva para pares de cripto ausentes da ponte, com zero duplicação por símbolo canônico.
+        reserve_seen: set[str] = set()
+        reserve_added = 0
+        for opp in shadow_scan["qualified_opportunities"]:
+            opp_sym = str(opp.get("symbol") or "")
+            if not opp_sym:
+                continue
+            if opp_sym in bridge_symbols:
+                if opp_sym not in deduped_reserve_symbols:
+                    deduped_reserve_symbols.append(opp_sym)
+                continue
+            if opp_sym in reserve_seen:
+                continue
+            reserve_seen.add(opp_sym)
+            wl_opp = float(opp.get("wilson_lcb_95") or 0.0)
+            ev_opp = float(opp.get("ev_85") or 0.0)
+            score_opp = round(
+                0.55 * wl_opp
+                + 0.25 * max(0.0, min(1.0, (ev_opp + 1.0) / (1.0 + SHADOW_PAYOUT_85))),
+                6,
+            )
+            effective_qualified.append({
+                "symbol": opp_sym,
+                "category": "CRYPTO",
+                "domain": "CRYPTO_SPOT",
+                "data_source": RESERVE_SOURCE,
+                "source_priority": 2,
+                "live_observed_payout_pct": None,
+                "payout_source": "SHADOW_ESTIMATE_85",
+                "candles": int(opp.get("n") or 0),
+                "settled_outcomes": int(opp.get("n") or 0),
+                "wins": int(opp.get("hits") or 0),
+                "hit_rate": opp.get("hit_rate"),
+                "calibrated_assertiveness": opp.get("wilson_lcb_95"),
+                "advantage_ev": opp.get("ev_85"),
+                "regime": None,
+                "regime_coherence": None,
+                "winning_engines": [],
+                "engine_alignment": 0.0,
+                "score": score_opp,
+                "qualified": True,
+                "disqualify_reasons": [],
+            })
+            reserve_added += 1
+        if reserve_added > 0:
+            effective_qualified.sort(
+                key=lambda it: (
+                    -(it["score"] or 0.0),
+                    -(it["calibrated_assertiveness"] or 0.0),
+                    -(it["advantage_ev"] or -9.0),
+                    int(it.get("source_priority", 2)),
+                    it["symbol"],
+                )
+            )
+            for idx, it in enumerate(effective_qualified, start=1):
+                it["rank"] = idx
+            total_scanned = len(open_assets) + reserve_added
 
     selected = effective_qualified if n_limit is None else effective_qualified[:n_limit]
     payload = {
@@ -1103,6 +1234,12 @@ def rank_open_assets(
         "selection_status": selection_status,
         "reason": reason,
         "shadow_fallback_active": shadow_fallback_active,
+        "source_policy": {
+            "primary": PRIMARY_SOURCE,
+            "reserve_fallback": RESERVE_SOURCE,
+            "deduplication": "STRICT_BY_CANONICAL_SYMBOL_XGLOBAL_WINS",
+            "deduplicated_reserve_symbols": sorted(deduped_reserve_symbols),
+        },
         "shadow_opportunities": shadow_scan,
         "dynamic_champion": shadow_scan.get("dynamic_champion"),
         "qualified_multi_asset_ranking": shadow_scan.get("qualified_multi_asset_ranking"),

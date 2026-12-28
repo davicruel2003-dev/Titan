@@ -526,6 +526,37 @@ def build_router() -> APIRouter:
         result.update(SAFETY)
         return result
 
+    @router.post("/payouts")
+    async def post_payouts(request: Request):
+        """Ingestão SOMENTE LEITURA de payouts observados ao vivo pela ponte (4 categorias X Global)."""
+        from .xglobal_asset_catalog import ingest_bridge_payouts
+
+        try:
+            body = await _read_json(request)
+            _scan_forbidden_candles(body)
+        except Rejected as exc:
+            return _error(exc)
+        hub = getattr(request.app.state, "hub", None)
+        if hub is None:
+            return JSONResponse(status_code=503, content={"ok": False, "reason": "STORE_UNAVAILABLE", **SAFETY})
+        try:
+            result = ingest_bridge_payouts(hub.store, body)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "detail": str(exc), **SAFETY})
+        result.update(SAFETY)
+        return result
+
+    @router.get("/catalog")
+    def bridge_catalog(request: Request):
+        """Catálogo das 4 categorias da X Global com isolamento de domínios e status ponte vs reserva."""
+        from .xglobal_asset_catalog import build_bridge_catalog_status
+
+        hub = getattr(request.app.state, "hub", None)
+        if hub is None:
+            return JSONResponse(status_code=503, content={"ok": False, "reason": "STORE_UNAVAILABLE", **SAFETY})
+        shadow_db = getattr(getattr(request.app.state, "shadow_learning", None), "path", None)
+        return {"ok": True, **build_bridge_catalog_status(hub, shadow_db_path=shadow_db), **SAFETY}
+
     @router.get("/assets")
     def bridge_assets(request: Request):
         from .all_assets_scanner import bridge_assets_status
