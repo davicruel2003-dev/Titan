@@ -46,11 +46,13 @@ from .simulation import build_simulation
 from .neon_persistence_guard import NeonPersistenceConfig, NeonPersistenceLifecycle
 from .store import Store
 from .ops_diagnostics import OpsDiagnosticsTracker, SECURITY_HEADERS, resolve_app_commit
+from .ultron_ai import UltronOrchestrator
+from .ultron_routes import build_ultron_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
 DATA = Path(os.environ.get("TITAN_DATA_DIR", ROOT / "backend" / "data")) / "titan.db"
-SHELL_PATHS = {"/", "/sw.js", "/manifest.webmanifest", "/static/app.js", "/static/app.css", "/static/lightweight-charts.js"}
+SHELL_PATHS = {"/", "/sw.js", "/manifest.webmanifest", "/static/app.js", "/static/app.css", "/static/ultron.js", "/static/ultron.css", "/static/lightweight-charts.js"}
 
 
 def app_commit() -> str:
@@ -134,6 +136,7 @@ def build_app(
     app.add_middleware(PasswordGate)
 
     app.state.ops_diagnostics = ops_tracker
+    app.state.ultron = UltronOrchestrator(data_dir=db.path.parent, repo_root=ROOT)
 
     @app.middleware("http")
     async def shell_cache(request, call_next):
@@ -682,6 +685,7 @@ def build_app(
 
     # Ponte privada e somente leitura do Tampermonkey (protegida pelo PasswordGate acima).
     app.include_router(build_bridge_router())
+    app.include_router(build_ultron_router())
 
     return app
 
