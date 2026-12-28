@@ -181,7 +181,31 @@ CREATE TABLE IF NOT EXISTS shadow_optimizer_schedule (
   cursor INTEGER NOT NULL DEFAULT 0,
   updated_at_ms INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS shadow_champion_live_scorecard (
+  domain TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  config_hash TEXT NOT NULL,
+  promoted_at_ms INTEGER NOT NULL,
+  live_hits INTEGER NOT NULL DEFAULT 0,
+  live_losses INTEGER NOT NULL DEFAULT 0,
+  live_total INTEGER NOT NULL DEFAULT 0,
+  live_hit_rate REAL,
+  live_wilson_lcb_95 REAL,
+  live_wilson_ucb_95 REAL,
+  live_ev_at_85_payout REAL,
+  demoted INTEGER NOT NULL DEFAULT 0,
+  demoted_reason TEXT,
+  demoted_at_ms INTEGER,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (domain, scope, scope_key, config_hash)
+);
 """
+
+LIVE_DEMOTION_MIN_N = 20
+LIVE_DEMOTION_MAX_HIT_RATE = 0.50
+LIVE_DEMOTION_BREAKEVEN_UCB = 1.0 / (1.0 + PAYOUT_85)
 
 
 def safety_flags() -> dict[str, Any]:
@@ -227,6 +251,16 @@ def wilson_lcb_95(hits: int, n: int, z: float = 1.959963984540054) -> float | No
     center = p + (z * z) / (2.0 * n)
     margin = z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * n)) / n)
     return max(0.0, (center - margin) / denom)
+
+
+def wilson_ucb_95(hits: int, n: int, z: float = 1.959963984540054) -> float | None:
+    if n <= 0:
+        return None
+    p = hits / n
+    denom = 1.0 + (z * z) / n
+    center = p + (z * z) / (2.0 * n)
+    margin = z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * n)) / n)
+    return min(1.0, (center + margin) / denom)
 
 
 def ev_at_85_payout(hit_rate: float | None) -> float | None:
@@ -1135,6 +1169,7 @@ class ShadowAutoOptimizer:
                 int(now_ms),
             ),
         )
+        self._init_live_scorecard(domain, "TIMEFRAME", interval, cfg_h, now_ms)
 
     def _domain_last_run_info(self, domain: str) -> tuple[int | None, int]:
         row = self._conn.execute(
@@ -1268,6 +1303,7 @@ class ShadowAutoOptimizer:
                 int(now_ms),
             ),
         )
+        self._init_live_scorecard(domain, "DOMAIN", "*", cfg_h, now_ms)
 
     def _upsert_asset_champion(
         self,
@@ -1311,6 +1347,154 @@ class ShadowAutoOptimizer:
                 int(now_ms),
             ),
         )
+        self._init_live_scorecard(domain, "ASSET", symbol, cfg_h, now_ms)
+
+    def _init_live_scorecard(
+        self,
+        domain: str,
+        scope: str,
+        scope_key: str,
+        cfg_h: str,
+        promoted_at_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """INSERT INTO shadow_champion_live_scorecard (
+                 domain, scope, scope_key, config_hash, promoted_at_ms,
+                 live_hits, live_losses, live_total, live_hit_rate,
+                 live_wilson_lcb_95, live_wilson_ucb_95, live_ev_at_85_payout,
+                 demoted, demoted_reason, demoted_at_ms, updated_at_ms
+               ) VALUES (?,?,?,?,?,0,0,0,NULL,NULL,NULL,NULL,0,NULL,NULL,?)
+               ON CONFLICT(domain, scope, scope_key, config_hash) DO UPDATE SET
+                 promoted_at_ms=excluded.promoted_at_ms,
+                 demoted=0,
+                 demoted_reason=NULL,
+                 demoted_at_ms=NULL,
+                 updated_at_ms=excluded.updated_at_ms""",
+            (domain, scope, scope_key, cfg_h, int(promoted_at_ms), int(promoted_at_ms)),
+        )
+
+    def record_live_outcome(
+        self,
+        *,
+        domain: str,
+        symbol: str,
+        interval: str,
+        hit: int,
+        scored_at_ms: int,
+    ) -> list[dict[str, Any]]:
+        """Record a post-promotion live directional outcome for active champions and auto-demote on degradation."""
+        demoted_events: list[dict[str, Any]] = []
+        with self._lock:
+            targets: list[tuple[str, str, dict[str, Any] | None]] = [
+                ("DOMAIN", "*", self._get_domain_champion(domain)),
+                ("TIMEFRAME", interval, self._get_timeframe_champion(domain, interval)),
+                ("ASSET", symbol, self._get_asset_champion(domain, symbol)),
+            ]
+            for scope, scope_key, champ in targets:
+                if champ is None:
+                    continue
+                cfg_h = str(champ["config_hash"])
+                promoted_at = int(champ.get("updated_at_ms") or 0)
+                if int(scored_at_ms) < promoted_at:
+                    continue
+                row = self._conn.execute(
+                    """SELECT * FROM shadow_champion_live_scorecard
+                       WHERE domain=? AND scope=? AND scope_key=? AND config_hash=?""",
+                    (domain, scope, scope_key, cfg_h),
+                ).fetchone()
+                if row is None:
+                    self._init_live_scorecard(domain, scope, scope_key, cfg_h, promoted_at)
+                    live_hits, live_losses, live_total = 0, 0, 0
+                    already_demoted = 0
+                else:
+                    live_hits = int(row["live_hits"] or 0)
+                    live_losses = int(row["live_losses"] or 0)
+                    live_total = int(row["live_total"] or 0)
+                    already_demoted = int(row["demoted"] or 0)
+                if already_demoted:
+                    continue
+                live_hits += 1 if int(hit) == 1 else 0
+                live_losses += 0 if int(hit) == 1 else 1
+                live_total += 1
+                hr = live_hits / live_total
+                lcb = wilson_lcb_95(live_hits, live_total)
+                ucb = wilson_ucb_95(live_hits, live_total)
+                ev85 = ev_at_85_payout(hr)
+                demoted = 0
+                demoted_reason: str | None = None
+                demoted_at: int | None = None
+                if live_total >= LIVE_DEMOTION_MIN_N:
+                    if hr < LIVE_DEMOTION_MAX_HIT_RATE:
+                        demoted = 1
+                        demoted_reason = f"LIVE_HIT_RATE_BELOW_50PCT ({hr:.4f} on n={live_total})"
+                        demoted_at = int(scored_at_ms)
+                    elif ucb is not None and ucb < LIVE_DEMOTION_BREAKEVEN_UCB:
+                        demoted = 1
+                        demoted_reason = f"LIVE_WILSON_UCB_BELOW_BREAKEVEN ({ucb:.4f} < {LIVE_DEMOTION_BREAKEVEN_UCB:.4f} on n={live_total})"
+                        demoted_at = int(scored_at_ms)
+                self._conn.execute(
+                    """UPDATE shadow_champion_live_scorecard
+                       SET live_hits=?, live_losses=?, live_total=?, live_hit_rate=?,
+                           live_wilson_lcb_95=?, live_wilson_ucb_95=?, live_ev_at_85_payout=?,
+                           demoted=?, demoted_reason=?, demoted_at_ms=?, updated_at_ms=?
+                       WHERE domain=? AND scope=? AND scope_key=? AND config_hash=?""",
+                    (
+                        live_hits, live_losses, live_total, hr,
+                        lcb, ucb, ev85,
+                        demoted, demoted_reason, demoted_at, int(scored_at_ms),
+                        domain, scope, scope_key, cfg_h,
+                    ),
+                )
+                if demoted:
+                    if scope == "DOMAIN":
+                        self._conn.execute("DELETE FROM shadow_champions WHERE domain=? AND config_hash=?", (domain, cfg_h))
+                    elif scope == "TIMEFRAME":
+                        self._conn.execute(
+                            "DELETE FROM shadow_timeframe_champions WHERE domain=? AND interval=? AND config_hash=?",
+                            (domain, scope_key, cfg_h),
+                        )
+                    elif scope == "ASSET":
+                        self._conn.execute(
+                            "DELETE FROM shadow_asset_champions WHERE domain=? AND symbol=? AND config_hash=?",
+                            (domain, scope_key, cfg_h),
+                        )
+                    demoted_events.append(
+                        {
+                            "domain": domain,
+                            "scope": scope,
+                            "scope_key": scope_key,
+                            "config_hash": cfg_h,
+                            "live_hits": live_hits,
+                            "live_losses": live_losses,
+                            "live_total": live_total,
+                            "live_hit_rate": hr,
+                            "live_wilson_lcb_95": lcb,
+                            "live_wilson_ucb_95": ucb,
+                            "live_ev_at_85_payout": ev85,
+                            "reason": demoted_reason,
+                            "demoted_at_ms": demoted_at,
+                        }
+                    )
+        return demoted_events
+
+    def live_scorecards(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM shadow_champion_live_scorecard ORDER BY updated_at_ms DESC"
+            ).fetchall()
+        active = [dict(r) for r in rows if not int(r["demoted"] or 0)]
+        demoted = [dict(r) for r in rows if int(r["demoted"] or 0)]
+        return {
+            "active_scorecards": active,
+            "demoted_champions": demoted,
+            "demoted_count": len(demoted),
+            "demotion_policy": {
+                "min_n": LIVE_DEMOTION_MIN_N,
+                "max_hit_rate": LIVE_DEMOTION_MAX_HIT_RATE,
+                "breakeven_wilson_ucb_95": round(LIVE_DEMOTION_BREAKEVEN_UCB, 6),
+                "fallback_action": "DEMOTE_AND_ABSTAIN",
+            },
+        }
 
     def _optimize_scope(
         self,
@@ -2023,6 +2207,7 @@ class ShadowAutoOptimizer:
             "economic_gate": economic_gate,
             "timeframe_isolation": True,
             "signal_modes": [*SIGNAL_MODE_GRID, WICK_REJECTION_SIGNAL_MODE],
+            "live_scorecard": self.live_scorecards(),
             "top_improvement_opportunities": opportunities,
             "recent_runs": labeled_recent,
         }

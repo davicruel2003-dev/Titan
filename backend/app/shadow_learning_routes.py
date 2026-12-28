@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from .shadow_optimizer import DEFAULT_MAX_CANDIDATES
@@ -55,6 +55,23 @@ def build_shadow_learning_router() -> APIRouter:
     async def shadow_status(request: Request) -> dict[str, Any]:
         """Status somente leitura da sombra 24/7, padrões anti-perda repetida e auto-otimizador."""
         return await asyncio.to_thread(_engine(request).status)
+
+    @router.get("/api/shadow/predictions")
+    async def shadow_predictions(
+        request: Request,
+        limit: int = Query(default=100, ge=1, le=500),
+        symbol: str | None = Query(default=None),
+        interval: str | None = Query(default=None),
+        direction: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Histórico autenticado e somente leitura das previsões sombra candle a candle."""
+        return await asyncio.to_thread(
+            _engine(request).recent_predictions,
+            limit=limit,
+            symbol=symbol,
+            interval=interval,
+            direction=direction,
+        )
 
     @router.post("/api/shadow/optimize")
     async def shadow_optimize(
