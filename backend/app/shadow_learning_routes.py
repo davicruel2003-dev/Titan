@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from .shadow_optimizer import DEFAULT_MAX_CANDIDATES
+from .sniper_risk_routes import build_sniper_risk_router
 
 
 class OperarBody(BaseModel):
@@ -85,5 +86,7 @@ def build_shadow_learning_router() -> APIRouter:
             max_candidates=payload.max_candidates,
             force=payload.force,
         )
+
+    router.include_router(build_sniper_risk_router())
 
     return router
