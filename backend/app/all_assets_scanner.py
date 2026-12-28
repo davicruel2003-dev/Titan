@@ -19,8 +19,9 @@ import math
 import sqlite3
 from pathlib import Path
 import re
+import threading
 import time
-from typing import Any
+from typing import Any, Sequence
 
 from .candles import Candle, check_integrity
 from .protocol import INTERVAL_MS
@@ -301,7 +302,7 @@ def _ro_table_columns(conn: sqlite3.Connection, name: str) -> set[str]:
     return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({name})").fetchall()}
 
 
-def _empty_shadow_opportunities(min_outcomes: int = SHADOW_MIN_OUTCOMES) -> dict[str, Any]:
+def _empty_shadow_opportunities(min_outcomes: int = SHADOW_MIN_OUTCOMES, *, max_active_assets: int | None = None, now_ms: int | None = None) -> dict[str, Any]:
     return {
         "mode": "READ_ONLY_SCANNER",
         "source": "shadow_learning.db",
@@ -321,6 +322,327 @@ def _empty_shadow_opportunities(min_outcomes: int = SHADOW_MIN_OUTCOMES) -> dict
         "qualified_opportunities": [],
         "all_ranked_opportunities": [],
         "top_opportunity": None,
+        "dynamic_champion": select_dynamic_champion_asset([], min_settled_outcomes=min_outcomes, now_ms=now_ms),
+        "qualified_multi_asset_ranking": select_multi_asset_ranking([], max_active_assets=max_active_assets, min_settled_outcomes=min_outcomes),
+    }
+
+
+
+DYNAMIC_CHAMPION_MIN_OUTCOMES = 20
+DYNAMIC_CHAMPION_HYSTERESIS_LCB = 0.015
+DYNAMIC_CHAMPION_HYSTERESIS_EV = 0.020
+MULTI_ASSET_MIN = 1
+MULTI_ASSET_MAX = 20
+
+_DYNAMIC_CHAMPION_LOCK = threading.RLock()
+_DYNAMIC_CHAMPION_STATES: dict[str, dict[str, Any]] = {}
+
+
+def reset_dynamic_champion_state(state_key: str | None = None) -> None:
+    """Limpa o estado em memória de rotação do ativo campeão (útil em testes isolados)."""
+    with _DYNAMIC_CHAMPION_LOCK:
+        if state_key is None:
+            _DYNAMIC_CHAMPION_STATES.clear()
+        else:
+            _DYNAMIC_CHAMPION_STATES.pop(state_key, None)
+
+
+def parse_max_active_assets(raw: Any) -> int | None:
+    """Valida o seletor flexível multi-ativo (1 a 20 ativos simultâneos)."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("max_active_assets must be an integer between 1 and 20")
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        val = int(text)
+    else:
+        raise ValueError("max_active_assets must be an integer between 1 and 20")
+    if val < MULTI_ASSET_MIN or val > MULTI_ASSET_MAX:
+        raise ValueError(f"max_active_assets must be between {MULTI_ASSET_MIN} and {MULTI_ASSET_MAX}")
+    return val
+
+
+def _opp_key(item: dict[str, Any]) -> tuple[str, str, str]:
+    return (
+        str(item.get("symbol") or ""),
+        str(item.get("interval") or ""),
+        str(item.get("direction") or ""),
+    )
+
+
+def _is_anti_loss_vetoed(item: dict[str, Any]) -> bool:
+    ces = item.get("chart_exhaustion_shadow")
+    if not isinstance(ces, dict):
+        return False
+    if ces.get("anti_loss_allowed") is False:
+        latest_dir = ces.get("latest_direction")
+        if latest_dir is None or latest_dir == item.get("direction"):
+            return True
+    return False
+
+
+def _recent_stability_score(item: dict[str, Any]) -> float:
+    """Medida causal e determinística de estabilidade (aderência entre hit_rate e wilson_lcb_95 + Nível 1)."""
+    hr = float(item.get("hit_rate") or 0.0)
+    lcb = float(item.get("wilson_lcb_95") or 0.0)
+    tightness = max(0.0, min(1.0, lcb / max(hr, 1e-6))) if hr > 0.0 else 0.0
+    recent_hr = item.get("recent_hit_rate")
+    if recent_hr is not None:
+        try:
+            stability = 0.60 * tightness + 0.40 * max(0.0, min(1.0, float(recent_hr)))
+        except (TypeError, ValueError):
+            stability = tightness
+    else:
+        stability = tightness
+    ces = item.get("chart_exhaustion_shadow")
+    if isinstance(ces, dict) and ces.get("level1_wilson_lcb_95") is not None:
+        try:
+            stability = 0.80 * stability + 0.20 * max(0.0, min(1.0, float(ces["level1_wilson_lcb_95"])))
+        except (TypeError, ValueError):
+            pass
+    return round(stability, 6)
+
+
+def _champion_summary(item: dict[str, Any]) -> dict[str, Any]:
+    ces = item.get("chart_exhaustion_shadow") if isinstance(item.get("chart_exhaustion_shadow"), dict) else {}
+    return {
+        "symbol": str(item.get("symbol") or ""),
+        "interval": str(item.get("interval") or ""),
+        "direction": str(item.get("direction") or ""),
+        "settled_outcomes": int(item.get("settled_outcomes") or 0),
+        "wins": int(item.get("wins") or 0),
+        "losses": int(item.get("losses") or 0),
+        "hit_rate": round(float(item.get("hit_rate") or 0.0), 6),
+        "wilson_lcb_95": round(float(item.get("wilson_lcb_95") or 0.0), 6),
+        "ev_85": round(float(item.get("ev_85") or 0.0), 6),
+        "recent_stability": _recent_stability_score(item),
+        "anti_loss_level1_allowed": ces.get("anti_loss_allowed"),
+        "anti_loss_level1_vetoed": _is_anti_loss_vetoed(item),
+        "htf_trend_aligned": ces.get("htf_trend_aligned"),
+        "score": round(float(item.get("score") or 0.0), 6),
+    }
+
+
+def _champion_sort_key(item: dict[str, Any], *, min_settled_outcomes: int) -> tuple[Any, ...]:
+    n = int(item.get("settled_outcomes") or 0)
+    above_be = bool(item.get("above_breakeven_85"))
+    vetoed = _is_anti_loss_vetoed(item)
+    eligible = (n >= min_settled_outcomes) and above_be and (not vetoed)
+    lcb = float(item.get("wilson_lcb_95") or 0.0)
+    ev85 = float(item.get("ev_85") or -9.0)
+    stability = _recent_stability_score(item)
+    ces = item.get("chart_exhaustion_shadow") if isinstance(item.get("chart_exhaustion_shadow"), dict) else {}
+    ces_bonus = 0.03 if ces.get("anti_loss_allowed") is True else 0.0
+    composite = round(0.55 * lcb + 0.30 * max(-1.0, min(1.0, ev85)) + 0.15 * stability + ces_bonus, 6)
+    return (
+        0 if eligible else 1,
+        0 if not vetoed else 1,
+        -composite,
+        -lcb,
+        -ev85,
+        -stability,
+        -n,
+        str(item.get("symbol") or ""),
+        str(item.get("interval") or ""),
+        str(item.get("direction") or ""),
+    )
+
+
+def select_dynamic_champion_asset(
+    opportunities: Sequence[dict[str, Any]],
+    *,
+    previous_state: dict[str, Any] | None = None,
+    min_settled_outcomes: int = DYNAMIC_CHAMPION_MIN_OUTCOMES,
+    hysteresis_lcb_margin: float = DYNAMIC_CHAMPION_HYSTERESIS_LCB,
+    hysteresis_ev_margin: float = DYNAMIC_CHAMPION_HYSTERESIS_EV,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Seleção causal, determinística e com histerese anti-ruído do ativo campeão dinâmico.
+
+    Ranqueia combinações (symbol, interval, direction) por wilson_lcb_95, ev_85,
+    estabilidade recente e status do Freio Anti-Loss Nível 1.
+    """
+    ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+    items = [dict(it) for it in opportunities if isinstance(it, dict)]
+    ordered = sorted(items, key=lambda it: _champion_sort_key(it, min_settled_outcomes=min_settled_outcomes))
+
+    eligible: list[dict[str, Any]] = []
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for it in ordered:
+        k = _opp_key(it)
+        by_key[k] = it
+        n = int(it.get("settled_outcomes") or 0)
+        if n >= min_settled_outcomes and bool(it.get("above_breakeven_85")) and (not _is_anti_loss_vetoed(it)):
+            eligible.append(it)
+
+    prior_switches: list[dict[str, Any]] = []
+    prior_champ: dict[str, Any] | None = None
+    if isinstance(previous_state, dict):
+        raw_sw = previous_state.get("champion_switches")
+        if isinstance(raw_sw, list):
+            prior_switches = [dict(s) for s in raw_sw]
+        if isinstance(previous_state.get("current_champion_asset"), dict):
+            prior_champ = dict(previous_state["current_champion_asset"])
+
+    top_eligible = eligible[0] if eligible else None
+    selected: dict[str, Any] | None = None
+    switched = False
+    switch_reason = "NO_QUALIFIED_CHAMPION"
+    blocked_challenger: dict[str, Any] | None = None
+
+    if top_eligible is None:
+        selected = None
+        if prior_champ is not None:
+            switched = True
+            switch_reason = "INCUMBENT_LOST_QUALIFICATION_NO_REPLACEMENT"
+            prior_switches.append(
+                {
+                    "timestamp_ms": ts_ms,
+                    "from": prior_champ,
+                    "to": None,
+                    "reason": switch_reason,
+                    "lcb_delta": None,
+                    "ev_85_delta": None,
+                }
+            )
+    elif prior_champ is None:
+        selected = _champion_summary(top_eligible)
+        switched = False
+        switch_reason = "INITIAL_CHAMPION_SELECTED"
+    else:
+        prior_key = _opp_key(prior_champ)
+        top_key = _opp_key(top_eligible)
+        incumbent_now = by_key.get(prior_key)
+        incumbent_eligible = (
+            incumbent_now is not None
+            and int(incumbent_now.get("settled_outcomes") or 0) >= min_settled_outcomes
+            and bool(incumbent_now.get("above_breakeven_85"))
+            and (not _is_anti_loss_vetoed(incumbent_now))
+        )
+        if top_key == prior_key and incumbent_eligible:
+            selected = _champion_summary(incumbent_now)
+            switched = False
+            switch_reason = "INCUMBENT_RETAINED_TOP"
+        elif not incumbent_eligible:
+            selected = _champion_summary(top_eligible)
+            switched = True
+            inc_vetoed = incumbent_now is not None and _is_anti_loss_vetoed(incumbent_now)
+            switch_reason = "INCUMBENT_ANTI_LOSS_VETOED" if inc_vetoed else "INCUMBENT_DISQUALIFIED_SWITCH"
+            lcb_delta = round(float(selected["wilson_lcb_95"]) - float(prior_champ.get("wilson_lcb_95") or 0.0), 6)
+            ev_delta = round(float(selected["ev_85"]) - float(prior_champ.get("ev_85") or 0.0), 6)
+            prior_switches.append(
+                {
+                    "timestamp_ms": ts_ms,
+                    "from": prior_champ,
+                    "to": selected,
+                    "reason": switch_reason,
+                    "lcb_delta": lcb_delta,
+                    "ev_85_delta": ev_delta,
+                }
+            )
+        else:
+            inc_summary = _champion_summary(incumbent_now)
+            chal_summary = _champion_summary(top_eligible)
+            lcb_delta = round(chal_summary["wilson_lcb_95"] - inc_summary["wilson_lcb_95"], 6)
+            ev_delta = round(chal_summary["ev_85"] - inc_summary["ev_85"], 6)
+            clears_lcb = lcb_delta >= hysteresis_lcb_margin
+            clears_ev = (ev_delta >= hysteresis_ev_margin) and (chal_summary["wilson_lcb_95"] >= inc_summary["wilson_lcb_95"])
+            if clears_lcb or clears_ev:
+                selected = chal_summary
+                switched = True
+                if clears_lcb and clears_ev:
+                    switch_reason = "CHALLENGER_SUPERIOR_LCB_AND_EV"
+                elif clears_lcb:
+                    switch_reason = "CHALLENGER_SUPERIOR_WILSON_LCB_95"
+                else:
+                    switch_reason = "CHALLENGER_SUPERIOR_EV_85"
+                prior_switches.append(
+                    {
+                        "timestamp_ms": ts_ms,
+                        "from": inc_summary,
+                        "to": selected,
+                        "reason": switch_reason,
+                        "lcb_delta": lcb_delta,
+                        "ev_85_delta": ev_delta,
+                    }
+                )
+            else:
+                selected = inc_summary
+                switched = False
+                switch_reason = "HYSTERESIS_HOLD_INCUMBENT"
+                blocked_challenger = {
+                    **chal_summary,
+                    "lcb_delta": lcb_delta,
+                    "ev_85_delta": ev_delta,
+                }
+
+    return {
+        "current_champion_asset": selected,
+        "switched": switched,
+        "switch_reason": switch_reason,
+        "champion_switches": prior_switches[-50:],
+        "champion_switches_count": len(prior_switches),
+        "hysteresis_blocked_challenger": blocked_challenger,
+        "ranked_candidates_count": len(ordered),
+        "eligible_candidates_count": len(eligible),
+        "hysteresis_policy": {
+            "min_settled_outcomes": int(min_settled_outcomes),
+            "hysteresis_lcb_margin": float(hysteresis_lcb_margin),
+            "hysteresis_ev_margin": float(hysteresis_ev_margin),
+            "anti_loss_level1_veto_blocks_champion": True,
+            "strictly_causal": True,
+        },
+        "decision": "AGUARDAR",
+        "real_orders": 0,
+        "martingale": "1.0x_HARD_BLOCKED",
+    }
+
+
+def select_multi_asset_ranking(
+    opportunities: Sequence[dict[str, Any]],
+    *,
+    max_active_assets: int | None = None,
+    min_settled_outcomes: int = DYNAMIC_CHAMPION_MIN_OUTCOMES,
+) -> dict[str, Any]:
+    """Seleção flexível multi-ativo O(N): suporta de 1 a 20 ativos qualificados simultâneos."""
+    cap = parse_max_active_assets(max_active_assets)
+    items = [dict(it) for it in opportunities if isinstance(it, dict)]
+    ordered = sorted(items, key=lambda it: _champion_sort_key(it, min_settled_outcomes=min_settled_outcomes))
+
+    # O(N) single pass: melhor combinação (interval, direction) qualificada por ativo distinto
+    best_per_symbol: dict[str, dict[str, Any]] = {}
+    for it in ordered:
+        n = int(it.get("settled_outcomes") or 0)
+        if n < min_settled_outcomes or not bool(it.get("above_breakeven_85")) or _is_anti_loss_vetoed(it):
+            continue
+        sym = str(it.get("symbol") or "")
+        if not sym or sym in best_per_symbol:
+            continue
+        summary = _champion_summary(it)
+        summary["multi_asset_rank"] = len(best_per_symbol) + 1
+        best_per_symbol[sym] = summary
+
+    all_qualified = list(best_per_symbol.values())
+    effective_limit = MULTI_ASSET_MAX if cap is None else cap
+    active_assets = all_qualified[:effective_limit]
+    return {
+        "min_active_assets": MULTI_ASSET_MIN,
+        "max_active_assets_cap": MULTI_ASSET_MAX,
+        "requested_max_active_assets": cap,
+        "effective_limit": effective_limit,
+        "total_qualified_assets": len(all_qualified),
+        "active_assets_count": len(active_assets),
+        "active_assets": active_assets,
+        "all_qualified_assets": all_qualified,
+        "complexity": "O(N)",
+        "decision": "AGUARDAR",
+        "real_orders": 0,
+        "martingale": "1.0x_HARD_BLOCKED",
     }
 
 
@@ -328,6 +650,8 @@ def scan_shadow_opportunities(
     shadow_db_path: str | Path | None,
     *,
     min_outcomes: int = SHADOW_MIN_OUTCOMES,
+    max_active_assets: int | None = None,
+    now_ms: int | None = None,
 ) -> dict[str, Any]:
     """
     Leitura estritamente somente-leitura (mode=ro) do shadow_learning.db para ranquear
@@ -335,7 +659,7 @@ def scan_shadow_opportunities(
     wilson_lcb_95, ev_85 (breakeven 54,05%), meta 58%, contexto de microestrutura
     (OBI/CVD/spread) e status do chart_exhaustion_shadow (com Freio Anti-Loss Nivel 1).
     """
-    empty = _empty_shadow_opportunities(min_outcomes=min_outcomes)
+    empty = _empty_shadow_opportunities(min_outcomes=min_outcomes, max_active_assets=max_active_assets, now_ms=now_ms)
     if shadow_db_path is None:
         return empty
     db_path = Path(shadow_db_path)
@@ -570,6 +894,21 @@ def scan_shadow_opportunities(
         ordered_syms = [s for s in SHADOW_SYMBOLS if s in symbols_seen] + sorted(
             s for s in symbols_seen if s not in SHADOW_SYMBOLS
         )
+        state_key = str(Path(shadow_db_path).resolve())
+        with _DYNAMIC_CHAMPION_LOCK:
+            prev_state = _DYNAMIC_CHAMPION_STATES.get(state_key)
+            dyn_champ = select_dynamic_champion_asset(
+                all_items,
+                previous_state=prev_state,
+                min_settled_outcomes=min_outcomes,
+                now_ms=now_ms,
+            )
+            _DYNAMIC_CHAMPION_STATES[state_key] = dyn_champ
+        multi_ranking = select_multi_asset_ranking(
+            all_items,
+            max_active_assets=max_active_assets,
+            min_settled_outcomes=min_outcomes,
+        )
         return {
             "mode": "READ_ONLY_SCANNER",
             "source": "shadow_learning.db",
@@ -589,6 +928,8 @@ def scan_shadow_opportunities(
             "qualified_opportunities": qualified_items,
             "all_ranked_opportunities": all_items,
             "top_opportunity": qualified_items[0] if qualified_items else None,
+            "dynamic_champion": dyn_champ,
+            "qualified_multi_asset_ranking": multi_ranking,
         }
     finally:
         if conn is not None:
@@ -601,10 +942,12 @@ def rank_open_assets(
     *,
     alias_top_one: bool = False,
     shadow_db_path: str | Path | None = None,
+    max_active_assets: Any = None,
 ) -> dict[str, Any]:
     """Passagem única: 3 consultas agregadas, agrupamento por símbolo canônico, ordenação."""
     t0 = time.perf_counter()
     n_limit = 1 if alias_top_one else parse_limit(limit)
+    parsed_max_active = parse_max_active_assets(max_active_assets)
     store = hub.store
 
     candle_counts: dict[str, int] = {}
@@ -728,7 +1071,7 @@ def rank_open_assets(
         if candidate.is_file():
             resolved_shadow_path = candidate
 
-    shadow_scan = scan_shadow_opportunities(resolved_shadow_path)
+    shadow_scan = scan_shadow_opportunities(resolved_shadow_path, max_active_assets=parsed_max_active)
 
     shadow_fallback_active = False
     effective_qualified = unique_qualified
@@ -761,6 +1104,8 @@ def rank_open_assets(
         "reason": reason,
         "shadow_fallback_active": shadow_fallback_active,
         "shadow_opportunities": shadow_scan,
+        "dynamic_champion": shadow_scan.get("dynamic_champion"),
+        "qualified_multi_asset_ranking": shadow_scan.get("qualified_multi_asset_ranking"),
         "decision": "AGUARDAR",
         "real_orders": 0,
         "martingale": "1.0x_HARD_BLOCKED",

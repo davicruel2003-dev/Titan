@@ -550,14 +550,22 @@ def build_app(
         return payload
 
     @app.get("/api/scanner/top-ranked")
-    def scanner_top_ranked(limit: str | None = None):
+    def scanner_top_ranked(limit: str | None = None, max_active_assets: str | None = None):
         from .all_assets_scanner import rank_open_assets
 
         shadow_db = getattr(getattr(app.state, "shadow_learning", None), "path", None)
         try:
-            return rank_open_assets(app.state.hub, limit, shadow_db_path=shadow_db)
+            return rank_open_assets(
+                app.state.hub,
+                limit,
+                shadow_db_path=shadow_db,
+                max_active_assets=max_active_assets,
+            )
         except ValueError:
-            raise HTTPException(status_code=400, detail="limit inválido: use um inteiro >= 0 ou 'all'")
+            raise HTTPException(
+                status_code=400,
+                detail="parâmetro inválido: limit deve ser inteiro >= 0 ou 'all'; max_active_assets deve ser inteiro de 1 a 20",
+            )
 
     @app.get("/api/scanner/top-one")
     def scanner_top_one():

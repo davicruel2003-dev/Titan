@@ -18,8 +18,11 @@ def build_microstructure_shadow_router() -> APIRouter:
         return collector
 
     @router.get("/api/shadow/microstructure/status")
-    async def microstructure_status(request: Request) -> dict[str, Any]:
-        return await asyncio.to_thread(_collector(request).status)
+    async def microstructure_status(
+        request: Request,
+        max_active_assets: int | None = Query(default=None, ge=1, le=20),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(_collector(request).status, max_active_assets=max_active_assets)
 
     @router.get("/api/shadow/microstructure/snapshots")
     async def microstructure_snapshots(
