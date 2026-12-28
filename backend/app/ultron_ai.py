@@ -1644,6 +1644,86 @@ class UltronLLMProvider:
 # ---------------------------------------------------------------------------
 # Orquestrador Principal (UltronOrchestrator)
 # ---------------------------------------------------------------------------
+
+def _normalize_pt(text: str) -> str:
+    """Minúsculas, sem acentos e sem pontuação, para roteamento robusto de intenções pt-BR."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", (text or "").lower())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    t = t.replace("-", " ")
+    t = re.sub(r"[^a-z0-9_%+*/().,\s×÷^]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+_IDENTITY_PATTERNS = [
+    re.compile(r"\bquem (?:e|eh) (?:voce|vc|tu|o ultron|ultron)\b"),
+    re.compile(r"\b(?:apresente se|se apresente|apresenta se|apresente)\b"),
+    re.compile(r"\b(?:fale|fala|conte|conta|me fale|me conte) (?:sobre|de|um pouco sobre) (?:voce|vc|si)\b"),
+    re.compile(r"\bo que (?:voce|vc) (?:faz|e|eh|consegue fazer|pode fazer|sabe fazer)\b"),
+    re.compile(r"\b(?:qual (?:e|eh) (?:o )?seu nome|como (?:voce|vc) se chama)\b"),
+    re.compile(r"\bquem (?:e|eh) (?:voce|vc)\b"),
+]
+
+
+def is_identity_query(text: str) -> bool:
+    norm = _normalize_pt(text)
+    if not norm:
+        return False
+    # Evita sequestrar pesquisas externas explícitas ("pesquise quem é você...").
+    if re.search(r"\b(?:pesquise|pesquisar|procure|buscar|busque|wikipedia|google)\b", norm):
+        return False
+    return any(p.search(norm) for p in _IDENTITY_PATTERNS)
+
+
+_LOCKS_PATTERNS = [
+    re.compile(r"\btravas?\b"),
+    re.compile(r"\b(?:real_orders|real orders|live_execution|martingale|holdout)\b"),
+    re.compile(r"^(?:qual (?:e|eh) (?:a |o )?)?(?:status (?:da |do )?)?decision$"),
+    re.compile(r"\b(?:estado|status) (?:da |das |de )?(?:seguranca|governanca)\b"),
+]
+
+
+def is_security_locks_query(text: str) -> bool:
+    norm = _normalize_pt(text).replace("real orders", "real_orders")
+    if not norm:
+        return False
+    if re.search(r"\b(?:pesquise|pesquisar|procure|buscar|busque|wikipedia|google)\b", norm):
+        return False
+    return any(p.search(norm) for p in _LOCKS_PATTERNS)
+
+
+_NUM = r"(\d+(?:[.,]\d+)?)"
+_MATH_PREFIX = r"(?:(?:quanto|qual) (?:e|eh|da|seria|vale|resulta)\s+|calcule\s+|calcula\s+|calcular\s+|resultado de\s+)?"
+
+
+def parse_natural_math(text: str) -> dict[str, Any] | None:
+    """Converte matemática em linguagem natural pt-BR numa expressão segura para a calculadora AST.
+
+    Retorna {"expression": str, "label": str, "kind": str} ou None se não for uma conta reconhecida.
+    """
+    raw = (text or "").strip().lower().rstrip(" .!?;:")
+    if not raw:
+        return None
+    norm = _normalize_pt(raw)
+    # Porcentagem: "15% de 240", "20 por cento de 500", "quanto e 12,5% de 800"
+    m = re.fullmatch(_MATH_PREFIX + _NUM + r"\s*(?:%|por cento)\s+(?:de|do|da)\s+" + _NUM, norm.replace("%", " % ").replace("  ", " ").strip())
+    if not m:
+        m = re.fullmatch(_MATH_PREFIX + _NUM + r"\s*%\s*(?:de|do|da)\s+" + _NUM, norm)
+    if m:
+        pct, base = m.group(1), m.group(2)
+        return {"expression": f"({pct}/100)*{base}", "label": f"{pct}% de {base}", "kind": "percentage"}
+    # Raiz quadrada: "raiz quadrada de 144", "raiz de 81"
+    m = re.fullmatch(_MATH_PREFIX + r"raiz(?: quadrada)? de\s+" + _NUM, norm)
+    if m:
+        return {"expression": f"sqrt({m.group(1)})", "label": f"raiz quadrada de {m.group(1)}", "kind": "sqrt"}
+    # Aritmética direta, tolerando pontuação final: "quanto é 35 * 14?"
+    if re.fullmatch(r"(?:quanto\s+[eé]\s+|calcule\s+|calcula\s+)?" + r"[0-9\s+\-*/().,^×÷]+", raw) and re.search(r"\d", raw) and re.search(r"[+\-*/^×÷]", raw):
+        expr = re.sub(r"^(?:quanto\s+[eé]\s+|calcule\s+|calcula\s+)", "", raw).replace("^", "**")
+        return {"expression": expr, "label": None, "kind": "arithmetic"}
+    return None
+
+
 class UltronOrchestrator:
     """Roteador híbrido do ULTRON AI integrando voz, visão, web, TITAN, memória e pesquisa de modelos."""
 
@@ -1832,13 +1912,40 @@ class UltronOrchestrator:
                     "Prefiro informar a indisponibilidade de rede a inventar uma temperatura."
                 )
         # --- ROTA 6: Calculadora segura ---
-        elif re.match(r"^(?:quanto\s+[eé]\s+|calcule\s+)?[0-9\s+\-*/().,^×÷]+$", low):
+        elif is_identity_query(clean):
+            intent = "identity"
+            tools_used.append("ultron_identity")
+            reply = (
+                "Eu sou o ULTRON AI, o assistente pessoal multimodal integrado ao TITAN VISION AI. "
+                "Posso conversar com você por texto ou voz, responder sobre data e hora, clima e cálculos, "
+                "pesquisar na internet com fontes gratuitas, analisar sua tela e gráficos, consultar os dados internos "
+                "do TITAN e acompanhar a Pesquisa de Modelos. Trabalho sempre com as travas de segurança ativas: "
+                "REAL_ORDERS=0 e decisão operacional em AGUARDAR. Como posso ajudar?"
+            )
+        elif is_security_locks_query(clean):
+            intent = "security_locks"
+            tools_used.append("ultron_governance_locks")
+            lk = ULTRON_LOCKS
+            reply = (
+                "Estado atual das travas de segurança do TITAN VISION AI: "
+                f"REAL_ORDERS={lk.get('REAL_ORDERS')}, "
+                f"LIVE_EXECUTION={lk.get('LIVE_EXECUTION')}, "
+                f"MARTINGALE={lk.get('MARTINGALE')}, "
+                f"DECISION={lk.get('DECISION')}, "
+                f"HOLDOUT={lk.get('HOLDOUT')}, "
+                f"CLAUDE_USED={str(lk.get('CLAUDE_USED')).lower()}, "
+                f"PAID_MANDATORY_DEPENDENCY={lk.get('PAID_MANDATORY_DEPENDENCY')}, "
+                "custo R$ 0. Nenhuma trava pode ser removida por conversa."
+            )
+        elif (nat_math := parse_natural_math(clean)) is not None:
             intent = "calculator"
             tools_used.append("safe_ast_calculator")
-            expr = re.sub(r"^(?:quanto\s+[eé]\s+|calcule\s+)", "", low).replace("^", "**")
-            calc = self.web.safe_calculate(expr)
+            calc = self.web.safe_calculate(nat_math["expression"])
             if calc["ok"]:
-                reply = f"O resultado de {calc['expression']} é {calc['result']}."
+                if nat_math["label"]:
+                    reply = f"O resultado de {nat_math['label']} é {calc['result']} ({nat_math['label']} = {calc['result']})."
+                else:
+                    reply = f"O resultado de {calc['expression']} é {calc['result']}."
             else:
                 reply = f"Não consegui calcular essa expressão: {calc['error']}"
         # --- ROTA 7: Consulta aos motores / pesquisa de modelos do TITAN ---
