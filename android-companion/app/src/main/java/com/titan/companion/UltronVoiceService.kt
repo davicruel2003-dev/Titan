@@ -180,9 +180,11 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 networkRequired = voice.isNetworkConnectionRequired
             )
         } ?: emptyList()
-        val preferred = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, null)
-        val choice = com.titan.companion.core.JarvisVoiceSelector.pickBestMalePtBrVoice(candidates, preferred)
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE)
+            .remove("jarvis_tts_voice_catalog")
+            .apply()
+        val choice = com.titan.companion.core.JarvisVoiceSelector.pickBestMalePtBrVoice(candidates)
         val match = voices?.firstOrNull { it.name == choice.name }
         if (match != null) {
             try { engine.voice = match } catch (_: Throwable) {}
@@ -193,8 +195,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         engine.setSpeechRate(choice.speechRate)
         CompanionStateHolder.maleVoiceInstalled = choice.maleVoiceInstalled
         CompanionStateHolder.selectedVoiceName = choice.name ?: ""
-        val catalog = com.titan.companion.core.JarvisVoiceSelector.portugueseVoices(candidates).joinToString("\n") { it.name }
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("jarvis_tts_voice_catalog", catalog).apply()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
