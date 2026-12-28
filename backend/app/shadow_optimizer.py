@@ -23,6 +23,7 @@ import math
 import sqlite3
 import threading
 import time
+from statistics import NormalDist
 from typing import Any
 
 from .safety import REAL_ORDERS
@@ -76,6 +77,19 @@ WICK_REJECTION_SIGNAL_MODE = "wick_rejection_exhaustion"
 MIN_WICK_RATIO_GRID: tuple[float, ...] = (0.35, 0.45, 0.55)
 PLATT_SIGNAL_MODES = frozenset({"mean_reversion_exhaustion", "mtf_aligned"})
 PAYOUT_85 = 0.85
+# Economic gate (shadow labeling only; does not change promotion or operational decisions).
+# Binary payout breakeven: WR* = 1 / (1 + payout). At 85% payout this is 1/1.85 ≈ 0.540540...
+DEFAULT_ECONOMIC_PAYOUT = PAYOUT_85
+MIN_ECONOMIC_OOS_N = 100
+ECONOMIC_GATE_ALPHA = 0.05
+VALIDATION_STATUS_UNVALIDATED = "CANDIDATE_UNVALIDATED"
+VALIDATION_STATUS_ECONOMIC = "ECONOMICALLY_VALIDATED"
+REASON_BELOW_BREAKEVEN_LCB = "BELOW_BREAKEVEN_LCB"
+REASON_INSUFFICIENT_ECONOMIC_SAMPLE = "INSUFFICIENT_ECONOMIC_SAMPLE"
+REASON_BELOW_MULTIPLE_TESTING_LCB = "BELOW_MULTIPLE_TESTING_LCB"
+REASON_ECONOMIC_GATE_PASS = "ECONOMIC_GATE_PASS"
+MULTIPLE_TESTING_METHOD = "SIDAK_TWO_SIDED_WILSON"
+_NORMAL = NormalDist()
 
 _TEMPERATURE_GRID: tuple[float, ...] = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 
@@ -219,6 +233,108 @@ def ev_at_85_payout(hit_rate: float | None) -> float | None:
     if hit_rate is None:
         return None
     return float(hit_rate) * PAYOUT_85 - (1.0 - float(hit_rate))
+
+
+def breakeven_hit_rate(payout: float = DEFAULT_ECONOMIC_PAYOUT) -> float:
+    """Hit-rate that zeros EV for a binary contract with the given payout.
+
+    payout is the net profit fraction on a win (0.85 = 85%). A loss forfeits 1 unit.
+    EV = payout * WR - (1 - WR) = 0  =>  WR = 1 / (1 + payout).
+    """
+    p = float(payout)
+    if p <= 0.0:
+        return 1.0
+    return 1.0 / (1.0 + p)
+
+
+def sidak_familywise_z(trials: int, alpha: float = ECONOMIC_GATE_ALPHA) -> float:
+    """Two-sided Šidák z controlling family-wise error rate `alpha` over `trials` tests.
+
+    Šidák (independent tests): alpha_sidak = 1 - (1 - alpha) ** (1 / m)
+    z = Phi^{-1}(1 - alpha_sidak / 2)
+
+    Bonferroni alternative (slightly more conservative): alpha_bonf = alpha / m.
+    When m = 1, Šidák recovers the usual two-sided 95% z (~1.95996).
+    """
+    m = max(1, int(trials))
+    a = min(max(float(alpha), 1e-16), 1.0 - 1e-16)
+    alpha_sidak = 1.0 - (1.0 - a) ** (1.0 / m)
+    alpha_sidak = min(max(alpha_sidak, 1e-16), 1.0 - 1e-16)
+    return float(_NORMAL.inv_cdf(1.0 - alpha_sidak / 2.0))
+
+
+def bonferroni_familywise_z(trials: int, alpha: float = ECONOMIC_GATE_ALPHA) -> float:
+    """Two-sided Bonferroni z: alpha_bonf = alpha / m. Documented companion to Šidák."""
+    m = max(1, int(trials))
+    a = min(max(float(alpha), 1e-16), 1.0 - 1e-16)
+    alpha_bonf = min(max(a / m, 1e-16), 1.0 - 1e-16)
+    return float(_NORMAL.inv_cdf(1.0 - alpha_bonf / 2.0))
+
+
+def resolve_oos_hits(hits: int | None, hit_rate: float | None, n: int) -> int | None:
+    if hits is not None:
+        return max(0, min(int(hits), int(n))) if n > 0 else int(hits)
+    if hit_rate is not None and n > 0:
+        return max(0, min(int(round(float(hit_rate) * n)), int(n)))
+    return None
+
+
+def annotate_champion_economic_gate(
+    *,
+    hits: int | None,
+    n: int,
+    hit_rate: float | None,
+    trials: int,
+    stored_wilson: float | None = None,
+    payout: float = DEFAULT_ECONOMIC_PAYOUT,
+    min_n: int = MIN_ECONOMIC_OOS_N,
+) -> dict[str, Any]:
+    """Shadow-only economic labels for one champion. Never mutates promotion state."""
+    n = int(n or 0)
+    trials = max(1, int(trials or 1))
+    be = breakeven_hit_rate(payout)
+    resolved_hits = resolve_oos_hits(hits, hit_rate, n)
+    lcb = stored_wilson
+    if lcb is None and resolved_hits is not None and n > 0:
+        lcb = wilson_lcb_95(resolved_hits, n)
+    z_adj = sidak_familywise_z(trials)
+    lcb_adj = None
+    if resolved_hits is not None and n > 0:
+        lcb_adj = wilson_lcb_95(resolved_hits, n, z=z_adj)
+    economically_validated = bool(
+        n >= int(min_n) and lcb is not None and float(lcb) >= be
+    )
+    multiple_testing_adjusted_pass = bool(
+        n >= int(min_n) and lcb_adj is not None and float(lcb_adj) >= be
+    )
+    if n < int(min_n):
+        label_reason = REASON_INSUFFICIENT_ECONOMIC_SAMPLE
+    elif lcb is None or float(lcb) < be:
+        label_reason = REASON_BELOW_BREAKEVEN_LCB
+    elif not multiple_testing_adjusted_pass:
+        label_reason = REASON_BELOW_MULTIPLE_TESTING_LCB
+    else:
+        label_reason = REASON_ECONOMIC_GATE_PASS
+    return {
+        "oos_hits": resolved_hits,
+        "oos_wilson_lcb_95": lcb,
+        "wilson_lcb_95": lcb,
+        "breakeven_hit_rate": be,
+        "economic_payout": float(payout),
+        "min_economic_oos_n": int(min_n),
+        "economically_validated": economically_validated,
+        "multiple_testing_trials": trials,
+        "multiple_testing_method": MULTIPLE_TESTING_METHOD,
+        "multiple_testing_z": z_adj,
+        "oos_wilson_lcb_95_multiple_testing": lcb_adj,
+        "multiple_testing_adjusted_lcb_95": lcb_adj,
+        "multiple_testing_adjusted_pass": multiple_testing_adjusted_pass,
+        "validation_status": (
+            VALIDATION_STATUS_ECONOMIC if economically_validated else VALIDATION_STATUS_UNVALIDATED
+        ),
+        "economic_gate_reason": label_reason,
+        "below_breakeven_lcb": bool(lcb is None or float(lcb) < be),
+    }
 
 
 def _interval_ms(interval: str) -> int:
@@ -1674,10 +1790,16 @@ class ShadowAutoOptimizer:
             ).fetchall()
             recent = self._conn.execute(
                 """SELECT id, domain, scope, symbol, config_hash, status, reason,
-                          oos_directional_n, oos_hit_rate, oos_brier, oos_ece,
-                          oos_abstain_rate, oos_anti_loss_triggers, cycle_latency_ms, created_at_ms
+                          oos_directional_n, oos_hits, oos_hit_rate, oos_brier, oos_ece,
+                          oos_wilson_lcb_95, oos_abstain_rate, oos_anti_loss_triggers,
+                          cycle_latency_ms, created_at_ms
                    FROM shadow_optimizer_runs
                    ORDER BY id DESC LIMIT 12"""
+            ).fetchall()
+            trial_rows = self._conn.execute(
+                """SELECT domain, scope, symbol, COUNT(DISTINCT config_hash) AS trials
+                   FROM shadow_optimizer_runs
+                   GROUP BY domain, scope, symbol"""
             ).fetchall()
 
         baseline_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -1687,6 +1809,12 @@ class ShadowAutoOptimizer:
                 baseline_by_key[k] = dict(b)
 
         counts_by_domain = {r["domain"]: dict(r) for r in per_domain_counts}
+        trials_by_scope = {
+            (r["domain"], r["scope"], r["symbol"]): int(r["trials"] or 0) for r in trial_rows
+        }
+
+        def _trials(domain: str, scope: str, symbol: str) -> int:
+            return max(1, int(trials_by_scope.get((domain, scope, symbol), 1)))
 
         def _delta(champ_row: dict[str, Any], base_row: dict[str, Any] | None) -> dict[str, Any] | None:
             if not base_row:
@@ -1707,10 +1835,17 @@ class ShadowAutoOptimizer:
             delta = _delta(d, base)
             c_stats = counts_by_domain.get(dom, {"total": 0, "accepted": 0, "discarded": 0})
             d_hits, d_wilson, d_ev = self._champion_wilson_ev(dom, "DOMAIN", "", d)
+            gate = annotate_champion_economic_gate(
+                hits=d_hits,
+                n=int(d["oos_directional_n"] or 0),
+                hit_rate=d["oos_hit_rate"],
+                trials=_trials(dom, "DOMAIN", ""),
+                stored_wilson=d_wilson,
+            )
             champions_by_domain[dom] = {
-                "oos_hits": d_hits,
-                "oos_wilson_lcb_95": d_wilson,
-                "wilson_lcb_95": d_wilson,
+                "oos_hits": gate["oos_hits"] if gate["oos_hits"] is not None else d_hits,
+                "oos_wilson_lcb_95": gate["oos_wilson_lcb_95"],
+                "wilson_lcb_95": gate["wilson_lcb_95"],
                 "oos_ev_at_85_payout": d_ev,
                 "ev_at_85_payout": d_ev,
                 "config_hash": d["config_hash"],
@@ -1728,6 +1863,7 @@ class ShadowAutoOptimizer:
                 "runs_total": int(c_stats["total"]),
                 "runs_accepted": int(c_stats["accepted"] or 0),
                 "runs_discarded": int(c_stats["discarded"] or 0),
+                **{k: gate[k] for k in gate if k not in ("oos_hits", "oos_wilson_lcb_95", "wilson_lcb_95")},
             }
             if d["oos_hit_rate"] is not None and float(d["oos_hit_rate"]) < 0.52:
                 opportunities.append(
@@ -1743,6 +1879,14 @@ class ShadowAutoOptimizer:
             d = dict(row)
             key = f"{d['domain']}:{d['symbol']}"
             base = baseline_by_key.get((d["domain"], "ASSET", d["symbol"]))
+            a_hits, a_wilson, a_ev = self._champion_wilson_ev(d["domain"], "ASSET", d["symbol"], d)
+            gate = annotate_champion_economic_gate(
+                hits=a_hits,
+                n=int(d["oos_directional_n"] or 0),
+                hit_rate=d["oos_hit_rate"],
+                trials=_trials(d["domain"], "ASSET", d["symbol"]),
+                stored_wilson=a_wilson,
+            )
             champions_by_asset[key] = {
                 "domain": d["domain"],
                 "symbol": d["symbol"],
@@ -1752,17 +1896,32 @@ class ShadowAutoOptimizer:
                 "oos_ece": d["oos_ece"],
                 "oos_hit_rate": d["oos_hit_rate"],
                 "oos_directional_n": d["oos_directional_n"],
+                "oos_hits": gate["oos_hits"],
+                "oos_wilson_lcb_95": gate["oos_wilson_lcb_95"],
+                "wilson_lcb_95": gate["wilson_lcb_95"],
+                "oos_ev_at_85_payout": a_ev,
+                "ev_at_85_payout": a_ev,
                 "oos_abstain_rate": d["oos_abstain_rate"],
                 "oos_anti_loss_triggers": d["oos_anti_loss_triggers"],
                 "asset_candle_count": d["asset_candle_count"],
                 "updated_at_ms": d["updated_at_ms"],
                 "oos_delta_vs_baseline": _delta(d, base),
+                **{k: gate[k] for k in gate if k not in ("oos_hits", "oos_wilson_lcb_95", "wilson_lcb_95")},
             }
 
         champions_by_timeframe: dict[str, Any] = {}
         for row in tf_champs:
             d = dict(row)
             key = f"{d['domain']}:{d['interval']}"
+            t_hits, t_wilson, t_ev = self._champion_wilson_ev(d["domain"], "TIMEFRAME", d["interval"], d)
+            stored_wilson = d["oos_wilson_lcb_95"] if d["oos_wilson_lcb_95"] is not None else t_wilson
+            gate = annotate_champion_economic_gate(
+                hits=d["oos_hits"] if d["oos_hits"] is not None else t_hits,
+                n=int(d["oos_directional_n"] or 0),
+                hit_rate=d["oos_hit_rate"],
+                trials=_trials(d["domain"], "TIMEFRAME", d["interval"]),
+                stored_wilson=stored_wilson,
+            )
             champions_by_timeframe[key] = {
                 "domain": d["domain"],
                 "interval": d["interval"],
@@ -1772,14 +1931,16 @@ class ShadowAutoOptimizer:
                 "oos_ece": d["oos_ece"],
                 "oos_hit_rate": d["oos_hit_rate"],
                 "oos_directional_n": d["oos_directional_n"],
-                "oos_hits": d["oos_hits"],
-                "oos_wilson_lcb_95": d["oos_wilson_lcb_95"],
-                "oos_ev_at_85_payout": d["oos_ev_at_85_payout"],
+                "oos_hits": gate["oos_hits"] if gate["oos_hits"] is not None else d["oos_hits"],
+                "oos_wilson_lcb_95": gate["oos_wilson_lcb_95"],
+                "wilson_lcb_95": gate["wilson_lcb_95"],
+                "oos_ev_at_85_payout": d["oos_ev_at_85_payout"] if d["oos_ev_at_85_payout"] is not None else t_ev,
                 "oos_abstain_rate": d["oos_abstain_rate"],
                 "abstain_rate": d["oos_abstain_rate"],
                 "oos_anti_loss_triggers": d["oos_anti_loss_triggers"],
                 "candle_count": d["candle_count"],
                 "updated_at_ms": d["updated_at_ms"],
+                **{k: gate[k] for k in gate if k not in ("oos_hits", "oos_wilson_lcb_95", "wilson_lcb_95")},
             }
 
         if series:
@@ -1791,6 +1952,54 @@ class ShadowAutoOptimizer:
                     opportunities.append(
                         f"[{dom}] Apenas {cnt}/{MIN_DOMAIN_CANDLES} candles reais fechados: acumulando amostra para iniciar otimização OOS."
                     )
+
+        labeled_recent: list[dict[str, Any]] = []
+        for raw in recent:
+            item = dict(raw)
+            n_run = int(item.get("oos_directional_n") or 0)
+            run_gate = annotate_champion_economic_gate(
+                hits=item.get("oos_hits"),
+                n=n_run,
+                hit_rate=item.get("oos_hit_rate"),
+                trials=_trials(item["domain"], item["scope"], item["symbol"]),
+                stored_wilson=item.get("oos_wilson_lcb_95"),
+            )
+            # Labeling only: stored status/reason of the promotion ledger stay unchanged.
+            item["oos_wilson_lcb_95"] = run_gate["oos_wilson_lcb_95"]
+            item["breakeven_hit_rate"] = run_gate["breakeven_hit_rate"]
+            item["economically_validated"] = run_gate["economically_validated"]
+            item["multiple_testing_trials"] = run_gate["multiple_testing_trials"]
+            item["oos_wilson_lcb_95_multiple_testing"] = run_gate["oos_wilson_lcb_95_multiple_testing"]
+            item["multiple_testing_adjusted_pass"] = run_gate["multiple_testing_adjusted_pass"]
+            item["validation_status"] = run_gate["validation_status"]
+            item["economic_gate_reason"] = run_gate["economic_gate_reason"]
+            labeled_recent.append(item)
+
+        all_champions = (
+            list(champions_by_domain.values())
+            + list(champions_by_asset.values())
+            + list(champions_by_timeframe.values())
+        )
+        be = breakeven_hit_rate()
+        economic_gate = {
+            "champions_total": len(all_champions),
+            "economically_validated": sum(1 for c in all_champions if c.get("economically_validated") is True),
+            "multiple_testing_pass": sum(
+                1 for c in all_champions if c.get("multiple_testing_adjusted_pass") is True
+            ),
+            "breakeven": be,
+            "payout": DEFAULT_ECONOMIC_PAYOUT,
+            "min_oos_directional_n": MIN_ECONOMIC_OOS_N,
+            "multiple_testing_method": MULTIPLE_TESTING_METHOD,
+            "unvalidated": sum(
+                1 for c in all_champions if c.get("validation_status") == VALIDATION_STATUS_UNVALIDATED
+            ),
+            "below_breakeven_lcb": sum(
+                1 for c in all_champions if c.get("economic_gate_reason") == REASON_BELOW_BREAKEVEN_LCB
+            ),
+            "shadow_only": True,
+            "promotion_behavior_unchanged": True,
+        }
 
         return {
             **safety_flags(),
@@ -1811,8 +2020,9 @@ class ShadowAutoOptimizer:
             "champions_by_domain": champions_by_domain,
             "champions_by_asset": champions_by_asset,
             "champions_by_timeframe": champions_by_timeframe,
+            "economic_gate": economic_gate,
             "timeframe_isolation": True,
             "signal_modes": [*SIGNAL_MODE_GRID, WICK_REJECTION_SIGNAL_MODE],
             "top_improvement_opportunities": opportunities,
-            "recent_runs": [dict(r) for r in recent],
+            "recent_runs": labeled_recent,
         }
