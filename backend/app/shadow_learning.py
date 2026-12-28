@@ -32,6 +32,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from .chart_exhaustion_shadow import ChartExhaustionShadowTracker
 from .safety import MARTINGALE, REAL_ORDERS
 from .shadow_optimizer import (
     DEFAULT_MAX_CANDIDATES,
@@ -509,6 +510,7 @@ class ShadowLearningEngine:
         self._migrate_schema()
         self._conn.commit()
         self.optimizer = ShadowAutoOptimizer(self._conn, self._lock)
+        self.chart_exhaustion = ChartExhaustionShadowTracker(self._conn, self._lock)
         self.loop_running = False
         self.loop_iterations = 0
         self.last_cycle_ms: int | None = None
@@ -1065,6 +1067,14 @@ class ShadowLearningEngine:
                        basis_close, action, created_at_ms) VALUES (?,?,?,?,?,?,?,?)""",
                     (symbol, domain, interval, basis_t, target_t, float(last["close"]), action, now_ms),
                 )
+        self.chart_exhaustion.process_series(
+            symbol=symbol,
+            domain=domain,
+            interval=interval,
+            candles=candles,
+            now_ms=now_ms,
+            step_ms=step_ms,
+        )
         self._conn.commit()
 
     def _bump_operational(self, won: bool, pnl: float) -> None:
@@ -1489,6 +1499,10 @@ class ShadowLearningEngine:
             "diagnostic_raw_preserved": True,
         }
 
+    def chart_exhaustion_status(self, *, limit_recent: int = 25) -> dict[str, Any]:
+        """Status detalhado do challenger causal de exaustão gráfica (1m e 15m, somente sombra)."""
+        return self.chart_exhaustion.status(limit_recent=limit_recent)
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             operar = self._get_state("operar_enabled", "0") == "1"
@@ -1555,6 +1569,7 @@ class ShadowLearningEngine:
                 "cooldown_bars": LOW_ACCURACY_COOLDOWN_BARS,
             },
             "normal_prospective_abstention": self._normal_prospective_abstention_report(opt_status),
+            "chart_exhaustion_shadow": self.chart_exhaustion.compact_summary(),
             "optimizer": opt_status,
             "public_fuel": {
                 "enabled": self.fetch_enabled,
