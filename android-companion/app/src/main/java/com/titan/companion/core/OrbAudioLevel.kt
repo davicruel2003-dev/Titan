@@ -45,7 +45,7 @@ object OrbAudioLevel {
     fun smooth(current: Float, target: Float, factor: Float = SMOOTHING): Float {
         val f = factor.coerceIn(0f, 1f)
         val next = current + (target - current) * f
-        return if (target <= 0f && next < 0.012f) 0f else clamp01(next)
+        return if (target <= 0f && next < 0.02f) 0f else clamp01(next)
     }
 
     fun effectiveLevel(level: Float, updatedAtMs: Long, nowMs: Long, staleMs: Long = STALE_MS): Float {
