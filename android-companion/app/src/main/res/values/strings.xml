@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TITAN Companion</string>
+    <string name="accessibility_service_label">TITAN Companion — Leitor &amp; Controle</string>
+    <string name="accessibility_service_description">Lê a árvore de tela para identificar modo da conta (DEMO/REAL), banca, ativo e botões, e executa toques somente quando o modo da tela coincide com o modo selecionado pelo usuário e o Kill-Switch está desligado.</string>
+</resources>

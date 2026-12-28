@@ -48,6 +48,8 @@ from .store import Store
 from .ops_diagnostics import OpsDiagnosticsTracker, SECURITY_HEADERS, resolve_app_commit
 from .ultron_ai import UltronOrchestrator
 from .ultron_routes import build_ultron_router
+from .companion_bridge import CompanionBridge
+from .companion_routes import build_companion_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -137,6 +139,7 @@ def build_app(
 
     app.state.ops_diagnostics = ops_tracker
     app.state.ultron = UltronOrchestrator(data_dir=db.path.parent, repo_root=ROOT)
+    app.state.companion = CompanionBridge(db_path=db.path.parent / "companion_bridge.db")
 
     @app.middleware("http")
     async def shell_cache(request, call_next):
@@ -686,6 +689,7 @@ def build_app(
     # Ponte privada e somente leitura do Tampermonkey (protegida pelo PasswordGate acima).
     app.include_router(build_bridge_router())
     app.include_router(build_ultron_router())
+    app.include_router(build_companion_router())
 
     return app
 
