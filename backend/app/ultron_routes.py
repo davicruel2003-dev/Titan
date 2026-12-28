@@ -91,6 +91,7 @@ def build_ultron_router() -> APIRouter:
                 symbol=_sym(request, body.symbol),
                 interval=body.interval,
                 voice_origin=body.voice_origin,
+                shadow_engine=getattr(request.app.state, "shadow_learning", None),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -104,6 +105,7 @@ def build_ultron_router() -> APIRouter:
             symbol=_sym(request, body.symbol),
             interval=body.interval,
             voice_origin=body.voice_origin,
+            shadow_engine=getattr(request.app.state, "shadow_learning", None),
         )
         return StreamingResponse(
             gen,

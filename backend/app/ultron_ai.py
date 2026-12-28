@@ -1847,6 +1847,7 @@ class UltronOrchestrator:
         symbol: str = "BTCUSDT.OTC",
         interval: str = "1m",
         voice_origin: bool = False,
+        shadow_engine: Any = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         raw_msg = (message or "").strip()
@@ -1918,6 +1919,78 @@ class UltronOrchestrator:
             action = "END_SESSION"
             tools_used.append("voice_control")
             reply = "Encerrando o modo de escuta contínua. Quando precisar, basta chamar por Ultron."
+        elif any(
+            k in low
+            for k in (
+                "otimizador em sombra",
+                "auto-otimizador",
+                "shadow optimizer",
+                "otimização em sombra",
+                "otimizacao em sombra",
+                "campeão sombra",
+                "campeao sombra",
+                "padrões de perda",
+                "padroes de perda",
+            )
+        ):
+            intent = "shadow_optimizer_status"
+            tools_used.append("shadow_auto_optimizer")
+            if shadow_engine is None:
+                reply = (
+                    "O motor de otimização em sombra 24/7 está configurado para rodar em segundo plano "
+                    "(DECISION=AGUARDAR, shadow_only=True, REAL_ORDERS=0), mas não está anexado a esta instância."
+                )
+            else:
+                st = shadow_engine.status()
+                opt = st.get("optimizer") or {}
+                champs = opt.get("champions_by_domain") or {}
+                asset_champs = opt.get("champions_by_asset") or {}
+                blocked = st.get("blocked_repeat_loss_patterns") or []
+                lines = [
+                    "Status ao vivo do Auto-Otimizador em Sombra 24/7 (somente sombra, custo R$ 0):",
+                    f"- Execuções registradas: {opt.get('total_runs', 0)} "
+                    f"(promovidos: {opt.get('accepted_count', 0)}, descartados: {opt.get('discarded_count', 0)}, baseline: {opt.get('baseline_count', 0)}).",
+                    f"- Ativos monitorados: {st.get('all_assets_monitored', 0)} (sem limite de 10 ativos) | Candles reais: {st.get('real_closed_candles_available', 0)}.",
+                    f"- Padrões de perda repetida bloqueados em sombra: {len(blocked)}.",
+                ]
+                for dom, info in sorted(champs.items()):
+                    hr = info.get("oos_hit_rate")
+                    hr_s = f"{hr * 100:.2f}%" if hr is not None else "n/d"
+                    br = info.get("oos_brier")
+                    br_s = f"{br:.4f}" if br is not None else "n/d"
+                    ece = info.get("oos_ece")
+                    ece_s = f"{ece:.4f}" if ece is not None else "n/d"
+                    lines.append(
+                        f"- Campeão sombra [{dom}]: modo={info['config'].get('signal_mode')}, "
+                        f"hit_rate_OOS={hr_s}, brier_OOS={br_s}, ece_OOS={ece_s} (n={info.get('oos_directional_n', 0)})."
+                    )
+                if asset_champs:
+                    lines.append(f"- Campeões por ativo registrados: {len(asset_champs)} ativo(s).")
+                tf_champs = opt.get("champions_by_timeframe") or {}
+                for key, info in sorted(tf_champs.items()):
+                    hr = info.get("oos_hit_rate")
+                    hr_s = f"{hr * 100:.2f}%" if hr is not None else "n/d"
+                    br = info.get("oos_brier")
+                    br_s = f"{br:.4f}" if br is not None else "n/d"
+                    ece = info.get("oos_ece")
+                    ece_s = f"{ece:.4f}" if ece is not None else "n/d"
+                    wil = info.get("oos_wilson_lcb_95")
+                    wil_s = f"{wil * 100:.2f}%" if wil is not None else "n/d"
+                    ev = info.get("oos_ev_at_85_payout")
+                    ev_s = f"{ev:+.4f}" if ev is not None else "n/d"
+                    ab = info.get("oos_abstain_rate")
+                    ab_s = f"{ab * 100:.1f}%" if ab is not None else "n/d"
+                    lines.append(
+                        f"- Campeão por timeframe [{key}]: modo={info['config'].get('signal_mode')}, "
+                        f"hit_rate_OOS={hr_s}, wilson_lcb_95={wil_s}, ev_at_85_payout={ev_s}, "
+                        f"brier_OOS={br_s}, ece_OOS={ece_s}, abstain_rate={ab_s} "
+                        f"(n={info.get('oos_directional_n', 0)})."
+                    )
+                lines.append(
+                    f"- Travas: shadow_only=True, Operar={'ON' if st.get('operar_enabled') else 'OFF (banca congelada)'}, "
+                    "DECISION=AGUARDAR, REAL_ORDERS=0."
+                )
+                reply = "\n".join(lines)
         elif low_cmd in ("fale comigo", "olá", "ola", "oi", "bom dia", "boa tarde", "boa noite"):
             intent = "greeting"
             tools_used.append("conversational_router")
@@ -2192,6 +2265,7 @@ class UltronOrchestrator:
         symbol: str = "BTCUSDT.OTC",
         interval: str = "1m",
         voice_origin: bool = False,
+        shadow_engine: Any = None,
     ) -> Generator[str, None, None]:
         """Gerador SSE real para exibição progressiva e rápida no frontend."""
         yield f"event: status\ndata: {json.dumps({'state': 'processing'}, ensure_ascii=False)}\n\n"
@@ -2202,6 +2276,7 @@ class UltronOrchestrator:
             symbol=symbol,
             interval=interval,
             voice_origin=voice_origin,
+            shadow_engine=shadow_engine,
         )
         words = result["reply"].split(" ")
         chunk_size = 6
