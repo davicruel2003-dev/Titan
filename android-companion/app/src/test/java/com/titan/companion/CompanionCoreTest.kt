@@ -15,6 +15,7 @@ import com.titan.companion.core.OrbHysteresis
 import com.titan.companion.core.OrbOverlayMath
 import com.titan.companion.core.OrbSingletonState
 import com.titan.companion.core.UltronVoiceProfile
+import com.titan.companion.core.OrbAudioLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -466,5 +467,41 @@ class CompanionCoreTest {
         assertEquals(WakeRoute.CONTROL_COMMAND, UltronWakeWord.route("Jarvis operar com 20 dólares", false).route)
         assertEquals(WakeRoute.CHAT, UltronWakeWord.route("Jarvis qual a banca", false).route)
         assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Ultron", false).route)
+    }
+
+    @Test
+    fun testAudioLevelKeepsOuterRibbonCalmWhenSilentAndScalesWithVolume() {
+        assertEquals(0f, OrbAudioLevel.normalizeMicRms(-2f), 0.0001f)
+        assertEquals(0f, OrbAudioLevel.normalizeMicRms(1.5f), 0.0001f)
+        val quiet = OrbAudioLevel.normalizeMicRms(4f)
+        val loud = OrbAudioLevel.normalizeMicRms(9f)
+        assertTrue(quiet > 0f)
+        assertTrue(loud > quiet)
+        assertEquals(1f, OrbAudioLevel.normalizeMicRms(12f), 0.0001f)
+
+        assertEquals(0f, OrbAudioLevel.ribbonAmplitude(100f, 0f), 0.0001f)
+        assertTrue(OrbAudioLevel.ribbonAmplitude(100f, 0.8f) > OrbAudioLevel.ribbonAmplitude(100f, 0.2f))
+
+        val rising = OrbAudioLevel.smooth(0f, 1f)
+        assertTrue(rising in 0.25f..0.35f)
+        val falling = OrbAudioLevel.smooth(1f, 0f)
+        assertTrue(falling in 0.65f..0.75f)
+        var level = 1f
+        repeat(12) { level = OrbAudioLevel.smooth(level, 0f) }
+        assertEquals(0f, level, 0.0001f)
+
+        assertEquals(0.6f, OrbAudioLevel.effectiveLevel(0.6f, 1000L, 1100L), 0.0001f)
+        assertEquals(0f, OrbAudioLevel.effectiveLevel(0.6f, 1000L, 1300L), 0.0001f)
+
+        val silence = ByteArray(64)
+        assertEquals(0f, OrbAudioLevel.pcmRmsLevel(silence), 0.0001f)
+        val loudPcm = ByteArray(64)
+        var i = 0
+        while (i + 1 < loudPcm.size) {
+            loudPcm[i] = 0x00
+            loudPcm[i + 1] = 0x40
+            i += 2
+        }
+        assertTrue(OrbAudioLevel.pcmRmsLevel(loudPcm) > 0.4f)
     }
 }

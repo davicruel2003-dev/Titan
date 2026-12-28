@@ -1,6 +1,7 @@
 package com.titan.companion
 
 import com.titan.companion.core.AccountMode
+import com.titan.companion.core.OrbAudioLevel
 import com.titan.companion.core.OrbHysteresis
 import com.titan.companion.core.OrbState
 import com.titan.companion.core.ParsedScreenSnapshot
@@ -28,6 +29,8 @@ object CompanionStateHolder {
     @Volatile var lastHeardText: String = ""
     @Volatile var lastUltronReply: String = ""
     @Volatile var voiceDiagnostic: String = ""
+    @Volatile var audioLevel: Float = 0f
+    @Volatile var audioLevelUpdatedAtMs: Long = 0L
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -82,12 +85,23 @@ object CompanionStateHolder {
         notifyChanged()
     }
 
+    fun updateAudioLevel(level: Float, nowMs: Long = System.currentTimeMillis()) {
+        audioLevel = OrbAudioLevel.clamp01(level)
+        audioLevelUpdatedAtMs = nowMs
+    }
+
+    fun currentAudioLevel(nowMs: Long = System.currentTimeMillis()): Float {
+        return OrbAudioLevel.effectiveLevel(audioLevel, audioLevelUpdatedAtMs, nowMs)
+    }
+
     fun triggerKillSwitch(reason: String = "Kill-Switch acionado") {
         killSwitch = true
         armed = false
         speaking = false
         listening = false
         awaitingFollowUp = false
+        audioLevel = 0f
+        audioLevelUpdatedAtMs = 0L
         lastStatusMessage = "PARADO (KILL-SWITCH): $reason"
         notifyChanged()
     }

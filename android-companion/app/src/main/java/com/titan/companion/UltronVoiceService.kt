@@ -21,6 +21,7 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.titan.companion.core.AccountMode
+import com.titan.companion.core.OrbAudioLevel
 import com.titan.companion.core.UltronVoiceProfile
 import com.titan.companion.core.UltronWakeWord
 import com.titan.companion.core.VoiceCommandParser
@@ -39,6 +40,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     @Volatile private var ttsSpeaking: Boolean = false
     private var backoffStep: Int = 0
     private var listenGeneration: Int = 0
+    @Volatile private var pcmAudioSeen: Boolean = false
+    private var syllableDrop: Runnable? = null
 
     companion object {
         private const val CHANNEL_ID = "titan_ultron_voice_channel"
@@ -104,6 +107,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             override fun onStart(utteranceId: String?) {
                 handler.post {
                     ttsSpeaking = true
+                    pcmAudioSeen = false
                     stopRecognizer()
                     CompanionStateHolder.updateSpeaking(true)
                 }
@@ -111,6 +115,23 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
 
             override fun onDone(utteranceId: String?) {
                 handler.post { finishSpeaking() }
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                handler.post { finishSpeaking() }
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                handler.post { onSpokenRange(start, end) }
+            }
+
+            override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
+                val level = OrbAudioLevel.pcmRmsLevel(audio)
+                handler.post {
+                    if (!ttsSpeaking) return@post
+                    pcmAudioSeen = true
+                    CompanionStateHolder.updateAudioLevel(level)
+                }
             }
 
             @Deprecated("Deprecated in Java")
@@ -188,6 +209,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         active = false
         CompanionStateHolder.voiceServiceRunning = false
         CompanionStateHolder.listening = false
+        CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
         handler.removeCallbacksAndMessages(null)
         stopRecognizer()
@@ -220,8 +242,26 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             .build()
     }
 
+    private fun onSpokenRange(start: Int, end: Int) {
+        if (!ttsSpeaking || pcmAudioSeen) return
+        val span = (end - start).coerceAtLeast(1)
+        val level = (0.42f + 0.08f * (span % 5)).coerceIn(0.35f, 0.92f)
+        CompanionStateHolder.updateAudioLevel(level)
+        syllableDrop?.let { handler.removeCallbacks(it) }
+        val drop = Runnable {
+            if (ttsSpeaking && !pcmAudioSeen) CompanionStateHolder.updateAudioLevel(0f)
+        }
+        syllableDrop = drop
+        val holdMs = (90L + span * 28L).coerceIn(110L, 260L)
+        handler.postDelayed(drop, holdMs)
+    }
+
     private fun finishSpeaking() {
         ttsSpeaking = false
+        syllableDrop?.let { handler.removeCallbacks(it) }
+        syllableDrop = null
+        pcmAudioSeen = false
+        CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
         if (active) {
             handler.postDelayed({ startListening() }, 350L)
@@ -291,9 +331,14 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                         CompanionStateHolder.updateListening(true)
                     }
                 }
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (ttsSpeaking) return
+                    CompanionStateHolder.updateAudioLevel(OrbAudioLevel.normalizeMicRms(rmsdB))
+                }
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() {
+                    if (!ttsSpeaking) CompanionStateHolder.updateAudioLevel(0f)
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
