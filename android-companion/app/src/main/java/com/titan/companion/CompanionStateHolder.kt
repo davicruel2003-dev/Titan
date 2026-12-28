@@ -18,6 +18,7 @@ object CompanionStateHolder {
     @Volatile var floatingOrbEnabled: Boolean = true
     @Volatile var speaking: Boolean = false
     @Volatile var orbMonitoringPaused: Boolean = false
+    @Volatile var orbHiddenForSession: Boolean = false
     @Volatile var orbState: OrbState = OrbState.IDLE
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()

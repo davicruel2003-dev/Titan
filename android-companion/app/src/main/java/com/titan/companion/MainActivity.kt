@@ -2,6 +2,7 @@ package com.titan.companion
 
 import android.Manifest
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -112,7 +113,12 @@ class MainActivity : AppCompatActivity() {
         val btnAccessibility = Button(this).apply {
             text = "Abrir Acessibilidade Android"
             setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (isAccessibilityServiceEnabled()) {
+                    CompanionStateHolder.lastStatusMessage = "Acessibilidade já está ativa"
+                    CompanionStateHolder.notifyChanged()
+                } else {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
             }
         }
         root.addView(btnAccessibility)
@@ -195,6 +201,9 @@ class MainActivity : AppCompatActivity() {
         btnOrb = Button(this).apply {
             setOnClickListener {
                 CompanionStateHolder.floatingOrbEnabled = !CompanionStateHolder.floatingOrbEnabled
+                if (CompanionStateHolder.floatingOrbEnabled) {
+                    CompanionStateHolder.orbHiddenForSession = false
+                }
                 prefs.edit().putBoolean("floating_orb_enabled", CompanionStateHolder.floatingOrbEnabled).apply()
                 CompanionStateHolder.lastStatusMessage = if (CompanionStateHolder.floatingOrbEnabled) {
                     "Botao flutuante ULTRON ligado"
@@ -229,6 +238,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(notice)
 
         setContentView(scroll)
+        startTaskCleanupWatcher()
         CompanionStateHolder.addListener(stateListener)
         refreshUi()
     }
@@ -305,5 +315,42 @@ class MainActivity : AppCompatActivity() {
             "Botão Flutuante ULTRON: OFF"
         }
         telemetryText.text = "Tela detectada: ${snap?.accountMode?.name ?: "AGUARDANDO"} | Ativo: ${snap?.activeAsset ?: "--"} | Banca: ${snap?.balanceText ?: "--"} | Mercado Fechado: ${snap?.marketClosed ?: false}"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        restoreOrbIfAllowed()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        restoreOrbIfAllowed()
+    }
+
+    private fun restoreOrbIfAllowed() {
+        val prefs = getSharedPreferences("titan_companion_prefs", Context.MODE_PRIVATE)
+        CompanionStateHolder.floatingOrbEnabled = prefs.getBoolean("floating_orb_enabled", true)
+        if (CompanionStateHolder.floatingOrbEnabled) {
+            CompanionStateHolder.orbHiddenForSession = false
+            CompanionStateHolder.notifyChanged()
+        }
+    }
+
+    private fun startTaskCleanupWatcher() {
+        try {
+            startService(Intent(this, CompanionTaskCleanupService::class.java))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        if (CompanionStateHolder.accessibilityConnected) return true
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val expected = ComponentName(this, TitanAccessibilityService::class.java)
+        return enabled.split(':').any { entry ->
+            val component = ComponentName.unflattenFromString(entry)
+            component == expected || entry.contains("TitanAccessibilityService")
+        }
     }
 }

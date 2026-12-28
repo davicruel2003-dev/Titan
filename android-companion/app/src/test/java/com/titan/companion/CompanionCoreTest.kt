@@ -9,6 +9,8 @@ import com.titan.companion.core.UiTextNode
 import com.titan.companion.core.VoiceCommandParser
 import com.titan.companion.core.VoiceIntent
 import com.titan.companion.core.OrbState
+import com.titan.companion.core.OrbOverlayMath
+import com.titan.companion.core.OrbSingletonState
 import com.titan.companion.core.UltronVoiceProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -321,5 +323,62 @@ class CompanionCoreTest {
 
         val voice15 = VoiceCommandParser.parse("Ultron, operar em 15 ativos")
         assertEquals(15, voice15.targetAssetCount)
+    }
+
+    @Test
+    fun testOrbPositionClampingKeepsOrbInsideScreenBounds() {
+        val topLeft = OrbOverlayMath.clampPosition(-40, -10, 100, 120, 1080, 1920)
+        assertEquals(0, topLeft.first)
+        assertEquals(0, topLeft.second)
+
+        val bottomRight = OrbOverlayMath.clampPosition(2000, 3000, 100, 120, 1080, 1920)
+        assertEquals(980, bottomRight.first)
+        assertEquals(1800, bottomRight.second)
+
+        val inside = OrbOverlayMath.clampPosition(240, 360, 100, 120, 1080, 1920)
+        assertEquals(240, inside.first)
+        assertEquals(360, inside.second)
+    }
+
+    @Test
+    fun testDismissHitZoneMathAtBottomCenter() {
+        val zone = OrbOverlayMath.dismissZoneCenter(1080, 1920, 64, 28)
+        assertEquals(540f, zone.first, 0.01f)
+        assertEquals(1920f - 28f - 32f, zone.second, 0.01f)
+
+        assertTrue(
+            OrbOverlayMath.isInsideDismissZone(zone.first, zone.second, zone.first, zone.second, 40f)
+        )
+        assertTrue(
+            OrbOverlayMath.isInsideDismissZone(zone.first + 30f, zone.second, zone.first, zone.second, 40f)
+        )
+        assertFalse(
+            OrbOverlayMath.isInsideDismissZone(zone.first + 80f, zone.second, zone.first, zone.second, 40f)
+        )
+        assertFalse(
+            OrbOverlayMath.isInsideDismissZone(20f, 20f, zone.first, zone.second, 40f)
+        )
+    }
+
+    @Test
+    fun testOrbSingletonAttachIsIdempotent() {
+        OrbSingletonState.resetForTest()
+        assertTrue(OrbSingletonState.requestOrbAttach())
+        assertFalse(OrbSingletonState.requestOrbAttach())
+        assertEquals(1, OrbSingletonState.orbAttachCount)
+        assertTrue(OrbSingletonState.orbAttached)
+
+        assertTrue(OrbSingletonState.requestDismissAttach())
+        assertFalse(OrbSingletonState.requestDismissAttach())
+        assertEquals(1, OrbSingletonState.dismissAttachCount)
+
+        OrbSingletonState.releaseOrb()
+        assertFalse(OrbSingletonState.orbAttached)
+        assertTrue(OrbSingletonState.requestOrbAttach())
+        assertEquals(2, OrbSingletonState.orbAttachCount)
+
+        OrbSingletonState.releaseDismiss()
+        assertFalse(OrbSingletonState.dismissAttached)
+        OrbSingletonState.resetForTest()
     }
 }
