@@ -160,6 +160,22 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(this, UltronVoiceService::class.java).setAction(UltronVoiceService.ACTION_TEST_VOICE)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
         })
+        root.addView(hudButton("Trocar voz") {
+            val catalog = prefs.getString("jarvis_tts_voice_catalog", "").orEmpty()
+                .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+            if (catalog.isEmpty()) {
+                CompanionStateHolder.lastStatusMessage = "As vozes instaladas aparecem depois que o Jarvis falar uma vez."
+                CompanionStateHolder.notifyChanged()
+            } else {
+                val current = prefs.getString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, CompanionStateHolder.selectedVoiceName)
+                val index = catalog.indexOfFirst { it.equals(current, ignoreCase = true) }
+                val next = catalog[if (index < 0) 0 else (index + 1) % catalog.size]
+                prefs.edit().putString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, next).apply()
+                CompanionStateHolder.selectedVoiceName = next
+                CompanionStateHolder.lastStatusMessage = "Voz selecionada: " + next
+                CompanionStateHolder.notifyChanged()
+            }
+        })
         btnDownloadMaleVoice = hudButton("Baixar voz masculina pt-BR (Google)") {
             try {
                 startActivity(Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))

@@ -15,19 +15,14 @@ data class WakeDecision(
 )
 
 /**
- * Detects the hands-free wake word "Jarvis" (Ultron remains a secondary alias) and routes the utterance.
+ * Detects only the exact hands-free wake word "Jarvis" and routes the utterance.
  * Pure Kotlin so JVM unit tests can cover it.
  */
 object UltronWakeWord {
-    private val wakeToken = Regex(
-        "\\b(?:ei|ola|olá|oi|o|fala|hey|ok)?\\s*(?:jarvis|javis|javes|jarves|jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\b",
-        RegexOption.IGNORE_CASE
-    )
-
-    private val wakeOnly = Regex(
-        "^\\s*(?:(?:ei|ola|olá|oi|o|fala|hey|ok)\\s+)?(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\s*[.!?]*\\s*$",
-        RegexOption.IGNORE_CASE
-    )
+    // Standby is intentionally strict: only the spoken word "Jarvis" wakes the assistant.
+    // No phonetic aliases ("javis", "ultron", etc.) are accepted, reducing false activations.
+    private val wakeToken = Regex("\\bjarvis\\b", RegexOption.IGNORE_CASE)
+    private val wakeOnly = Regex("^\\s*jarvis\\s*[.!?,;:]*\\s*$", RegexOption.IGNORE_CASE)
 
     fun normalize(text: String): String {
         return text.trim()
@@ -47,22 +42,19 @@ object UltronWakeWord {
 
     fun containsWakeWord(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
-        val n = normalize(text)
-        return Regex("\\b(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\b").containsMatchIn(n)
+        return wakeToken.containsMatchIn(normalize(text))
     }
 
     fun isWakeOnly(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
-        val n = normalize(text)
-        return Regex("^\\s*(?:(?:ei|ola|oi|o|fala|hey|ok)\\s+)?(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\s*[.!?]*\\s*$").matches(n)
+        return wakeOnly.matches(normalize(text))
     }
 
     fun stripWakeWord(text: String): String {
-        val n = text.trim()
-        return n.replace(
-            Regex("(?i)\\b(?:ei|ola|olá|oi|o|fala|hey|ok)?\\s*(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\b[,:;.!?]*"),
-            " "
-        ).replace(Regex("\\s+"), " ").trim()
+        return normalize(text)
+            .replace(wakeToken, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', ',', ';', ':', '.', '!', '?')
     }
 
     fun route(text: String?, awaitingFollowUp: Boolean): WakeDecision {

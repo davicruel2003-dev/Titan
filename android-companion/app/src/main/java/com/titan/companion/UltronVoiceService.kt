@@ -22,7 +22,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.titan.companion.core.AccountMode
 import com.titan.companion.core.JarvisConversationGate
-import com.titan.companion.core.JarvisLocalResponder
 import com.titan.companion.core.OrbAudioLevel
 import com.titan.companion.core.UltronVoiceProfile
 import com.titan.companion.core.UltronWakeWord
@@ -46,13 +45,7 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     private var syllableDrop: Runnable? = null
     private var beepSuppressor: BeepSuppressor? = null
     private var followUpClear: Runnable? = null
-    private var partialWakeHandled = false
     private var activeConversationMode = false
-
-    // PROPOSTA GB-157 (não compilada): barge-in, época de resposta e preferência de interrupção.
-    private var bargeInMonitor: BargeInMonitor? = null
-    private var replyEpoch: Int = 0
-    private var bargeInRearm: Runnable? = null
 
     companion object {
         private const val CHANNEL_ID = "titan_ultron_voice_channel"
@@ -62,8 +55,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         const val KEY_LISTEN = "voice_listen_enabled"
         const val ACTION_TEST_VOICE = "com.titan.companion.TEST_VOICE"
         const val TEST_PHRASE = "Bom dia, senhor. Sistemas TITAN operacionais e prontos."
-        /** Preferência (SharedPreferences) para ligar/desligar a interrupção por voz. Padrão: ligada. */
-        const val KEY_BARGE_IN = "jarvis_barge_in_enabled"
 
         fun hasMicPermission(context: Context): Boolean {
             return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -124,7 +115,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                     pcmAudioSeen = false
                     stopRecognizer()
                     CompanionStateHolder.updateSpeaking(true)
-                    startBargeInMonitor()
                 }
             }
 
@@ -180,11 +170,9 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 networkRequired = voice.isNetworkConnectionRequired
             )
         } ?: emptyList()
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE)
-            .remove("jarvis_tts_voice_catalog")
-            .apply()
-        val choice = com.titan.companion.core.JarvisVoiceSelector.pickBestMalePtBrVoice(candidates)
+        val preferred = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(com.titan.companion.core.JarvisVoiceSelector.PREF_VOICE, null)
+        val choice = com.titan.companion.core.JarvisVoiceSelector.pickBestMalePtBrVoice(candidates, preferred)
         val match = voices?.firstOrNull { it.name == choice.name }
         if (match != null) {
             try { engine.voice = match } catch (_: Throwable) {}
@@ -195,6 +183,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         engine.setSpeechRate(choice.speechRate)
         CompanionStateHolder.maleVoiceInstalled = choice.maleVoiceInstalled
         CompanionStateHolder.selectedVoiceName = choice.name ?: ""
+        val catalog = com.titan.companion.core.JarvisVoiceSelector.portugueseVoices(candidates).joinToString("\n") { it.name }
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("jarvis_tts_voice_catalog", catalog).apply()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -215,8 +205,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         }
         active = true
         CompanionStateHolder.voiceServiceRunning = true
-        CompanionStateHolder.voiceDiagnostic = "Escuta por voz ativa. Diga Jarvis."
-        CompanionStateHolder.lastStatusMessage = "Escuta por voz ativa. Diga Jarvis."
+        CompanionStateHolder.voiceDiagnostic = "Modo de espera ativo. Só acordo ao ouvir: Jarvis."
+        CompanionStateHolder.lastStatusMessage = "Aguardando a palavra Jarvis…"
         if (intent?.action == ACTION_TEST_VOICE) {
             speak(TEST_PHRASE)
         }
@@ -239,8 +229,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
         handler.removeCallbacksAndMessages(null)
-        replyEpoch += 1
-        stopBargeInMonitor()
         stopRecognizer()
         tts?.stop()
         tts?.shutdown()
@@ -287,7 +275,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun finishSpeaking() {
-        stopBargeInMonitor()
         ttsSpeaking = false
         syllableDrop?.let { handler.removeCallbacks(it) }
         syllableDrop = null
@@ -295,8 +282,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         CompanionStateHolder.updateAudioLevel(0f)
         CompanionStateHolder.updateSpeaking(false)
         if (activeConversationMode) {
-            // Mantém a conversa aberta: a próxima frase do Jeff é aceita sem repetir "Jarvis".
-            CompanionStateHolder.awaitingFollowUp = true
             scheduleConversationExpiry()
         } else {
             CompanionStateHolder.updateAudioLevel(0f)
@@ -315,7 +300,6 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
         stopRecognizer()
-        stopBargeInMonitor()
         beepSuppressor?.restoreAll()
         ttsSpeaking = true
         applySelectedVoice(engine)
@@ -366,11 +350,9 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    // PROPOSTA: o bipe de início pode tocar alguns ms depois de onReadyForSpeech
-                    // em alguns aparelhos/versões do app Google; 650 ms dá margem maior.
                     handler.postDelayed({
                         if (!ttsSpeaking) beepSuppressor?.restoreAll()
-                    }, 650L)
+                    }, 300L)
                 }
                 override fun onBeginningOfSpeech() {
                     if (CompanionStateHolder.awaitingFollowUp) {
@@ -395,19 +377,15 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val spoken = matches?.firstOrNull().orEmpty()
-                    if (spoken.isNotBlank() && JarvisConversationGate.acceptsUtterance(spoken, activeConversationMode)) {
-                        CompanionStateHolder.lastHeardText = spoken
-                        if (UltronWakeWord.containsWakeWord(spoken)) {
-                            CompanionStateHolder.listening = true
+                    // Partial speech hypotheses are unstable and frequently hallucinate words
+                    // from background noise. Never wake or change assistant state from them.
+                    if (activeConversationMode) {
+                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val spoken = matches?.firstOrNull().orEmpty()
+                        if (spoken.isNotBlank()) {
+                            CompanionStateHolder.lastHeardText = spoken
+                            CompanionStateHolder.notifyChanged()
                         }
-                        CompanionStateHolder.notifyChanged()
-                        // PROPOSTA: não responder em resultado parcial. Um parcial "Jarvis"
-                        // pode ser só o começo de "Jarvis, que horas são?"; responder ali
-                        // fazia o Jarvis falar por cima da pergunta. A saudação sai no
-                        // resultado final (onResults), quando a frase inteira é conhecida.
-
                     }
                 }
 
@@ -420,11 +398,9 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                     if (gen != listenGeneration) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = matches?.firstOrNull().orEmpty()
-                    val alreadyAcknowledged = partialWakeHandled
-                    partialWakeHandled = false
                     if (spoken.isNotBlank() && JarvisConversationGate.acceptsUtterance(spoken, activeConversationMode)) {
                         backoffStep = 0
-                        handleSpokenText(spoken, alreadyAcknowledged)
+                        handleSpokenText(spoken)
                     } else if (!activeConversationMode) {
                         CompanionStateHolder.updateAudioLevel(0f)
                         CompanionStateHolder.listening = false
@@ -440,9 +416,9 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L)
         }
         beepSuppressor?.muteForBeep()
         try {
@@ -481,71 +457,21 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         enterConversation()
         CompanionStateHolder.lastStatusMessage = "OUVINDO..."
         CompanionStateHolder.notifyChanged()
-        speak(JarvisLocalResponder.WAKE_REPLY)
+        speak(com.titan.companion.core.JarvisLocalResponder.WAKE_REPLY)
     }
 
-    private fun bargeInEnabled(): Boolean {
-        return getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARGE_IN, true)
-    }
-
-    private fun startBargeInMonitor() {
-        if (!active || !ttsSpeaking || !bargeInEnabled()) return
-        if (!hasMicPermission(this)) return
-        if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LISTEN, true)) return
-        val monitor = bargeInMonitor ?: BargeInMonitor { onBargeIn() }.also { bargeInMonitor = it }
-        monitor.start()
-    }
-
-    private fun stopBargeInMonitor() {
-        bargeInMonitor?.stop()
-    }
-
-    /** Jeff começou a falar enquanto o Jarvis falava: corta a fala e volta a ouvir. */
-    private fun onBargeIn() {
-        if (!ttsSpeaking) return
-        replyEpoch += 1 // descarta resposta de rede que chegar depois da interrupção
-        stopBargeInMonitor()
-        try {
-            tts?.stop()
-        } catch (_: Throwable) {
-        }
-        ttsSpeaking = false
-        CompanionStateHolder.updateSpeaking(false)
-        CompanionStateHolder.updateAudioLevel(0f)
-        if (activeConversationMode) {
-            CompanionStateHolder.awaitingFollowUp = true
-            CompanionStateHolder.updateListening(true)
-        }
-        CompanionStateHolder.lastStatusMessage = "OUVINDO..."
-        CompanionStateHolder.notifyChanged()
-        // Pequena espera para o AudioRecord liberar o microfone antes do SpeechRecognizer.
-        bargeInRearm?.let { handler.removeCallbacks(it) }
-        val rearm = Runnable { if (active && !ttsSpeaking) startListening() }
-        bargeInRearm = rearm
-        handler.postDelayed(rearm, 250L)
-    }
-
-    private fun handleSpokenText(spoken: String, alreadyAcknowledged: Boolean = false) {
+    private fun handleSpokenText(spoken: String) {
         if (UltronWakeWord.containsWakeWord(spoken) || activeConversationMode) {
             activeConversationMode = true
         }
         CompanionStateHolder.lastHeardText = spoken
-        val followUpOpen = CompanionStateHolder.awaitingFollowUp || activeConversationMode
-        val decision = UltronWakeWord.route(spoken, followUpOpen)
-        if (decision.route != WakeRoute.IGNORE && decision.route != WakeRoute.WAKE_ONLY &&
-            JarvisLocalResponder.isEndConversation(spoken)
-        ) {
-            speak(JarvisLocalResponder.endConversationReply())
-            leaveConversation()
-            UltronChatClient.resetConversation(this)
-            return
-        }
+        val decision = UltronWakeWord.route(spoken, CompanionStateHolder.awaitingFollowUp)
         when (decision.route) {
             WakeRoute.IGNORE -> {
                 CompanionStateHolder.notifyChanged()
             }
             WakeRoute.WAKE_ONLY -> {
-                if (!alreadyAcknowledged) acknowledgeWake()
+                acknowledgeWake()
             }
             WakeRoute.CONTROL_COMMAND -> {
                 CompanionStateHolder.awaitingFollowUp = false
@@ -568,11 +494,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
                 CompanionStateHolder.lastStatusMessage = "Consultando o TITAN..."
                 CompanionStateHolder.notifyChanged()
                 val question = if (decision.heardWakeWord) spoken else decision.payload
-                val epoch = replyEpoch
                 UltronChatClient.ask(this, question) { reply ->
-                    handler.post {
-                        if (epoch == replyEpoch && active) speak(reply)
-                    }
+                    handler.post { speak(reply) }
                 }
             }
         }
