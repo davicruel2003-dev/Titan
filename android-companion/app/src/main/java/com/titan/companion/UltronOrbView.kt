@@ -5,21 +5,25 @@ import android.content.Context
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.LinearInterpolator
 import com.titan.companion.core.OrbState
 import com.titan.companion.core.OrbVisualParams
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Hollow 3D wireframe ULTRON orb: four continuous intersecting parametric wave loops,
- * electric cyan/blue neon glow, drifting micro-particles.
- * Drawn with Canvas only (no heavy dependencies).
+ * Holographic JARVIS HUD: honeycomb core, counter-rotating rings, dashed tracks,
+ * segmented arcs, outer sine waveform ring, and drifting cyan particles.
  */
 class UltronOrbView @JvmOverloads constructor(
     context: Context,
@@ -28,30 +32,24 @@ class UltronOrbView @JvmOverloads constructor(
 
     private var targetState: OrbState = OrbState.IDLE
     private var displayed: OrbVisualParams = OrbState.IDLE.visual()
-    private var mutedBlend: Float = 0f
     private var phase: Float = 0f
     private var wavePhase: Float = 0f
     private var lastFrameNs: Long = 0L
+    private var showReadout: Boolean = true
 
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
     }
-    private val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
     }
-    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val path = Path()
+    private val wavePath = Path()
+    private val arcBox = RectF()
+    private val clock = SimpleDateFormat("HH:mm", Locale("pt", "BR"))
 
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 16_000L
@@ -64,7 +62,6 @@ class UltronOrbView @JvmOverloads constructor(
     }
 
     init {
-        // Software layer so BlurMaskFilter glow renders on devices that skip hardware blur.
         setLayerType(LAYER_TYPE_SOFTWARE, null)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
@@ -73,6 +70,10 @@ class UltronOrbView @JvmOverloads constructor(
         if (targetState == state) return
         targetState = state
         invalidate()
+    }
+
+    fun setShowReadout(show: Boolean) {
+        showReadout = show
     }
 
     fun currentOrbState(): OrbState = targetState
@@ -88,28 +89,14 @@ class UltronOrbView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    override fun onVisibilityChanged(changedView: View, visibility: Int) {
-        super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE) {
-            if (isAttachedToWindow && !animator.isStarted) animator.start()
-        } else if (animator.isStarted) {
-            animator.cancel()
-        }
-    }
-
     private fun stepFrame() {
         val now = System.nanoTime()
         val dt = if (lastFrameNs == 0L) 0.016f else ((now - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = now
-
         val target = targetState.visual()
-        // Exponential ease so state changes never snap or reset the phase.
         val blend = 1f - kotlin.math.exp((-dt * 4.2f).toDouble()).toFloat()
         displayed = displayed.lerp(target, blend)
-        val mutedTarget = if (target.muted) 1f else 0f
-        mutedBlend += (mutedTarget - mutedBlend) * blend
-
-        if (displayed.animated || displayed.rotationSpeed > 0.01f) {
+        if (targetState != OrbState.STOPPED) {
             phase += dt * displayed.rotationSpeed
             wavePhase += dt * displayed.waveSpeed
         }
@@ -119,142 +106,158 @@ class UltronOrbView @JvmOverloads constructor(
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 1f || h <= 1f) return
-
+        if (w <= 2f || h <= 2f) return
         val cx = w / 2f
         val cy = h / 2f
-        val baseR = min(w, h) * 0.36f * displayed.scale
-        val glow = displayed.glow
-
-        val cyan = mixColor(COLOR_CYAN, COLOR_STOPPED_A, mutedBlend)
-        val blue = mixColor(COLOR_BLUE, COLOR_STOPPED_B, mutedBlend)
-        val core = mixColor(COLOR_CORE, COLOR_STOPPED_CORE, mutedBlend)
-
-        drawParticles(canvas, cx, cy, baseR, blue, glow)
-
-        val loops = 4
-        for (i in 0 until loops) {
-            buildLoop(i, cx, cy, baseR)
-            val widthGlow = baseR * (0.16f + 0.06f * glow)
-            glowPaint.strokeWidth = widthGlow
-            glowPaint.color = withAlpha(if (i % 2 == 0) cyan else blue, (70 + 90 * glow).toInt())
-            glowPaint.maskFilter = BlurMaskFilter(baseR * 0.10f + 2f, BlurMaskFilter.Blur.NORMAL)
-            canvas.drawPath(path, glowPaint)
-
-            midPaint.strokeWidth = baseR * 0.045f
-            midPaint.color = withAlpha(if (i % 2 == 0) blue else cyan, (150 + 70 * glow).toInt().coerceAtMost(255))
-            midPaint.maskFilter = null
-            canvas.drawPath(path, midPaint)
-
-            corePaint.strokeWidth = baseR * 0.018f
-            corePaint.color = withAlpha(core, (200 + 55 * glow).toInt().coerceAtMost(255))
-            canvas.drawPath(path, corePaint)
+        val radius = min(w, h) * 0.46f * displayed.scale.coerceAtMost(1.05f)
+        val cyan = if (targetState == OrbState.STOPPED) Color.parseColor("#F59E0B") else Color.parseColor("#00F3FF")
+        val energy = when (targetState) {
+            OrbState.SPEAKING -> 1f
+            OrbState.LISTENING -> 0.9f
+            OrbState.MONITORING -> 0.55f
+            OrbState.STOPPED -> 0.15f
+            else -> 0.32f
         }
 
-        if (displayed.coreVisible || mutedBlend > 0.6f) {
-            val coreR = baseR * if (mutedBlend > 0.6f) 0.16f else 0.11f
-            fillPaint.maskFilter = BlurMaskFilter(coreR * 1.8f, BlurMaskFilter.Blur.NORMAL)
-            fillPaint.color = withAlpha(cyan, (90 + 80 * glow).toInt())
-            canvas.drawCircle(cx, cy, coreR * 1.7f, fillPaint)
-            fillPaint.maskFilter = null
-            fillPaint.color = withAlpha(core, 230)
-            canvas.drawCircle(cx, cy, coreR * 0.55f, fillPaint)
-            corePaint.strokeWidth = baseR * 0.02f
-            corePaint.color = withAlpha(cyan, 220)
-            canvas.drawCircle(cx, cy, coreR, corePaint)
-        }
-
-        if (mutedBlend > 0.45f) {
-            corePaint.strokeWidth = baseR * 0.035f
-            corePaint.color = withAlpha(COLOR_STOPPED_A, (180 * mutedBlend).toInt())
-            canvas.drawCircle(cx, cy, baseR * 1.02f, corePaint)
+        drawParticles(canvas, cx, cy, radius, cyan)
+        drawWaveRing(canvas, cx, cy, radius * 0.98f, cyan, energy)
+        drawRings(canvas, cx, cy, radius, cyan)
+        drawCore(canvas, cx, cy, radius * 0.42f, cyan)
+        if (showReadout && min(w, h) > 140f) {
+            drawReadout(canvas, cx, cy, radius)
         }
     }
 
-    private fun buildLoop(index: Int, cx: Float, cy: Float, radius: Float) {
-        path.reset()
-        val steps = 96
-        val tilt = 0.55f + index * 0.18f
-        val axis = phase * (0.7f + index * 0.23f) + index * 0.9f
-        val amp = displayed.waveAmplitude
-        val freq = 3f + index
-        for (s in 0..steps) {
-            val t = (s.toFloat() / steps) * (Math.PI.toFloat() * 2f)
-            val wobble = amp * sin(freq * t + wavePhase * (1f + index * 0.17f) + index)
-            val rr = 1f + wobble
-            // Lissajous-like 3D loop
-            var x = cos(t) * rr
-            var y = sin(t) * rr * tilt
-            var z = sin(2f * t + index * 0.7f + wavePhase * 0.35f) * 0.55f * rr
+    private fun drawCore(canvas: Canvas, cx: Float, cy: Float, coreR: Float, cyan: Int) {
+        fill.shader = null
+        fill.color = Color.parseColor("#E6030C11")
+        canvas.drawCircle(cx, cy, coreR, fill)
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeWidth = coreR * 0.035f
+        stroke.color = withAlpha(cyan, 210)
+        stroke.maskFilter = BlurMaskFilter(coreR * 0.08f, BlurMaskFilter.Blur.NORMAL)
+        canvas.drawCircle(cx, cy, coreR, stroke)
+        stroke.maskFilter = null
 
-            // rotate around Y
-            val cosA = cos(axis)
-            val sinA = sin(axis)
-            val x1 = x * cosA + z * sinA
-            val z1 = -x * sinA + z * cosA
-            x = x1
-            z = z1
+        stroke.strokeWidth = 1.2f
+        stroke.color = withAlpha(cyan, 90)
+        val hex = coreR * 0.16f
+        var row = -4
+        while (row <= 4) {
+            var col = -4
+            while (col <= 4) {
+                val hx = cx + col * hex * 1.55f + if (row % 2 == 0) 0f else hex * 0.78f
+                val hy = cy + row * hex * 1.32f
+                val dx = hx - cx
+                val dy = hy - cy
+                if (dx * dx + dy * dy < (coreR * 0.86f) * (coreR * 0.86f)) {
+                    drawHex(canvas, hx, hy, hex * 0.48f)
+                }
+                col++
+            }
+            row++
+        }
+    }
 
-            // rotate around X
-            val tiltAxis = axis * 0.65f + index * 0.4f
-            val cosB = cos(tiltAxis)
-            val sinB = sin(tiltAxis)
-            val y1 = y * cosB - z * sinB
-            val z2 = y * sinB + z * cosB
-            y = y1
-            z = z2
-
-            // rotate around Z for a third axis
-            val cosC = cos(axis * 0.35f)
-            val sinC = sin(axis * 0.35f)
-            val x2 = x * cosC - y * sinC
-            val y2 = x * sinC + y * cosC
-
-            val perspective = 1f / (1.6f - z * 0.35f)
-            val px = cx + x2 * radius * perspective
-            val py = cy + y2 * radius * perspective
-            if (s == 0) path.moveTo(px, py) else path.lineTo(px, py)
+    private fun drawHex(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val path = Path()
+        for (i in 0..5) {
+            val a = Math.toRadians((60 * i - 30).toDouble())
+            val x = cx + cos(a).toFloat() * r
+            val y = cy + sin(a).toFloat() * r
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close()
+        canvas.drawPath(path, stroke)
     }
 
-    private fun drawParticles(canvas: Canvas, cx: Float, cy: Float, radius: Float, color: Int, glow: Float) {
-        val count = 18
-        fillPaint.maskFilter = null
-        for (i in 0 until count) {
-            val seed = i * 1.618f
-            val drift = if (displayed.animated) phase * (0.25f + (i % 5) * 0.05f) else 0f
+    private fun drawReadout(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        textPaint.textSize = radius * 0.16f
+        textPaint.color = Color.WHITE
+        canvas.drawText("JARVIS", cx, cy - radius * 0.04f, textPaint)
+        textPaint.textSize = radius * 0.09f
+        textPaint.color = Color.parseColor("#00F3FF")
+        val status = if (targetState == OrbState.IDLE) clock.format(Date()) else targetState.label
+        canvas.drawText(status, cx, cy + radius * 0.12f, textPaint)
+    }
+
+    private fun drawRings(canvas: Canvas, cx: Float, cy: Float, radius: Float, cyan: Int) {
+        stroke.maskFilter = null
+        stroke.pathEffect = null
+        stroke.style = Paint.Style.STROKE
+
+        stroke.strokeWidth = radius * 0.012f
+        stroke.color = withAlpha(cyan, 200)
+        canvas.drawCircle(cx, cy, radius * 0.50f, stroke)
+
+        stroke.pathEffect = DashPathEffect(floatArrayOf(radius * 0.08f, radius * 0.05f), phase * radius * 0.4f)
+        stroke.strokeWidth = radius * 0.016f
+        stroke.color = withAlpha(cyan, 180)
+        canvas.drawCircle(cx, cy, radius * 0.60f, stroke)
+        stroke.pathEffect = null
+
+        arcBox.set(cx - radius * 0.70f, cy - radius * 0.70f, cx + radius * 0.70f, cy + radius * 0.70f)
+        stroke.strokeWidth = radius * 0.028f
+        stroke.color = withAlpha(cyan, 220)
+        val spin = Math.toDegrees(phase.toDouble()).toFloat()
+        canvas.drawArc(arcBox, spin, 68f, false, stroke)
+        canvas.drawArc(arcBox, spin + 120f, 42f, false, stroke)
+        canvas.drawArc(arcBox, spin + 230f, 54f, false, stroke)
+
+        arcBox.set(cx - radius * 0.80f, cy - radius * 0.80f, cx + radius * 0.80f, cy + radius * 0.80f)
+        stroke.strokeWidth = radius * 0.014f
+        stroke.color = withAlpha(Color.parseColor("#008B8B"), 210)
+        val counter = -spin * 1.35f
+        canvas.drawArc(arcBox, counter, 90f, false, stroke)
+        canvas.drawArc(arcBox, counter + 140f, 36f, false, stroke)
+        canvas.drawArc(arcBox, counter + 250f, 48f, false, stroke)
+
+        stroke.pathEffect = DashPathEffect(floatArrayOf(radius * 0.03f, radius * 0.045f), -phase * radius * 0.25f)
+        stroke.strokeWidth = radius * 0.01f
+        stroke.color = withAlpha(cyan, 150)
+        canvas.drawCircle(cx, cy, radius * 0.88f, stroke)
+        stroke.pathEffect = null
+    }
+
+    private fun drawWaveRing(canvas: Canvas, cx: Float, cy: Float, radius: Float, cyan: Int, energy: Float) {
+        wavePath.reset()
+        val steps = 140
+        val amp = radius * (0.018f + 0.055f * energy + displayed.waveAmplitude * 0.25f)
+        for (i in 0..steps) {
+            val t = (i.toFloat() / steps) * (Math.PI.toFloat() * 2f)
+            val distort = sin(t * 6f + wavePhase * 2.2f) * amp + sin(t * 11f - wavePhase * 1.4f) * amp * 0.45f
+            val rr = radius + distort
+            val x = cx + cos(t) * rr
+            val y = cy + sin(t) * rr
+            if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+        }
+        wavePath.close()
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeWidth = radius * (0.045f + 0.03f * energy)
+        stroke.color = withAlpha(cyan, (90 + 70 * energy).toInt())
+        stroke.maskFilter = BlurMaskFilter(radius * 0.06f, BlurMaskFilter.Blur.NORMAL)
+        canvas.drawPath(wavePath, stroke)
+        stroke.maskFilter = null
+        stroke.strokeWidth = radius * 0.018f
+        stroke.color = withAlpha(cyan, 230)
+        canvas.drawPath(wavePath, stroke)
+    }
+
+    private fun drawParticles(canvas: Canvas, cx: Float, cy: Float, radius: Float, cyan: Int) {
+        fill.maskFilter = null
+        for (i in 0 until 28) {
+            val seed = i * 1.37f
+            val drift = if (targetState == OrbState.STOPPED) 0f else phase * (0.15f + (i % 4) * 0.04f)
             val ang = seed + drift
-            val dist = radius * (1.05f + 0.28f * ((i % 4) / 3f) + 0.04f * sin(wavePhase + seed))
+            val dist = radius * (0.55f + (i % 7) * 0.07f)
             val px = cx + cos(ang) * dist
-            val py = cy + sin(ang * 0.92f + seed) * dist * 0.86f
-            val pr = radius * (0.012f + (i % 3) * 0.006f)
-            fillPaint.color = withAlpha(color, (40 + 70 * glow).toInt())
-            canvas.drawCircle(px, py, pr, fillPaint)
+            val py = cy + sin(ang * 0.93f + seed) * dist
+            fill.color = withAlpha(cyan, 70 + (i % 5) * 25)
+            canvas.drawCircle(px, py, radius * (0.006f + (i % 3) * 0.003f), fill)
         }
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int {
-        val a = alpha.coerceIn(0, 255)
-        return (color and 0x00FFFFFF) or (a shl 24)
-    }
-
-    private fun mixColor(from: Int, to: Int, t: Float): Int {
-        val k = t.coerceIn(0f, 1f)
-        fun ch(shift: Int): Int {
-            val a = (from shr shift) and 0xFF
-            val b = (to shr shift) and 0xFF
-            return (a + ((b - a) * k)).toInt().coerceIn(0, 255)
-        }
-        return Color.argb(255, ch(16), ch(8), ch(0))
-    }
-
-    companion object {
-        private val COLOR_CYAN = Color.parseColor("#00FFFF")
-        private val COLOR_BLUE = Color.parseColor("#00BFFF")
-        private val COLOR_CORE = Color.parseColor("#E6FFFF")
-        private val COLOR_STOPPED_A = Color.parseColor("#F59E0B")
-        private val COLOR_STOPPED_B = Color.parseColor("#EF4444")
-        private val COLOR_STOPPED_CORE = Color.parseColor("#FDE68A")
+        return (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
     }
 }

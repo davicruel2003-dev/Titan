@@ -447,4 +447,24 @@ class CompanionCoreTest {
         )
         assertEquals("OUVINDO", OrbState.LISTENING.label)
     }
+
+    @Test
+    fun testJarvisWakeWordIsPrimaryAndUltronRemainsAlias() {
+        assertTrue(UltronWakeWord.containsWakeWord("Jarvis"))
+        assertTrue(UltronWakeWord.containsWakeWord("járvis"))
+        assertTrue(UltronWakeWord.containsWakeWord("javis"))
+        assertTrue(UltronWakeWord.containsWakeWord("javes"))
+        assertTrue(UltronWakeWord.containsWakeWord("jarves"))
+        assertTrue(UltronWakeWord.containsWakeWord("ei jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Ei Jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Olá Jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Oi Jarvis"))
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Jarvis", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("ei jarvis", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("javis", false).route)
+        assertEquals(WakeRoute.CONTROL_COMMAND, UltronWakeWord.route("Jarvis operar com 20 dólares", false).route)
+        assertEquals(WakeRoute.CHAT, UltronWakeWord.route("Jarvis qual a banca", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Ultron", false).route)
+    }
 }

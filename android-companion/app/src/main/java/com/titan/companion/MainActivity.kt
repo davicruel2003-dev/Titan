@@ -28,7 +28,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.titan.companion.core.AccountMode
-import com.titan.companion.core.OrbState
 
 class MainActivity : AppCompatActivity() {
 
@@ -42,13 +41,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnArm: Button
     private lateinit var btnOrb: Button
     private lateinit var btnListen: Button
+    private lateinit var btnMode: Button
     private lateinit var orbPreview: UltronOrbView
-    private lateinit var orbPreviewLabel: TextView
-    private lateinit var waveform: UltronWaveformView
-    private lateinit var dotWs: View
-    private lateinit var dotA11y: View
-    private lateinit var dotMic: View
-    private lateinit var dotOrb: View
+    private lateinit var connectionCard: LinearLayout
 
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -66,103 +61,80 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(36))
+            setPadding(dp(16), dp(14), dp(16), dp(32))
         }
         val background = HudBackgroundLayout(this)
         scroll.addView(root)
         background.addView(scroll)
 
-        val title = TextView(this).apply {
-            text = "TITAN  ·  ULTRON"
-            textSize = 13f
-            letterSpacing = 0.18f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#7DD3FC"))
-        }
-        root.addView(title)
+        root.addView(JarvisHeaderView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+        })
 
         orbPreview = UltronOrbView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(230))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(300))
         }
         root.addView(orbPreview)
 
-        orbPreviewLabel = TextView(this).apply {
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(6))
-            setTextColor(Color.parseColor("#E6FFFF"))
+        transcriptText = label(14f, "#FFFFFF")
+        val transcriptCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(10))
+            background = TranscriptHudDrawable(resources.displayMetrics.density)
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(8)
+            layoutParams = lp
         }
-        root.addView(orbPreviewLabel)
+        transcriptCard.addView(transcriptText)
+        root.addView(transcriptCard)
 
-        waveform = UltronWaveformView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36))
-        }
-        root.addView(waveform)
-
-        val chips = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        dotWs = statusDot()
-        dotA11y = statusDot()
-        dotMic = statusDot()
-        dotOrb = statusDot()
-        chips.addView(chip("WebSocket", dotWs))
-        chips.addView(chip("Acesso", dotA11y))
-        chips.addView(chip("Escuta", dotMic))
-        chips.addView(chip("Esfera", dotOrb))
-        root.addView(chips)
-
-        statusBadge = label(13f, "#BAE6FD")
-        modeStatusText = label(13f, "#86EFAC")
-        telemetryText = label(12f, "#CBD5E1")
-        root.addView(card().also {
-            it.addView(statusBadge)
-            it.addView(modeStatusText)
-            it.addView(telemetryText)
-        })
-
-        transcriptText = label(13f, "#E2E8F0")
-        root.addView(card().also {
-            it.addView(section("TRANSCRIÇÃO AO VIVO"))
-            it.addView(transcriptText)
-        })
-
-        diagnosticText = label(12f, "#FDE68A")
+        diagnosticText = label(12f, "#52737A")
         root.addView(diagnosticText)
 
-        val btnTalk = glowButton("Falar com ULTRON", "#083344") {
-            CompanionStateHolder.awaitingFollowUp = true
-            CompanionStateHolder.updateListening(true)
-            CompanionStateHolder.lastStatusMessage = "OUVINDO..."
-            ensureMicThenListen(pushToTalk = true)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(6))
         }
-        root.addView(btnTalk)
-
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnModeDemo = glowButton("DEMO", "#052E1A") {
-            CompanionStateHolder.selectedMode = AccountMode.DEMO
-            CompanionStateHolder.lastStatusMessage = "Modo DEMO selecionado"
-            CompanionWebSocketClient.sendModeUpdate(AccountMode.DEMO, true)
-            CompanionStateHolder.notifyChanged()
-        }
-        val btnModeReal = glowButton("REAL", "#3B2206") { confirmSwitchToReal() }
-        btnModeDemo.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        btnModeReal.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        modeRow.addView(btnModeDemo)
-        modeRow.addView(btnModeReal)
-        root.addView(modeRow)
-
-        btnOrb = glowButton("Botão Flutuante ULTRON", "#0B1B33") {
+        btnOrb = hudButton("ESFERA") {
             CompanionStateHolder.floatingOrbEnabled = !CompanionStateHolder.floatingOrbEnabled
             if (CompanionStateHolder.floatingOrbEnabled) CompanionStateHolder.orbHiddenForSession = false
             prefs.edit().putBoolean("floating_orb_enabled", CompanionStateHolder.floatingOrbEnabled).apply()
             CompanionStateHolder.notifyChanged()
         }
-        root.addView(btnOrb)
+        val btnTalk = hudButton("MIC") {
+            CompanionStateHolder.awaitingFollowUp = true
+            CompanionStateHolder.updateListening(true)
+            CompanionStateHolder.lastStatusMessage = "OUVINDO..."
+            ensureMicThenListen(pushToTalk = true)
+        }
+        btnTalk.textSize = 16f
+        btnMode = hudButton("DEMO") {
+            if (CompanionStateHolder.selectedMode == AccountMode.REAL) {
+                CompanionStateHolder.selectedMode = AccountMode.DEMO
+                CompanionStateHolder.lastStatusMessage = "Modo DEMO selecionado"
+                CompanionWebSocketClient.sendModeUpdate(AccountMode.DEMO, true)
+                CompanionStateHolder.notifyChanged()
+            } else {
+                confirmSwitchToReal()
+            }
+        }
+        val btnKill = hudButton("PARAR") {
+            CompanionStateHolder.triggerKillSwitch("Botão Kill-Switch pressionado")
+            CompanionWebSocketClient.sendKillSwitch("manual_apk_kill_switch")
+        }
+        btnKill.setTextColor(Color.parseColor("#FCA5A5"))
+        for (b in listOf(btnOrb, btnTalk, btnMode, btnKill)) {
+            b.layoutParams = LinearLayout.LayoutParams(0, dp(58), 1f).apply { marginEnd = dp(6) }
+            bar.addView(b)
+        }
+        root.addView(bar)
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(2)).apply { topMargin = dp(4) }
+            setBackgroundColor(Color.parseColor("#00F3FF"))
+        })
 
-        btnListen = glowButton("Escuta por Voz ('Ultron')", "#0B1B33") {
+        btnListen = hudButton("Escuta por Voz ('Jarvis')") {
             CompanionStateHolder.voiceListenEnabled = !CompanionStateHolder.voiceListenEnabled
             prefs.edit().putBoolean("voice_listen_enabled", CompanionStateHolder.voiceListenEnabled).apply()
             if (CompanionStateHolder.voiceListenEnabled) {
@@ -175,7 +147,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnListen)
 
-        btnArm = glowButton("Armar Companion (DEMO)", "#0B1B33") {
+        btnArm = hudButton("Armar Companion (DEMO)") {
             if (CompanionStateHolder.armed) {
                 CompanionStateHolder.armed = false
                 CompanionStateHolder.lastStatusMessage = "Companion desarmado manualmente"
@@ -188,30 +160,39 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnArm)
 
-        val connection = card()
-        connection.addView(section("CONEXÃO  ·  PASSWORD GATE"))
+        statusBadge = label(12f, "#FFFFFF")
+        modeStatusText = label(12f, "#00F3FF")
+        telemetryText = label(12f, "#52737A")
+
+        val toggleConnection = hudButton("Conexão / PasswordGate") {
+            connectionCard.visibility = if (connectionCard.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        root.addView(toggleConnection)
+
+        connectionCard = card()
+        connectionCard.addView(section("CONEXÃO  ·  PASSWORD GATE"))
         urlInput = EditText(this).apply {
             hint = "URL do TITAN no Railway"
             setText(savedUrl)
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
+            setHintTextColor(Color.parseColor("#52737A"))
         }
         passwordInput = EditText(this).apply {
             hint = "Senha do TITAN (salva apenas localmente)"
             setText(savedPass)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
+            setHintTextColor(Color.parseColor("#52737A"))
         }
-        connection.addView(urlInput)
-        connection.addView(passwordInput)
-        connection.addView(glowButton("Conectar ao TITAN", "#0E3A4D") {
+        connectionCard.addView(urlInput)
+        connectionCard.addView(passwordInput)
+        connectionCard.addView(hudButton("Conectar ao TITAN") {
             val u = urlInput.text.toString().trim()
             val p = passwordInput.text.toString()
             prefs.edit().putString("server_url", u).putString("app_password", p).apply()
             CompanionWebSocketClient.connect(u, p)
         })
-        connection.addView(glowButton("Abrir Acessibilidade Android", "#0E3A4D") {
+        connectionCard.addView(hudButton("Abrir Acessibilidade Android") {
             if (isAccessibilityServiceEnabled()) {
                 CompanionStateHolder.lastStatusMessage = "Acessibilidade já está ativa"
                 CompanionStateHolder.notifyChanged()
@@ -219,7 +200,7 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         })
-        connection.addView(glowButton("Visão de Tela Completa", "#0E3A4D") {
+        connectionCard.addView(hudButton("Visão de Tela Completa") {
             if (ScreenCaptureHelper.fullScreenVisionEnabled) {
                 ScreenCaptureHelper.fullScreenVisionEnabled = false
                 CompanionStateHolder.lastStatusMessage = "Visão de tela completa desativada"
@@ -229,17 +210,13 @@ class MainActivity : AppCompatActivity() {
                 startActivityForResult(ScreenCaptureHelper.createConsentIntent(this@MainActivity), 2002)
             }
         })
-        root.addView(connection)
+        connectionCard.addView(statusBadge)
+        connectionCard.addView(modeStatusText)
+        connectionCard.addView(telemetryText)
+        connectionCard.visibility = View.GONE
+        root.addView(connectionCard)
 
-        val btnKill = glowButton("PARAR TUDO / KILL-SWITCH", "#7F1D1D") {
-            CompanionStateHolder.triggerKillSwitch("Botão Kill-Switch pressionado")
-            CompanionWebSocketClient.sendKillSwitch("manual_apk_kill_switch")
-        }
-        btnKill.setTextColor(Color.WHITE)
-        root.addView(btnKill)
-        pulse(btnKill)
-
-        val notice = label(11f, "#94A3B8")
+        val notice = label(11f, "#52737A")
         notice.text = "Android 14+: se a acessibilidade estiver bloqueada, abra Informações do app > Permitir configurações restritas. O APK só toca se o modo da tela coincidir com DEMO ou REAL selecionado."
         root.addView(notice)
 
@@ -282,7 +259,7 @@ class MainActivity : AppCompatActivity() {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                 UltronVoiceService.startIfAllowed(this)
             } else {
-                CompanionStateHolder.voiceDiagnostic = "Microfone sem permissão. A escuta por voz 'Ultron' não pode começar."
+                CompanionStateHolder.voiceDiagnostic = "Microfone sem permissão. A escuta por voz 'Jarvis' não pode começar."
                 CompanionStateHolder.notifyChanged()
             }
         }
@@ -364,53 +341,28 @@ class MainActivity : AppCompatActivity() {
         val lat = CompanionStateHolder.lastLatencyMs?.let { it.toString() + " ms" } ?: "--"
         statusBadge.text = "WebSocket: " + wsLabel + " | Latência: " + lat + " | " + CompanionStateHolder.lastStatusMessage
         modeStatusText.text = "Seletor: " + mode.name + " | Armado: " + CompanionStateHolder.armed + " | Kill-Switch: " + CompanionStateHolder.killSwitch
-        modeStatusText.setTextColor(
-            when {
-                CompanionStateHolder.killSwitch -> Color.parseColor("#EF4444")
-                mode == AccountMode.REAL -> Color.parseColor("#F59E0B")
-                else -> Color.parseColor("#22C55E")
-            }
-        )
         btnArm.text = if (CompanionStateHolder.armed) "Desarmar Companion" else "Armar Companion (" + mode.name + ")"
         telemetryText.text = "Tela: " + (snap?.accountMode?.name ?: "AGUARDANDO") + " | Ativo: " + (snap?.activeAsset ?: "--") + " | Banca: " + (snap?.balanceText ?: "--")
 
         CompanionStateHolder.refreshOrbState()
-        val orb = CompanionStateHolder.orbState
-        orbPreview.setOrbState(orb)
-        val hero = when {
-            CompanionStateHolder.wsConnected && orb == OrbState.IDLE -> "CONECTADO"
-            else -> orb.label
-        }
-        orbPreviewLabel.text = hero
-        waveform.setEnergy(
-            when (orb) {
-                OrbState.SPEAKING -> 1f
-                OrbState.LISTENING -> 0.85f
-                OrbState.MONITORING -> 0.45f
-                else -> 0.18f
-            }
-        )
-        btnOrb.text = if (CompanionStateHolder.floatingOrbEnabled) "Botão Flutuante ULTRON: ON" else "Botão Flutuante ULTRON: OFF"
-        btnListen.text = if (CompanionStateHolder.voiceListenEnabled) "Escuta por Voz ('Ultron'): ON" else "Escuta por Voz ('Ultron'): OFF"
+        orbPreview.setOrbState(CompanionStateHolder.orbState)
+        btnOrb.text = if (CompanionStateHolder.floatingOrbEnabled) "ESFERA ON" else "ESFERA OFF"
+        btnMode.text = mode.name
+        btnListen.text = if (CompanionStateHolder.voiceListenEnabled) "Escuta por Voz ('Jarvis'): ON" else "Escuta por Voz ('Jarvis'): OFF"
 
         val heard = CompanionStateHolder.lastHeardText.ifBlank { "—" }
-        val reply = CompanionStateHolder.lastUltronReply.ifBlank { "—" }
-        transcriptText.text = "Ouvido: " + heard + "\nULTRON: " + reply
+        val reply = CompanionStateHolder.lastUltronReply.ifBlank { "Sim, senhor. Estou ouvindo." }
+        transcriptText.text = "Ouvido: " + heard + "\nJARVIS: " + reply
 
         val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val recognizer = SpeechRecognizer.isRecognitionAvailable(this)
         val diag = buildString {
-            if (!micGranted) append("Microfone sem permissão. Autorize o microfone para dizer Ultron.\n")
+            if (!micGranted) append("Microfone sem permissão. Autorize o microfone para dizer Jarvis.\n")
             if (!recognizer) append("Nenhum serviço de reconhecimento de voz está instalado neste aparelho.\n")
             if (CompanionStateHolder.voiceDiagnostic.isNotBlank()) append(CompanionStateHolder.voiceDiagnostic)
         }.trim()
         diagnosticText.text = diag
         diagnosticText.visibility = if (diag.isBlank()) View.GONE else View.VISIBLE
-
-        paintDot(dotWs, CompanionStateHolder.wsConnected)
-        paintDot(dotA11y, isAccessibilityServiceEnabled())
-        paintDot(dotMic, micGranted && CompanionStateHolder.voiceListenEnabled && CompanionStateHolder.voiceServiceRunning)
-        paintDot(dotOrb, CompanionStateHolder.floatingOrbEnabled && !CompanionStateHolder.orbHiddenForSession)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -425,30 +377,30 @@ class MainActivity : AppCompatActivity() {
         this.text = text
         textSize = 11f
         letterSpacing = 0.12f
-        setTextColor(Color.parseColor("#67E8F9"))
+        setTextColor(Color.parseColor("#00F3FF"))
     }
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(12), dp(14), dp(12))
         background = GradientDrawable().apply {
-            cornerRadius = dp(18).toFloat()
-            setColor(Color.parseColor("#CC101B33"))
-            setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#5500E5FF"))
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor("#CC030C11"))
+            setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#00F3FF"))
         }
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.topMargin = dp(10)
         layoutParams = lp
     }
 
-    private fun glowButton(text: String, fill: String, click: () -> Unit): Button {
+    private fun hudButton(text: String, click: () -> Unit): Button {
         return Button(this).apply {
             this.text = text
-            setTextColor(Color.parseColor("#E6FFFF"))
+            setTextColor(Color.parseColor("#00F3FF"))
             background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor(fill))
-                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#6600FFFF"))
+                cornerRadius = dp(6).toFloat()
+                setColor(Color.parseColor("#66030C11"))
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#00F3FF"))
             }
             setOnClickListener { click() }
             setOnTouchListener { v, event ->
@@ -464,57 +416,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun statusDot(): View = View(this).apply {
-        val size = dp(9)
-        layoutParams = LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(4) }
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#334155"))
-        }
-    }
-
-    private fun chip(text: String, dot: View): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), dp(4), dp(8), dp(4))
-        addView(dot)
-        addView(TextView(this@MainActivity).apply {
-            this.text = text
-            textSize = 11f
-            setTextColor(Color.parseColor("#CBD5E1"))
-        })
-    }
-
-    private fun paintDot(dot: View, on: Boolean) {
-        val drawable = dot.background as? GradientDrawable ?: return
-        drawable.setColor(Color.parseColor(if (on) "#22D3EE" else "#475569"))
-        if (on) {
-            dot.animate().alpha(0.45f).scaleX(1.25f).scaleY(1.25f).setDuration(700).withEndAction {
-                dot.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(700).start()
-            }.start()
-        } else {
-            dot.alpha = 1f
-        }
-    }
-
-    private fun pulse(view: View) {
-        view.animate().alpha(0.72f).setDuration(900).withEndAction {
-            view.animate().alpha(1f).setDuration(900).withEndAction { pulse(view) }.start()
-        }.start()
-    }
-
     private fun stagger(root: LinearLayout) {
         for (i in 0 until root.childCount) {
             val child = root.getChildAt(i)
             child.alpha = 0f
-            child.translationY = dp(18).toFloat()
+            child.translationY = dp(16).toFloat()
             val anim = AnimatorSet()
             anim.playTogether(
                 ObjectAnimator.ofFloat(child, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(child, View.TRANSLATION_Y, dp(18).toFloat(), 0f)
+                ObjectAnimator.ofFloat(child, View.TRANSLATION_Y, dp(16).toFloat(), 0f)
             )
-            anim.startDelay = i * 45L
-            anim.duration = 420L
+            anim.startDelay = i * 40L
+            anim.duration = 380L
             anim.interpolator = DecelerateInterpolator()
             anim.start()
         }

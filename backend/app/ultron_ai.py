@@ -1809,7 +1809,7 @@ class UltronOrchestrator:
 
     def _strip_wake_word(self, text: str) -> tuple[bool, str]:
         raw = text.strip()
-        m = re.match(r"^(?:(?:oi|olá|ola|ei|ok|hey)\s+)?ultron[\s,!.:;?]*", raw, flags=re.IGNORECASE)
+        m = re.match(r"^(?:(?:oi|olá|ola|ei|ok|hey|fala)\s+)?(?:jarvis|járvis|javis|javes|jarves|ultron)[\s,!.:;?]*", raw, flags=re.IGNORECASE)
         if m:
             rest = raw[m.end() :].strip()
             return True, rest

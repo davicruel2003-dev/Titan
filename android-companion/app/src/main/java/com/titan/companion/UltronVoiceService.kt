@@ -171,8 +171,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
         }
         active = true
         CompanionStateHolder.voiceServiceRunning = true
-        CompanionStateHolder.voiceDiagnostic = "Escuta por voz ativa. Diga Ultron."
-        CompanionStateHolder.lastStatusMessage = "Escuta por voz ativa. Diga Ultron."
+        CompanionStateHolder.voiceDiagnostic = "Escuta por voz ativa. Diga Jarvis."
+        CompanionStateHolder.lastStatusMessage = "Escuta por voz ativa. Diga Jarvis."
         if (intent?.action == ACTION_PUSH_TO_TALK) {
             CompanionStateHolder.awaitingFollowUp = true
             CompanionStateHolder.updateListening(true)
@@ -212,8 +212,8 @@ class UltronVoiceService : Service(), TextToSpeech.OnInitListener {
 
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("TITAN Companion — Voz Ultron")
-            .setContentText("Escuta mãos-livres: diga Ultron")
+            .setContentTitle("TITAN Companion — Voz Jarvis")
+            .setContentText("Escuta mãos-livres: diga Jarvis")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()

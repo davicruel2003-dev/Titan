@@ -15,17 +15,17 @@ data class WakeDecision(
 )
 
 /**
- * Detects the hands-free wake word "Ultron" and routes the utterance.
+ * Detects the hands-free wake word "Jarvis" (Ultron remains a secondary alias) and routes the utterance.
  * Pure Kotlin so JVM unit tests can cover it.
  */
 object UltronWakeWord {
     private val wakeToken = Regex(
-        "\\b(?:ei|ola|olá|o|fala|hey|ok)?\\s*(?:ultron|ultro|autron|ultron|ultronn|otron)\\b",
+        "\\b(?:ei|ola|olá|oi|o|fala|hey|ok)?\\s*(?:jarvis|javis|javes|jarves|jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\b",
         RegexOption.IGNORE_CASE
     )
 
     private val wakeOnly = Regex(
-        "^\\s*(?:(?:ei|ola|olá|o|fala|hey|ok)\\s+)?(?:ultron|ultro|autron|ultronn|otron)\\s*[.!?]*\\s*$",
+        "^\\s*(?:(?:ei|ola|olá|oi|o|fala|hey|ok)\\s+)?(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\s*[.!?]*\\s*$",
         RegexOption.IGNORE_CASE
     )
 
@@ -48,19 +48,19 @@ object UltronWakeWord {
     fun containsWakeWord(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
         val n = normalize(text)
-        return Regex("\\b(?:ultron|ultro|autron|ultronn|otron)\\b").containsMatchIn(n)
+        return Regex("\\b(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\b").containsMatchIn(n)
     }
 
     fun isWakeOnly(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
         val n = normalize(text)
-        return Regex("^\\s*(?:(?:ei|ola|o|fala|hey|ok)\\s+)?(?:ultron|ultro|autron|ultronn|otron)\\s*[.!?]*\\s*$").matches(n)
+        return Regex("^\\s*(?:(?:ei|ola|oi|o|fala|hey|ok)\\s+)?(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\s*[.!?]*\\s*$").matches(n)
     }
 
     fun stripWakeWord(text: String): String {
         val n = text.trim()
         return n.replace(
-            Regex("(?i)\\b(?:ei|ola|olá|o|fala|hey|ok)?\\s*(?:ultron|ultro|autron|ultronn|otron)\\b[,:;.!?]*"),
+            Regex("(?i)\\b(?:ei|ola|olá|oi|o|fala|hey|ok)?\\s*(?:jarvis|javis|javes|jarves|ultron|ultro|autron|ultronn|otron)\\b[,:;.!?]*"),
             " "
         ).replace(Regex("\\s+"), " ").trim()
     }
