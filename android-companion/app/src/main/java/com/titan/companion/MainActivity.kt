@@ -66,9 +66,9 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(32))
         }
-        val background = HudBackgroundLayout(this)
+        val hudRoot = HudBackgroundLayout(this)
         scroll.addView(root)
-        background.addView(scroll)
+        hudRoot.addView(scroll)
 
         root.addView(JarvisHeaderView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
@@ -223,16 +223,11 @@ class MainActivity : AppCompatActivity() {
         notice.text = "Android 14+: se a acessibilidade estiver bloqueada, abra Informações do app > Permitir configurações restritas. O APK só toca se o modo da tela coincidir com DEMO ou REAL selecionado."
         root.addView(notice)
 
-        setContentView(background)
+        setContentView(hudRoot)
         startTaskCleanupWatcher()
         CompanionStateHolder.addListener(stateListener)
         stagger(root)
         refreshUi()
-        maybeRequestMicOnce()
-    }
-
-    private fun maybeRequestMicOnce() {
-        requestMissingLaunchPermissions()
     }
 
     private fun missingRuntimePermissions(): Array<String> {
@@ -248,7 +243,21 @@ class MainActivity : AppCompatActivity() {
         return missing.toTypedArray()
     }
 
-    private fun requestMissingLaunchPermissions() {
+    private fun continuePermissionChain() {
+        if (!isAccessibilityServiceEnabled()) {
+            if (!accessibilityDialogShown) {
+                accessibilityDialogShown = true
+                AlertDialog.Builder(this)
+                    .setTitle("Ativar leitura de tela e esfera flutuante JARVIS")
+                    .setMessage("O TITAN Companion precisa da Acessibilidade para ler o gráfico e exibir a esfera flutuante JARVIS.")
+                    .setPositiveButton("OK") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                    .setNegativeButton("Agora não", null)
+                    .show()
+            }
+            return
+        }
         val missing = missingRuntimePermissions()
         if (missing.isNotEmpty()) {
             if (!launchPermissionPrompted) {
@@ -258,21 +267,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         UltronVoiceService.startIfAllowed(this)
-        maybePromptAccessibilityOnce()
-    }
-
-    private fun maybePromptAccessibilityOnce() {
-        if (isAccessibilityServiceEnabled()) return
-        if (accessibilityDialogShown) return
-        accessibilityDialogShown = true
-        AlertDialog.Builder(this)
-            .setTitle("Ativar leitura de tela e esfera flutuante JARVIS")
-            .setMessage("Para o JARVIS ler a tela e mostrar a esfera flutuante, ative o serviço de acessibilidade do TITAN Companion.")
-            .setPositiveButton("Ativar agora") { _, _ ->
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-            .setNegativeButton("Agora não", null)
-            .show()
+        CompanionStateHolder.notifyChanged()
     }
 
     private fun ensureMicThenListen(pushToTalk: Boolean) {
@@ -298,7 +293,6 @@ class MainActivity : AppCompatActivity() {
                 CompanionStateHolder.voiceDiagnostic = "Microfone sem permissão. A escuta por voz 'Jarvis' não pode começar."
                 CompanionStateHolder.notifyChanged()
             }
-            maybePromptAccessibilityOnce()
         }
     }
 
@@ -315,9 +309,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         restoreOrbIfAllowed()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            UltronVoiceService.startIfAllowed(this)
-        }
+        continuePermissionChain()
     }
 
     override fun onNewIntent(intent: Intent) {

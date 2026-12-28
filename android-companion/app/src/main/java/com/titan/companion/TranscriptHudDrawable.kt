@@ -26,8 +26,8 @@ class TranscriptHudDrawable(private val density: Float) : Drawable() {
         canvas.drawRect(b, fill)
         val inset = thin.strokeWidth
         canvas.drawLine(b.left + inset, b.top + inset, b.right - inset, b.top + inset, thin)
-        canvas.drawLine(b.left + inset, b.top, b.left + inset, b.bottom.toFloat(), thin)
-        canvas.drawLine(b.right - inset, b.top, b.right - inset, b.bottom.toFloat(), thin)
+        canvas.drawLine(b.left + inset, b.top.toFloat(), b.left + inset, b.bottom.toFloat(), thin)
+        canvas.drawLine(b.right - inset, b.top.toFloat(), b.right - inset, b.bottom.toFloat(), thin)
         canvas.drawLine(b.left.toFloat(), b.bottom - thick.strokeWidth / 2f, b.right.toFloat(), b.bottom - thick.strokeWidth / 2f, thick)
     }
 
