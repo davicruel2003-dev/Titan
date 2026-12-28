@@ -57,6 +57,17 @@ def build_shadow_learning_router() -> APIRouter:
         """Status somente leitura da sombra 24/7, padrões anti-perda repetida e auto-otimizador."""
         return await asyncio.to_thread(_engine(request).status)
 
+    @router.get("/api/shadow/loss-learner/status")
+    async def shadow_loss_learner_status(
+        request: Request,
+        limit_recent: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """Status autenticado e somente leitura do motor 24/7 de aprendizado automático de loss."""
+        return await asyncio.to_thread(
+            _engine(request).online_loss_learner_status,
+            limit_recent=limit_recent,
+        )
+
     @router.get("/api/shadow/chart-exhaustion/status")
     async def shadow_chart_exhaustion_status(
         request: Request,

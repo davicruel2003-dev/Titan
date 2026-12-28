@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .chart_exhaustion_shadow import ChartExhaustionShadowTracker
+from .online_loss_learner import OnlineLossLearner, extract_causal_fingerprint
 from .safety import MARTINGALE, REAL_ORDERS
 from .shadow_optimizer import (
     DEFAULT_MAX_CANDIDATES,
@@ -510,7 +511,10 @@ class ShadowLearningEngine:
         self._migrate_schema()
         self._conn.commit()
         self.optimizer = ShadowAutoOptimizer(self._conn, self._lock)
-        self.chart_exhaustion = ChartExhaustionShadowTracker(self._conn, self._lock)
+        self.online_loss_learner = OnlineLossLearner(self._conn, self._lock)
+        self.chart_exhaustion = ChartExhaustionShadowTracker(
+            self._conn, self._lock, online_loss_learner=self.online_loss_learner
+        )
         self.loop_running = False
         self.loop_iterations = 0
         self.last_cycle_ms: int | None = None
@@ -905,6 +909,7 @@ class ShadowLearningEngine:
         symbol, domain, interval = key
         step_ms = _interval_to_ms(interval)
         by_time = {int(c["open_time_ms"]): c for c in candles}
+        by_idx = {int(c["open_time_ms"]): i for i, c in enumerate(candles)}
         pending = self._conn.execute(
             "SELECT * FROM shadow_predictions WHERE symbol=? AND domain=? AND interval=? AND outcome IS NULL",
             key,
@@ -937,6 +942,25 @@ class ShadowLearningEngine:
                     interval=interval,
                     hit=hit,
                     scored_at_ms=now_ms,
+                )
+                b_ms = int(p["basis_open_time_ms"])
+                fp = extract_causal_fingerprint(
+                    candles,
+                    symbol=symbol,
+                    direction=str(p["prediction"]),
+                    basis_idx=by_idx.get(b_ms),
+                )
+                self.online_loss_learner.record_closed_trade(
+                    source="shadow_prediction",
+                    symbol=symbol,
+                    domain=domain,
+                    interval=interval,
+                    direction=str(p["prediction"]),
+                    won=(hit == 1),
+                    basis_open_time_ms=b_ms,
+                    settled_at_ms=now_ms,
+                    fingerprint=fp,
+                    p_up_raw=float(p["score"]) if ("score" in p.keys() and p["score"] is not None) else None,
                 )
         if operar:
             for d in self._conn.execute(
@@ -1503,6 +1527,12 @@ class ShadowLearningEngine:
         """Status detalhado do challenger causal de exaustão gráfica (1m e 15m, somente sombra)."""
         return self.chart_exhaustion.status(limit_recent=limit_recent)
 
+    def online_loss_learner_status(self, *, limit_recent: int = 20) -> dict[str, Any]:
+        """Status somente leitura do motor 24/7 de aprendizado automático de loss em sombra."""
+        from .shadow_modes import get_shadow_scoreboard_epoch
+        epoch_ms, _ = get_shadow_scoreboard_epoch(self.path)
+        return self.online_loss_learner.status(epoch_ms=epoch_ms, limit_recent=limit_recent)
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             operar = self._get_state("operar_enabled", "0") == "1"
@@ -1570,6 +1600,7 @@ class ShadowLearningEngine:
             },
             "normal_prospective_abstention": self._normal_prospective_abstention_report(opt_status),
             "chart_exhaustion_shadow": self.chart_exhaustion.compact_summary(),
+            "online_loss_learner": self.online_loss_learner.compact_summary(),
             "optimizer": opt_status,
             "public_fuel": {
                 "enabled": self.fetch_enabled,
