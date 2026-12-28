@@ -1,0 +1,934 @@
+"""Coletor sombra de microestrutura ao vivo (CVD + OBI + spread) — custo R$ 0.
+
+Somente leitura de APIs públicas gratuitas (Kraken -> Coinbase -> Binance), sem chaves.
+Todas as features são estritamente causais: nada com timestamp > captured_at_ms entra.
+A avaliação é prospectiva e somente sombra: DECISION=AGUARDAR, REAL_ORDERS=0,
+shadow_only=True, synthetic_data=False. Nunca envia ordens.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import sqlite3
+import threading
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+log = logging.getLogger("titan.microstructure_shadow")
+
+DOMAIN = "CRYPTO_SPOT"
+SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT")
+_KRAKEN_PAIR = {"BTCUSDT": "XBTUSD", "ETHUSDT": "ETHUSD", "SOLUSDT": "SOLUSD", "XRPUSDT": "XRPUSD", "ADAUSDT": "ADAUSD"}
+_COINBASE_PRODUCT = {"BTCUSDT": "BTC-USD", "ETHUSDT": "ETH-USD", "SOLUSDT": "SOL-USD", "XRPUSDT": "XRP-USD", "ADAUSDT": "ADA-USD"}
+
+HORIZONS_MIN: tuple[int, ...] = (1, 5, 15)
+PAYOUT_85 = 0.85
+BREAKEVEN_HIT_RATE = 1.0 / (1.0 + PAYOUT_85)  # 0.54054...
+TARGET_PROFITABLE_HIT_RATE = 0.58
+TARGET_MIN_SAMPLES = 30
+GATE_MIN_SAMPLES = 20
+Z95 = 1.959963984540054
+
+OBI_THRESHOLD = 0.20
+AGGRESSOR_THRESHOLD = 0.15
+MAX_SPREAD_BPS = 5.0
+
+COLLECT_INTERVAL_S = 30.0
+HTTP_TIMEOUT_S = 6.0
+CYCLE_BUDGET_S = 25.0
+SCORE_TOLERANCE_MS = 120_000
+PRICE_MAX_STALENESS_MS = 120_000
+
+SHADOW_UP = "SHADOW_UP"
+SHADOW_DOWN = "SHADOW_DOWN"
+SHADOW_ABSTAIN = "SHADOW_ABSTAIN"
+
+HttpGet = Callable[[str], Any]
+
+
+def collector_enabled() -> bool:
+    """Ligado por padrão; desligado em pytest, com TITAN_CONNECT=0 ou TITAN_MICROSTRUCTURE_COLLECTOR=0."""
+    flag = os.environ.get("TITAN_MICROSTRUCTURE_COLLECTOR", "").strip().lower()
+    if flag in {"0", "off", "false", "no"}:
+        return False
+    if os.environ.get("TITAN_CONNECT", "1").strip() == "0":
+        return False
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+    return True
+
+
+def resolve_microstructure_db_path(data_dir: str | Path) -> Path:
+    override = os.environ.get("TITAN_MICROSTRUCTURE_DB", "").strip()
+    if override:
+        return Path(override)
+    shadow = os.environ.get("TITAN_SHADOW_DB", "").strip()
+    if shadow:
+        return Path(shadow)
+    data = Path("/data")
+    if data.is_dir() and os.access(data, os.W_OK):
+        return data / "shadow_learning.db"
+    return Path(data_dir) / "shadow_learning.db"
+
+
+def _default_http_get(url: str) -> Any:
+    req = urllib.request.Request(url, headers={"User-Agent": "TITAN-microstructure-shadow/1.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _f(value: Any) -> float | None:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+# ---------------------------------------------------------------------------
+# Parsers (normalizam para bids/asks [(price, qty, ts_ms|None)] e trades)
+# ---------------------------------------------------------------------------
+
+
+def _levels(raw: Any, ts_index: int | None) -> list[tuple[float, float, int | None]]:
+    out: list[tuple[float, float, int | None]] = []
+    if not isinstance(raw, list):
+        return out
+    for lvl in raw:
+        if not isinstance(lvl, (list, tuple)) or len(lvl) < 2:
+            continue
+        p, q = _f(lvl[0]), _f(lvl[1])
+        if p is None or q is None or p <= 0 or q < 0:
+            continue
+        ts = None
+        if ts_index is not None and len(lvl) > ts_index:
+            t = _f(lvl[ts_index])
+            ts = int(round(t * 1000)) if t is not None else None
+        out.append((p, q, ts))
+    return out
+
+
+def parse_kraken_depth(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict) or payload.get("error"):
+        raise ValueError("KRAKEN_DEPTH_ERROR")
+    books = [v for v in (payload.get("result") or {}).values() if isinstance(v, dict)]
+    if not books:
+        raise ValueError("KRAKEN_DEPTH_EMPTY")
+    return {"bids": _levels(books[0].get("bids"), 2), "asks": _levels(books[0].get("asks"), 2), "source": "KRAKEN_PUBLIC_DEPTH"}
+
+
+def parse_kraken_trades(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict) or payload.get("error"):
+        raise ValueError("KRAKEN_TRADES_ERROR")
+    rows = [v for k, v in (payload.get("result") or {}).items() if k != "last" and isinstance(v, list)]
+    if not rows:
+        raise ValueError("KRAKEN_TRADES_EMPTY")
+    out = []
+    for r in rows[0]:
+        if not isinstance(r, list) or len(r) < 4:
+            continue
+        p, q, t = _f(r[0]), _f(r[1]), _f(r[2])
+        side = str(r[3]).lower()
+        if p is None or q is None or t is None or q < 0 or side not in {"b", "s"}:
+            continue
+        out.append({"price": p, "qty": q, "ts_ms": int(round(t * 1000)), "aggressor": "buy" if side == "b" else "sell"})
+    return out
+
+
+def parse_coinbase_book(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict) or "bids" not in payload or "asks" not in payload:
+        raise ValueError("COINBASE_BOOK_ERROR")
+    return {"bids": _levels(payload.get("bids"), None), "asks": _levels(payload.get("asks"), None), "source": "COINBASE_PUBLIC_BOOK"}
+
+
+def _iso_to_ms(value: Any) -> int | None:
+    try:
+        text = str(value).replace("Z", "+00:00")
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(round(dt.timestamp() * 1000))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_coinbase_trades(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, list):
+        raise ValueError("COINBASE_TRADES_ERROR")
+    out = []
+    for r in payload:
+        if not isinstance(r, dict):
+            continue
+        p, q, t = _f(r.get("price")), _f(r.get("size")), _iso_to_ms(r.get("time"))
+        maker = str(r.get("side", "")).lower()
+        if p is None or q is None or t is None or q < 0 or maker not in {"buy", "sell"}:
+            continue
+        # Coinbase informa o lado do MAKER: maker "sell" => agressor comprador.
+        out.append({"price": p, "qty": q, "ts_ms": t, "aggressor": "buy" if maker == "sell" else "sell"})
+    return out
+
+
+def parse_binance_depth(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict) or "bids" not in payload or "asks" not in payload:
+        raise ValueError("BINANCE_DEPTH_ERROR")
+    return {"bids": _levels(payload.get("bids"), None), "asks": _levels(payload.get("asks"), None), "source": "BINANCE_PUBLIC_DEPTH"}
+
+
+def parse_binance_trades(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, list):
+        raise ValueError("BINANCE_TRADES_ERROR")
+    out = []
+    for r in payload:
+        if not isinstance(r, dict):
+            continue
+        p, q, t = _f(r.get("price")), _f(r.get("qty")), _f(r.get("time"))
+        if p is None or q is None or t is None or q < 0:
+            continue
+        buyer_maker = bool(r.get("isBuyerMaker"))
+        out.append({"price": p, "qty": q, "ts_ms": int(t), "aggressor": "sell" if buyer_maker else "buy"})
+    return out
+
+
+def _sources(symbol: str):
+    kp, cp = _KRAKEN_PAIR[symbol], _COINBASE_PRODUCT[symbol]
+    return (
+        ("kraken", f"https://api.kraken.com/0/public/Depth?pair={kp}&count=10", parse_kraken_depth,
+         f"https://api.kraken.com/0/public/Trades?pair={kp}", parse_kraken_trades),
+        ("coinbase", f"https://api.exchange.coinbase.com/products/{cp}/book?level=2", parse_coinbase_book,
+         f"https://api.exchange.coinbase.com/products/{cp}/trades?limit=1000", parse_coinbase_trades),
+        ("binance", f"https://data-api.binance.vision/api/v3/depth?symbol={symbol}&limit=10", parse_binance_depth,
+         f"https://data-api.binance.vision/api/v3/trades?symbol={symbol}&limit=1000", parse_binance_trades),
+    )
+
+
+def fetch_public_microstructure(symbol: str, *, http_get: HttpGet | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], str, list[dict[str, str]]]:
+    """Livro + trades públicos reais com failover Kraken -> Coinbase -> Binance (mesma fonte para ambos)."""
+    if symbol not in SYMBOLS:
+        raise ValueError("SYMBOL_NOT_IN_PUBLIC_SPOT_UNIVERSE")
+    getter = http_get or _default_http_get
+    errors: list[dict[str, str]] = []
+    for name, book_url, book_parser, trades_url, trades_parser in _sources(symbol):
+        try:
+            book = book_parser(getter(book_url))
+            trades = trades_parser(getter(trades_url))
+            if not book["bids"] or not book["asks"]:
+                raise ValueError("EMPTY_BOOK")
+            return book, trades, name, errors
+        except Exception as exc:  # isolamento: tenta a próxima fonte pública
+            errors.append({"source": name, "error": type(exc).__name__ + ": " + str(exc)[:120]})
+    raise RuntimeError("ALL_PUBLIC_SOURCES_FAILED " + json.dumps(errors))
+
+
+# ---------------------------------------------------------------------------
+# Features causais
+# ---------------------------------------------------------------------------
+
+
+def _causal_levels(levels: list[tuple[float, float, int | None]], captured_at_ms: int, *, reverse: bool) -> list[tuple[float, float]]:
+    kept = [(p, q) for p, q, ts in levels if ts is None or ts <= captured_at_ms]
+    kept.sort(key=lambda x: x[0], reverse=reverse)
+    return kept
+
+
+def _imbalance(bids: list[tuple[float, float]], asks: list[tuple[float, float]], n: int, weighted: bool) -> float | None:
+    b = bids[:n]
+    a = asks[:n]
+    if not b or not a:
+        return None
+    if weighted:
+        bq = sum(q / (i + 1) for i, (_, q) in enumerate(b))
+        aq = sum(q / (i + 1) for i, (_, q) in enumerate(a))
+    else:
+        bq = sum(q for _, q in b)
+        aq = sum(q for _, q in a)
+    tot = bq + aq
+    if tot <= 0:
+        return 0.0
+    return (bq - aq) / tot
+
+
+def book_features(book: dict[str, Any], captured_at_ms: int) -> dict[str, float | None]:
+    bids = _causal_levels(book.get("bids") or [], captured_at_ms, reverse=True)
+    asks = _causal_levels(book.get("asks") or [], captured_at_ms, reverse=False)
+    out: dict[str, float | None] = {
+        "mid_price": None, "best_bid": None, "best_ask": None, "spread_bps": None,
+        "obi_l1": None, "obi_l5": None, "obi_l10": None, "microprice_offset_bps": None,
+    }
+    if not bids or not asks:
+        return out
+    bid1, bq1 = bids[0]
+    ask1, aq1 = asks[0]
+    if ask1 < bid1:
+        return out  # livro cruzado: descarta
+    mid = (bid1 + ask1) / 2.0
+    out["best_bid"], out["best_ask"], out["mid_price"] = bid1, ask1, mid
+    out["spread_bps"] = (ask1 - bid1) / mid * 10000.0
+    out["obi_l1"] = _imbalance(bids, asks, 1, weighted=False)
+    out["obi_l5"] = _imbalance(bids, asks, 5, weighted=True)
+    out["obi_l10"] = _imbalance(bids, asks, 10, weighted=True)
+    if bq1 + aq1 > 0:
+        micro = (ask1 * bq1 + bid1 * aq1) / (bq1 + aq1)
+        out["microprice_offset_bps"] = (micro - mid) / mid * 10000.0
+    else:
+        out["microprice_offset_bps"] = 0.0
+    return out
+
+
+def trade_flow_features(trades: list[dict[str, Any]], captured_at_ms: int) -> dict[str, float | int | None]:
+    out: dict[str, float | int | None] = {}
+    causal = [t for t in trades if int(t["ts_ms"]) <= captured_at_ms]
+    for window_s in (60, 300):
+        lo = captured_at_ms - window_s * 1000
+        sel = [t for t in causal if int(t["ts_ms"]) >= lo]
+        buy = sum(float(t["qty"]) for t in sel if t["aggressor"] == "buy")
+        sell = sum(float(t["qty"]) for t in sel if t["aggressor"] == "sell")
+        out[f"cvd_{window_s}s"] = buy - sell
+        out[f"aggressor_imbalance_{window_s}s"] = (buy - sell) / (buy + sell) if (buy + sell) > 0 else 0.0
+        out[f"trades_{window_s}s"] = len(sel)
+    out["trade_intensity_60s"] = float(out["trades_60s"] or 0) / 60.0
+    # Cobertura: o trade mais antigo recebido; se for posterior a captured-300s a janela de 300s pode estar truncada.
+    out["trades_oldest_ts_ms"] = min((int(t["ts_ms"]) for t in trades), default=None)
+    return out
+
+
+def compute_features(book: dict[str, Any], trades: list[dict[str, Any]], captured_at_ms: int) -> dict[str, Any]:
+    feats: dict[str, Any] = {}
+    feats.update(book_features(book, captured_at_ms))
+    feats.update(trade_flow_features(trades, captured_at_ms))
+    return feats
+
+
+def aligned_signal(
+    feats: dict[str, Any],
+    *,
+    obi_threshold: float = OBI_THRESHOLD,
+    aggressor_threshold: float = AGGRESSOR_THRESHOLD,
+    max_spread_bps: float = MAX_SPREAD_BPS,
+) -> str:
+    """obi_cvd_aligned: SHADOW_UP se OBI e fluxo agressor ambos positivos e fortes com spread apertado."""
+    obi = feats.get("obi_l5")
+    agg = feats.get("aggressor_imbalance_60s")
+    spread = feats.get("spread_bps")
+    if obi is None or agg is None or spread is None or feats.get("mid_price") is None:
+        return SHADOW_ABSTAIN
+    if spread > max_spread_bps or spread < 0:
+        return SHADOW_ABSTAIN
+    if obi >= obi_threshold and agg >= aggressor_threshold:
+        return SHADOW_UP
+    if obi <= -obi_threshold and agg <= -aggressor_threshold:
+        return SHADOW_DOWN
+    return SHADOW_ABSTAIN
+
+
+def direction_of(signal: str) -> str | None:
+    if signal == SHADOW_UP:
+        return "CALL"
+    if signal == SHADOW_DOWN:
+        return "PUT"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Estatística
+# ---------------------------------------------------------------------------
+
+
+def wilson_bounds_95(hits: int, n: int, z: float = Z95) -> tuple[float | None, float | None]:
+    if n <= 0:
+        return None, None
+    p = hits / n
+    denom = 1.0 + z * z / n
+    center = p + z * z / (2.0 * n)
+    margin = z * math.sqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n))
+    return max(0.0, (center - margin) / denom), min(1.0, (center + margin) / denom)
+
+
+def metric_block(hits: int, losses: int, ties: int = 0) -> dict[str, Any]:
+    n = hits + losses
+    rate = hits / n if n else None
+    lcb, ucb = wilson_bounds_95(hits, n)
+    return {
+        "hits": hits,
+        "losses": losses,
+        "ties": ties,
+        "total": n,
+        "hit_rate": None if rate is None else round(rate, 6),
+        "wilson_lcb_95": None if lcb is None else round(lcb, 6),
+        "wilson_ucb_95": None if ucb is None else round(ucb, 6),
+        "ev_at_85_payout": None if rate is None else round(rate * PAYOUT_85 - (1.0 - rate), 6),
+        "breakeven_hit_rate": round(BREAKEVEN_HIT_RATE, 6),
+        "target_profitable_hit_rate": TARGET_PROFITABLE_HIT_RATE,
+        "meets_breakeven": bool(lcb is not None and lcb >= BREAKEVEN_HIT_RATE),
+        "meets_58_target": bool(rate is not None and rate >= TARGET_PROFITABLE_HIT_RATE and n >= TARGET_MIN_SAMPLES),
+    }
+
+
+def direction_gate_state(call: dict[str, Any], put: dict[str, Any]) -> dict[str, Any]:
+    """Gate direcional independente: suprime só a direção comprovadamente fraca ao vivo.
+
+    Uma direção é suprimida quando tem n >= GATE_MIN_SAMPLES e seu Wilson UCB 95% fica
+    abaixo do breakeven de 85% (não consegue ser lucrativa nem no melhor caso plausível).
+    """
+    out: dict[str, Any] = {}
+    for name, m in (("CALL", call), ("PUT", put)):
+        n = int(m.get("total") or 0)
+        ucb = m.get("wilson_ucb_95")
+        suppressed = bool(n >= GATE_MIN_SAMPLES and ucb is not None and ucb < BREAKEVEN_HIT_RATE)
+        out[name] = {
+            "released": not suppressed,
+            "reason": "SUPPRESSED_UCB_BELOW_BREAKEVEN" if suppressed else ("COLLECTING_EVIDENCE" if n < GATE_MIN_SAMPLES else "NOT_PROVEN_WEAK"),
+            "n": n,
+            "hit_rate": m.get("hit_rate"),
+            "meets_58_target": m.get("meets_58_target"),
+        }
+    return out
+
+
+def apply_direction_gate(signal: str, gates: dict[str, Any]) -> str:
+    d = direction_of(signal)
+    if d is None:
+        return SHADOW_ABSTAIN
+    return signal if gates.get(d, {}).get("released", True) else SHADOW_ABSTAIN
+
+
+CONFLUENCE_FACTOR_NAMES: tuple[str, ...] = (
+    "obi_l1", "obi_l5", "aggressor_imbalance_60s", "aggressor_imbalance_300s", "tight_spread", "microprice_offset_bps",
+)
+
+
+def confluence_priority(feats: dict[str, Any], raw_signal: str) -> dict[str, Any]:
+    """Confluência multifator estritamente causal (usa só features do snapshot em captured_at_ms).
+
+    Conta, para CALL e para PUT separadamente, quantos dos 6 fatores apontam naquela direção:
+    obi_l1, obi_l5, aggressor_imbalance_60s, aggressor_imbalance_300s e microprice_offset_bps com o
+    sinal da direção, mais spread_bps apertado (<= MAX_SPREAD_BPS), que vale para ambas.
+    priority = HIGH se os 6 fatores alinham numa direção e o sinal bruto concorda (ou abstém);
+    NORMAL se há sinal direcional sem confluência total; NONE se não há sinal direcional.
+    Não atribui probabilidade: a taxa de acerto é medida empiricamente na avaliação prospectiva.
+    """
+    spread = feats.get("spread_bps")
+    tight = spread is not None and 0 <= float(spread) <= MAX_SPREAD_BPS
+
+    def _count(sign: float) -> tuple[int, list[str]]:
+        aligned: list[str] = []
+        for name in ("obi_l1", "obi_l5", "aggressor_imbalance_60s", "aggressor_imbalance_300s", "microprice_offset_bps"):
+            v = feats.get(name)
+            if v is not None and sign * float(v) > 0:
+                aligned.append(name)
+        if tight:
+            aligned.append("tight_spread")
+        return len(aligned), aligned
+
+    call_n, call_f = _count(1.0)
+    put_n, put_f = _count(-1.0)
+    if call_n > put_n:
+        direction, n, factors = "CALL", call_n, call_f
+    elif put_n > call_n:
+        direction, n, factors = "PUT", put_n, put_f
+    else:
+        direction, n, factors = None, call_n, []
+    raw_dir = direction_of(raw_signal)
+    if n == len(CONFLUENCE_FACTOR_NAMES) and direction is not None and (raw_dir is None or raw_dir == direction):
+        priority = "HIGH"
+    elif raw_dir is not None:
+        priority = "NORMAL"
+    else:
+        priority = "NONE"
+    if priority == "HIGH":
+        signal = SHADOW_UP if direction == "CALL" else SHADOW_DOWN
+    elif priority == "NORMAL":
+        signal = raw_signal
+    else:
+        signal = SHADOW_ABSTAIN
+    return {
+        "confluence_factors": n,
+        "confluence_score": round(n / len(CONFLUENCE_FACTOR_NAMES), 6),
+        "confluence_direction": direction,
+        "confluence_call_factors": call_n,
+        "confluence_put_factors": put_n,
+        "confluence_aligned": factors,
+        "priority": priority,
+        "priority_signal": signal,
+    }
+
+
+SNIPER_TARGET_DAILY_CADENCE = 24
+SNIPER_MIN_SAMPLES = 30
+
+
+def sniper_signal(conf: dict[str, Any]) -> str:
+    """SNIPER: só dispara com confluência total (priority HIGH); caso contrário abstém, sem forçar volume."""
+    if conf.get("priority") != "HIGH":
+        return SHADOW_ABSTAIN
+    sig = conf.get("priority_signal")
+    return sig if sig in (SHADOW_UP, SHADOW_DOWN) else SHADOW_ABSTAIN
+
+
+def sniper_release_gate(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Gate sombra >= 58%: exige amostra suficiente e limite inferior de Wilson 95% >= 58% (critério estrito).
+
+    Reporta também o critério mais frouxo (estimativa pontual >= 58%) apenas como informação.
+    """
+    n = int(metrics.get("total") or 0)
+    rate = metrics.get("hit_rate")
+    lcb = metrics.get("wilson_lcb_95")
+    enough = n >= SNIPER_MIN_SAMPLES
+    strict = bool(enough and lcb is not None and lcb >= TARGET_PROFITABLE_HIT_RATE)
+    point = bool(enough and rate is not None and rate >= TARGET_PROFITABLE_HIT_RATE)
+    if not enough:
+        reason = "INSUFFICIENT_SAMPLE"
+    elif strict:
+        reason = "WILSON_LCB_AT_OR_ABOVE_58"
+    elif point:
+        reason = "POINT_ESTIMATE_ABOVE_58_BUT_LCB_BELOW"
+    else:
+        reason = "BELOW_58_TARGET"
+    return {
+        "sniper_release_allowed": strict,
+        "reason": reason,
+        "n": n,
+        "hit_rate": rate,
+        "wilson_lcb_95": lcb,
+        "min_samples": SNIPER_MIN_SAMPLES,
+        "target": TARGET_PROFITABLE_HIT_RATE,
+        "point_estimate_meets_58_with_min_samples": point,
+        "criterion": "wilson_lcb_95 >= 0.58 and n >= 30",
+        "shadow_only": True,
+        "DECISION": "AGUARDAR",
+        "REAL_ORDERS": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Persistência + avaliação prospectiva
+# ---------------------------------------------------------------------------
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS microstructure_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  domain TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  captured_at_ms INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  mid_price REAL NOT NULL,
+  best_bid REAL, best_ask REAL,
+  spread_bps REAL,
+  obi_l1 REAL, obi_l5 REAL, obi_l10 REAL,
+  microprice_offset_bps REAL,
+  cvd_60s REAL, aggressor_imbalance_60s REAL,
+  cvd_300s REAL, aggressor_imbalance_300s REAL,
+  trade_intensity_60s REAL,
+  trades_60s INTEGER, trades_300s INTEGER,
+  raw_signal TEXT NOT NULL,
+  gated_signal TEXT NOT NULL,
+  confluence_factors INTEGER NOT NULL DEFAULT 0,
+  confluence_score REAL NOT NULL DEFAULT 0,
+  confluence_direction TEXT,
+  priority TEXT NOT NULL DEFAULT 'NONE',
+  priority_signal TEXT NOT NULL DEFAULT 'SHADOW_ABSTAIN',
+  sniper_signal TEXT NOT NULL DEFAULT 'SHADOW_ABSTAIN',
+  synthetic_data INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (symbol, captured_at_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_micro_snap_symbol_time ON microstructure_snapshots (symbol, captured_at_ms);
+CREATE TABLE IF NOT EXISTS microstructure_outcomes (
+  snapshot_id INTEGER NOT NULL,
+  horizon_min INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  target_ms INTEGER NOT NULL,
+  entry_price REAL NOT NULL,
+  exit_price REAL NOT NULL,
+  exit_price_source TEXT NOT NULL,
+  exit_price_ts_ms INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  raw_signal TEXT NOT NULL,
+  gated_signal TEXT NOT NULL,
+  raw_hit INTEGER,
+  gated_hit INTEGER,
+  scored_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (snapshot_id, horizon_min)
+);
+"""
+
+_SNAP_COLS = (
+    "mid_price", "best_bid", "best_ask", "spread_bps", "obi_l1", "obi_l5", "obi_l10", "microprice_offset_bps",
+    "cvd_60s", "aggressor_imbalance_60s", "cvd_300s", "aggressor_imbalance_300s", "trade_intensity_60s",
+    "trades_60s", "trades_300s",
+)
+
+
+class MicrostructureShadowCollector:
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        http_get: HttpGet | None = None,
+        enabled: bool | None = None,
+        symbols: tuple[str, ...] = SYMBOLS,
+    ) -> None:
+        self.path = Path(db_path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.http_get = http_get
+        self.enabled = collector_enabled() if enabled is None else bool(enabled)
+        self.symbols = tuple(symbols)
+        self._lock = threading.RLock()
+        self._closed = False
+        self._conn = sqlite3.connect(self.path, check_same_thread=False, timeout=5.0)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+        self.loop_running = False
+        self.loop_iterations = 0
+        self.cycles = 0
+        self.last_cycle_ms: int | None = None
+        self.last_cycle_duration_s: float | None = None
+        self.last_error: str | None = None
+        self.source_errors: dict[str, list[dict[str, str]]] = {}
+        self.snapshots_written = 0
+
+    def close(self) -> None:
+        self._closed = True
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    # -- coleta -------------------------------------------------------------
+    def record_snapshot(
+        self,
+        symbol: str,
+        book: dict[str, Any],
+        trades: list[dict[str, Any]],
+        captured_at_ms: int,
+        source: str,
+    ) -> dict[str, Any] | None:
+        feats = compute_features(book, trades, int(captured_at_ms))
+        if feats.get("mid_price") is None:
+            return None
+        raw = aligned_signal(feats)
+        conf = confluence_priority(feats, raw)
+        with self._lock:
+            gates = self._gates_as_of(int(captured_at_ms))
+            gated = apply_direction_gate(raw, gates)
+            if direction_of(conf["priority_signal"]) and apply_direction_gate(conf["priority_signal"], gates) == SHADOW_ABSTAIN:
+                conf = {**conf, "priority_signal": SHADOW_ABSTAIN}
+            sniper = sniper_signal(conf)
+            cols = ", ".join(_SNAP_COLS)
+            marks = ", ".join("?" for _ in _SNAP_COLS)
+            cur = self._conn.execute(
+                f"INSERT OR IGNORE INTO microstructure_snapshots (domain, symbol, captured_at_ms, source, {cols}, raw_signal, gated_signal, confluence_factors, confluence_score, confluence_direction, priority, priority_signal, sniper_signal, synthetic_data) "
+                f"VALUES (?, ?, ?, ?, {marks}, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (DOMAIN, symbol, int(captured_at_ms), source, *[feats.get(c) for c in _SNAP_COLS], raw, gated,
+                 conf["confluence_factors"], conf["confluence_score"], conf["confluence_direction"], conf["priority"], conf["priority_signal"], sniper),
+            )
+            self._conn.commit()
+            if cur.rowcount:
+                self.snapshots_written += 1
+        return {**feats, "symbol": symbol, "captured_at_ms": int(captured_at_ms), "source": source, "raw_signal": raw, "gated_signal": gated, **conf, "sniper_signal": sniper}
+
+    def collect_once(self, now_ms: int | None = None) -> dict[str, Any]:
+        started = time.monotonic()
+        report: dict[str, Any] = {"symbols": {}, "errors": {}}
+        for sym in self.symbols:
+            if time.monotonic() - started > CYCLE_BUDGET_S:
+                report["errors"][sym] = "CYCLE_BUDGET_EXCEEDED"
+                continue
+            try:
+                book, trades, source, errs = fetch_public_microstructure(sym, http_get=self.http_get)
+                captured = int(time.time() * 1000) if now_ms is None else int(now_ms)
+                snap = self.record_snapshot(sym, book, trades, captured, source.upper())
+                self.source_errors[sym] = errs
+                report["symbols"][sym] = None if snap is None else {"source": source, "raw_signal": snap["raw_signal"], "gated_signal": snap["gated_signal"]}
+            except Exception as exc:
+                report["errors"][sym] = type(exc).__name__ + ": " + str(exc)[:160]
+        return report
+
+    # -- preços reais para avaliação ---------------------------------------
+    def _has_shadow_candles(self) -> bool:
+        row = self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadow_candles'").fetchone()
+        return row is not None
+
+    def _real_price_at(self, symbol: str, target_ms: int) -> tuple[float, str, int] | None:
+        """Último preço real conhecido em target_ms (estritamente já ocorrido até target_ms)."""
+        if self._has_shadow_candles():
+            row = self._conn.execute(
+                "SELECT close, open_time_ms FROM shadow_candles WHERE symbol=? AND domain=? AND interval='1m' "
+                "AND open_time_ms + 60000 <= ? AND open_time_ms + 60000 >= ? ORDER BY open_time_ms DESC LIMIT 1",
+                (symbol, DOMAIN, target_ms, target_ms - PRICE_MAX_STALENESS_MS),
+            ).fetchone()
+            if row is not None:
+                return float(row["close"]), "SHADOW_CANDLES_1M_CLOSE", int(row["open_time_ms"]) + 60000
+        row = self._conn.execute(
+            "SELECT mid_price, captured_at_ms FROM microstructure_snapshots WHERE symbol=? AND captured_at_ms <= ? "
+            "AND captured_at_ms >= ? ORDER BY captured_at_ms DESC LIMIT 1",
+            (symbol, target_ms, target_ms - PRICE_MAX_STALENESS_MS),
+        ).fetchone()
+        if row is not None:
+            return float(row["mid_price"]), "MICROSTRUCTURE_MID", int(row["captured_at_ms"])
+        return None
+
+    def score_pending(self, now_ms: int | None = None) -> int:
+        now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        scored = 0
+        with self._lock:
+            for h in HORIZONS_MIN:
+                h_ms = h * 60_000
+                rows = self._conn.execute(
+                    "SELECT s.* FROM microstructure_snapshots s LEFT JOIN microstructure_outcomes o "
+                    "ON o.snapshot_id = s.id AND o.horizon_min = ? WHERE o.snapshot_id IS NULL AND s.captured_at_ms + ? <= ? "
+                    "ORDER BY s.captured_at_ms ASC LIMIT 2000",
+                    (h, h_ms, now),
+                ).fetchall()
+                for s in rows:
+                    target = int(s["captured_at_ms"]) + h_ms
+                    px = self._real_price_at(s["symbol"], target)
+                    if px is None:
+                        if now - target > 6 * 3_600_000:
+                            # sem preço real disponível: marca indisponível para não reprocessar para sempre
+                            self._conn.execute(
+                                "INSERT OR IGNORE INTO microstructure_outcomes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
+                                (s["id"], h, s["symbol"], target, s["mid_price"], s["mid_price"], "UNAVAILABLE", target, "UNAVAILABLE", s["raw_signal"], s["gated_signal"], now),
+                            )
+                        continue
+                    exit_price, src, ts = px
+                    entry = float(s["mid_price"])
+                    outcome = "UP" if exit_price > entry else ("DOWN" if exit_price < entry else "TIE")
+
+                    def _hit(sig: str) -> int | None:
+                        if sig == SHADOW_UP:
+                            return 1 if outcome == "UP" else 0
+                        if sig == SHADOW_DOWN:
+                            return 1 if outcome == "DOWN" else 0
+                        return None
+
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO microstructure_outcomes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (s["id"], h, s["symbol"], target, entry, exit_price, src, ts, outcome, s["raw_signal"], s["gated_signal"], _hit(s["raw_signal"]), _hit(s["gated_signal"]), now),
+                    )
+                    scored += 1
+            self._conn.commit()
+        return scored
+
+    # -- métricas -----------------------------------------------------------
+    def _counts(self, where: str, params: tuple[Any, ...], signal_col: str, hit_col: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            f"SELECT SUM(CASE WHEN {hit_col}=1 THEN 1 ELSE 0 END) AS h, SUM(CASE WHEN {hit_col}=0 AND outcome<>'TIE' THEN 1 ELSE 0 END) AS l, "
+            f"SUM(CASE WHEN {hit_col}=0 AND outcome='TIE' THEN 1 ELSE 0 END) AS t FROM microstructure_outcomes "
+            f"WHERE outcome <> 'UNAVAILABLE' AND {signal_col} <> 'SHADOW_ABSTAIN' {where}",
+            params,
+        ).fetchone()
+        return metric_block(int(row["h"] or 0), int(row["l"] or 0), int(row["t"] or 0))
+
+    def _direction_metrics(self, signal_col: str, hit_col: str, where: str = "", params: tuple[Any, ...] = (), as_of_ms: int | None = None) -> dict[str, Any]:
+        extra = where
+        p = list(params)
+        if as_of_ms is not None:
+            extra += " AND scored_at_ms <= ? AND target_ms <= ?"
+            p += [as_of_ms, as_of_ms]
+        call = self._counts(extra + f" AND {signal_col}='SHADOW_UP'", tuple(p), signal_col, hit_col)
+        put = self._counts(extra + f" AND {signal_col}='SHADOW_DOWN'", tuple(p), signal_col, hit_col)
+        overall = self._counts(extra, tuple(p), signal_col, hit_col)
+        return {"overall": overall, "CALL": call, "PUT": put}
+
+    def _gates_as_of(self, captured_at_ms: int) -> dict[str, Any]:
+        m = self._direction_metrics("raw_signal", "raw_hit", as_of_ms=captured_at_ms)
+        return direction_gate_state(m["CALL"], m["PUT"])
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            counts = {r["symbol"]: int(r["n"]) for r in self._conn.execute("SELECT symbol, COUNT(*) AS n FROM microstructure_snapshots GROUP BY symbol")}
+            latest: dict[str, Any] = {}
+            for sym in self.symbols:
+                r = self._conn.execute("SELECT * FROM microstructure_snapshots WHERE symbol=? ORDER BY captured_at_ms DESC LIMIT 1", (sym,)).fetchone()
+                if r is None:
+                    continue
+                latest[sym] = {k: r[k] for k in ("captured_at_ms", "source", "mid_price", "spread_bps", "obi_l1", "obi_l5", "obi_l10", "microprice_offset_bps", "cvd_60s", "aggressor_imbalance_60s", "cvd_300s", "aggressor_imbalance_300s", "trade_intensity_60s", "raw_signal", "gated_signal", "confluence_factors", "confluence_score", "confluence_direction", "priority")}
+            total = int(self._conn.execute("SELECT COUNT(*) FROM microstructure_snapshots").fetchone()[0])
+            synthetic = int(self._conn.execute("SELECT COUNT(*) FROM microstructure_snapshots WHERE synthetic_data<>0").fetchone()[0])
+            evaluation: dict[str, Any] = {}
+            for h in HORIZONS_MIN:
+                w = " AND horizon_min=?"
+                raw = self._direction_metrics("raw_signal", "raw_hit", w, (h,))
+                gated = self._direction_metrics("gated_signal", "gated_hit", w, (h,))
+                by_symbol = {}
+                for sym in self.symbols:
+                    by_symbol[sym] = self._direction_metrics("raw_signal", "raw_hit", w + " AND symbol=?", (h, sym))
+                evaluation[f"{h}m"] = {"raw_obi_cvd_aligned": raw, "gated": gated, "by_symbol_raw": by_symbol}
+            priority_eval: dict[str, Any] = {}
+            for h in HORIZONS_MIN:
+                block: dict[str, Any] = {}
+                for pr in ("HIGH", "NORMAL"):
+                    sub: dict[str, Any] = {}
+                    for d, sig in (("CALL", SHADOW_UP), ("PUT", SHADOW_DOWN)):
+                        row = self._conn.execute(
+                            "SELECT SUM(CASE WHEN o.outcome=? THEN 1 ELSE 0 END) AS h, SUM(CASE WHEN o.outcome NOT IN (?, 'TIE') THEN 1 ELSE 0 END) AS l, "
+                            "SUM(CASE WHEN o.outcome='TIE' THEN 1 ELSE 0 END) AS t FROM microstructure_outcomes o "
+                            "JOIN microstructure_snapshots s ON s.id = o.snapshot_id "
+                            "WHERE o.horizon_min=? AND o.outcome <> 'UNAVAILABLE' AND s.priority=? AND s.priority_signal=?",
+                            ("UP" if d == "CALL" else "DOWN", "UP" if d == "CALL" else "DOWN", h, pr, sig),
+                        ).fetchone()
+                        sub[d] = metric_block(int(row["h"] or 0), int(row["l"] or 0), int(row["t"] or 0))
+                    sub["overall"] = metric_block(
+                        sub["CALL"]["hits"] + sub["PUT"]["hits"],
+                        sub["CALL"]["losses"] + sub["PUT"]["losses"],
+                        sub["CALL"]["ties"] + sub["PUT"]["ties"],
+                    )
+                    block[pr] = sub
+                priority_eval[f"{h}m"] = block
+            sniper_eval: dict[str, Any] = {}
+            for h in HORIZONS_MIN:
+                sub = {}
+                for d, sig in (("CALL", SHADOW_UP), ("PUT", SHADOW_DOWN)):
+                    win = "UP" if d == "CALL" else "DOWN"
+                    row = self._conn.execute(
+                        "SELECT SUM(CASE WHEN o.outcome=? THEN 1 ELSE 0 END) AS h, SUM(CASE WHEN o.outcome NOT IN (?, 'TIE') THEN 1 ELSE 0 END) AS l, "
+                        "SUM(CASE WHEN o.outcome='TIE' THEN 1 ELSE 0 END) AS t FROM microstructure_outcomes o "
+                        "JOIN microstructure_snapshots s ON s.id = o.snapshot_id "
+                        "WHERE o.horizon_min=? AND o.outcome <> 'UNAVAILABLE' AND s.sniper_signal=?",
+                        (win, win, h, sig),
+                    ).fetchone()
+                    sub[d] = metric_block(int(row["h"] or 0), int(row["l"] or 0), int(row["t"] or 0))
+                sub["overall"] = metric_block(
+                    sub["CALL"]["hits"] + sub["PUT"]["hits"], sub["CALL"]["losses"] + sub["PUT"]["losses"], sub["CALL"]["ties"] + sub["PUT"]["ties"]
+                )
+                sub["release_gate"] = {k: sniper_release_gate(sub[k]) for k in ("overall", "CALL", "PUT")}
+                sniper_eval[f"{h}m"] = sub
+            ref_ms = self._conn.execute("SELECT MAX(captured_at_ms) FROM microstructure_snapshots").fetchone()[0]
+            sniper_24h = 0
+            sniper_total = int(self._conn.execute("SELECT COUNT(*) FROM microstructure_snapshots WHERE sniper_signal <> 'SHADOW_ABSTAIN'").fetchone()[0])
+            if ref_ms is not None:
+                sniper_24h = int(self._conn.execute(
+                    "SELECT COUNT(*) FROM microstructure_snapshots WHERE sniper_signal <> 'SHADOW_ABSTAIN' AND captured_at_ms > ? AND captured_at_ms <= ?",
+                    (int(ref_ms) - 86_400_000, int(ref_ms)),
+                ).fetchone()[0])
+            last_sniper = self._conn.execute(
+                "SELECT symbol, captured_at_ms, sniper_signal FROM microstructure_snapshots WHERE sniper_signal <> 'SHADOW_ABSTAIN' ORDER BY captured_at_ms DESC LIMIT 1"
+            ).fetchone()
+            priority_counts = {r["priority"]: int(r["n"]) for r in self._conn.execute("SELECT priority, COUNT(*) AS n FROM microstructure_snapshots GROUP BY priority")}
+            all_raw = self._direction_metrics("raw_signal", "raw_hit")
+            gates_now = direction_gate_state(all_raw["CALL"], all_raw["PUT"])
+            pending = int(self._conn.execute(
+                "SELECT COUNT(*) FROM microstructure_snapshots s WHERE (SELECT COUNT(*) FROM microstructure_outcomes o WHERE o.snapshot_id=s.id) < ?",
+                (len(HORIZONS_MIN),),
+            ).fetchone()[0])
+            price_sources = {r["exit_price_source"]: int(r["n"]) for r in self._conn.execute("SELECT exit_price_source, COUNT(*) AS n FROM microstructure_outcomes GROUP BY exit_price_source")}
+        return {
+            "module": "microstructure_shadow",
+            "collector": {
+                "enabled": self.enabled,
+                "loop_running": self.loop_running,
+                "loop_iterations": self.loop_iterations,
+                "cycles": self.cycles,
+                "last_cycle_ms": self.last_cycle_ms,
+                "last_cycle_duration_s": self.last_cycle_duration_s,
+                "last_error": self.last_error,
+                "interval_s": COLLECT_INTERVAL_S,
+                "sources": ["kraken", "coinbase", "binance"],
+                "source_errors": self.source_errors,
+                "db_path": str(self.path),
+            },
+            "snapshots_total": total,
+            "snapshots_by_symbol": {s: counts.get(s, 0) for s in self.symbols},
+            "latest_by_symbol": latest,
+            "signal": {
+                "name": "obi_cvd_aligned",
+                "obi_threshold": OBI_THRESHOLD,
+                "aggressor_threshold": AGGRESSOR_THRESHOLD,
+                "max_spread_bps": MAX_SPREAD_BPS,
+            },
+            "evaluation": evaluation,
+            "by_direction_all_horizons_raw": {"CALL": all_raw["CALL"], "PUT": all_raw["PUT"], "overall": all_raw["overall"]},
+            "direction_gates": gates_now,
+            "confluence": {
+                "factors": list(CONFLUENCE_FACTOR_NAMES),
+                "priority_rule": "HIGH = todos os 6 fatores alinhados na mesma direção; NORMAL = sinal direcional sem confluência total; NONE = sem sinal direcional",
+                "snapshots_by_priority": {k: priority_counts.get(k, 0) for k in ("HIGH", "NORMAL", "NONE")},
+                "empirical_hit_rate_by_priority": priority_eval,
+                "note": "Taxas empíricas prospectivas medidas em preços reais posteriores; nenhuma probabilidade é atribuída a priori.",
+            },
+            "modes": ["NORMAL", "SNIPER"],
+            "sniper_mode": {
+                "mandatory_filter": "priority == HIGH (obi_l1, obi_l5, aggressor_imbalance_60s, aggressor_imbalance_300s, spread_bps apertado e microprice_offset_bps todos alinhados na mesma direção)",
+                "quality_over_volume": True,
+                "forces_trade_for_volume": False,
+                "target_daily_cadence": SNIPER_TARGET_DAILY_CADENCE,
+                "observed_signals_per_24h": sniper_24h,
+                "signals_total": sniper_total,
+                "cadence_reference_ms": ref_ms,
+                "last_signal": None if last_sniper is None else dict(last_sniper),
+                "empirical_hit_rate": sniper_eval,
+                "release_gate_by_horizon": {h: sniper_eval[h]["release_gate"]["overall"] for h in sniper_eval},
+                "sniper_release_allowed": any(sniper_eval[h]["release_gate"]["overall"]["sniper_release_allowed"] for h in sniper_eval),
+                "shadow_only": True,
+                "DECISION": "AGUARDAR",
+                "REAL_ORDERS": 0,
+                "cost": "R$ 0",
+            },
+            "pending_snapshots": pending,
+            "exit_price_sources": price_sources,
+            "target_profitable_hit_rate": TARGET_PROFITABLE_HIT_RATE,
+            "breakeven_hit_rate": round(BREAKEVEN_HIT_RATE, 6),
+            "payout": PAYOUT_85,
+            "synthetic_rows": synthetic,
+            "synthetic_data": False,
+            "shadow_only": True,
+            "DECISION": "AGUARDAR",
+            "REAL_ORDERS": 0,
+            "cost": "R$ 0",
+        }
+
+    def snapshots(self, limit: int = 50, symbol: str | None = None) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            if symbol:
+                rows = self._conn.execute("SELECT * FROM microstructure_snapshots WHERE symbol=? ORDER BY captured_at_ms DESC LIMIT ?", (symbol, limit)).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM microstructure_snapshots ORDER BY captured_at_ms DESC LIMIT ?", (limit,)).fetchall()
+        return {
+            "snapshots": [dict(r) for r in rows],
+            "count": len(rows),
+            "shadow_only": True,
+            "synthetic_data": False,
+            "DECISION": "AGUARDAR",
+            "REAL_ORDERS": 0,
+            "cost": "R$ 0",
+        }
+
+    # -- ciclo / loop -------------------------------------------------------
+    def run_cycle(self, now_ms: int | None = None) -> dict[str, Any]:
+        started = time.monotonic()
+        report = self.collect_once(now_ms)
+        report["scored"] = self.score_pending(now_ms)
+        self.cycles += 1
+        self.last_cycle_ms = int(time.time() * 1000)
+        self.last_cycle_duration_s = round(time.monotonic() - started, 3)
+        return report
+
+    async def loop(self, interval_s: float = COLLECT_INTERVAL_S) -> None:
+        if not self.enabled:
+            return
+        self.loop_running = True
+        try:
+            while not self._closed:
+                try:
+                    await asyncio.wait_for(asyncio.to_thread(self.run_cycle), timeout=CYCLE_BUDGET_S + 20.0)
+                    self.last_error = None
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_error = type(exc).__name__ + ": " + str(exc)[:200]
+                    log.warning("microstructure loop: ciclo falhou: %s", self.last_error)
+                self.loop_iterations += 1
+                await asyncio.sleep(interval_s)
+        finally:
+            self.loop_running = False

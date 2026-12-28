@@ -52,6 +52,8 @@ from .companion_bridge import CompanionBridge
 from .companion_routes import build_companion_router
 from .shadow_learning import ShadowLearningEngine, resolve_shadow_db_path
 from .shadow_learning_routes import build_shadow_learning_router
+from .microstructure_shadow import MicrostructureShadowCollector, resolve_microstructure_db_path
+from .microstructure_shadow_routes import build_microstructure_shadow_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -121,9 +123,17 @@ def build_app(
         app.state.persistence_task = persistence_task
         shadow_task = asyncio.create_task(shadow_engine.loop())
         app.state.shadow_task = shadow_task
+        microstructure_task = (
+            asyncio.create_task(microstructure_collector.loop()) if microstructure_collector.enabled else None
+        )
+        app.state.microstructure_task = microstructure_task
         try:
             yield
         finally:
+            if microstructure_task is not None:
+                microstructure_task.cancel()
+                await asyncio.gather(microstructure_task, return_exceptions=True)
+            microstructure_collector.close()
             shadow_task.cancel()
             await asyncio.gather(shadow_task, return_exceptions=True)
             shadow_engine.close()
@@ -149,6 +159,8 @@ def build_app(
     app.state.companion = CompanionBridge(db_path=db.path.parent / "companion_bridge.db")
     shadow_engine = ShadowLearningEngine(resolve_shadow_db_path(db.path.parent), main_store=db)
     app.state.shadow_learning = shadow_engine
+    microstructure_collector = MicrostructureShadowCollector(resolve_microstructure_db_path(db.path.parent))
+    app.state.microstructure_shadow = microstructure_collector
 
     @app.middleware("http")
     async def shell_cache(request, call_next):
@@ -719,6 +731,7 @@ def build_app(
     app.include_router(build_ultron_router())
     app.include_router(build_companion_router())
     app.include_router(build_shadow_learning_router())
+    app.include_router(build_microstructure_shadow_router())
 
     return app
 
