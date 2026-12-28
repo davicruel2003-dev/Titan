@@ -40,6 +40,7 @@ from .shadow_optimizer import (
     ev_at_85_payout,
     safety_flags,
     wilson_lcb_95,
+    wilson_ucb_95,
 )
 
 log = logging.getLogger(__name__)
@@ -272,8 +273,97 @@ def fetch_public_spot_candles(
 # Preditor sombra causal (usa somente candles até o candle-base, inclusive)
 # ---------------------------------------------------------------------------
 
-def shadow_predict(closes: list[float]) -> tuple[str, float]:
-    """Retorna (direção sombra, p_up). Combina momentum curto e reversão de 5 candles."""
+LOW_ACCURACY_MIN_N = 20
+LOW_ACCURACY_HARD_MIN_N = 30
+LOW_ACCURACY_HARD_MAX_HR = 0.46
+LOW_ACCURACY_BREAKEVEN_UCB = 1.0 / 1.85
+LOW_ACCURACY_WINDOW = 40
+LOW_ACCURACY_COOLDOWN_BARS = 30
+MR_MIN_CONFIDENCE_MARGIN = 0.06  # >= 0.56 / <= 0.44
+
+
+def compute_causal_candle_indicators(candles_slice: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute strictly causal candle indicators up to and including candles_slice[-1]."""
+    if not candles_slice:
+        return {
+            "rsi": None,
+            "bb_z": None,
+            "wick_ratio": None,
+            "upper_wick_ratio": None,
+            "lower_wick_ratio": None,
+            "streak": 0,
+            "body_ratio": None,
+        }
+    closes = [float(c["close"]) for c in candles_slice]
+    last = candles_slice[-1]
+    o = float(last.get("open", last["close"]))
+    h = float(last.get("high", last["close"]))
+    l = float(last.get("low", last["close"]))
+    c = float(last["close"])
+    rng = h - l
+    body = abs(c - o)
+    upper_wick = h - max(o, c)
+    lower_wick = min(o, c) - l
+    if rng > 1e-12:
+        upper_wick_ratio = round(upper_wick / rng, 4)
+        lower_wick_ratio = round(lower_wick / rng, 4)
+        wick_ratio = round((upper_wick + lower_wick) / rng, 4)
+        body_ratio = round(body / rng, 4)
+    else:
+        upper_wick_ratio = 0.0
+        lower_wick_ratio = 0.0
+        wick_ratio = 0.0
+        body_ratio = 0.0
+
+    streak = 0
+    last_dir = 1 if c > o else (-1 if c < o else 0)
+    if last_dir != 0:
+        for bar in reversed(candles_slice):
+            bo = float(bar.get("open", bar["close"]))
+            bc = float(bar["close"])
+            bd = 1 if bc > bo else (-1 if bc < bo else 0)
+            if bd == last_dir:
+                streak += last_dir
+            else:
+                break
+
+    rsi: float | None = None
+    if len(closes) >= 2:
+        rets = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+        rsi_rets = rets[-14:]
+        gains = sum(r for r in rsi_rets if r > 0.0) / max(1, len(rsi_rets))
+        losses = sum(-r for r in rsi_rets if r < 0.0) / max(1, len(rsi_rets))
+        if losses <= 0.0 and gains <= 0.0:
+            rsi = 50.0
+        elif losses <= 0.0:
+            rsi = 100.0
+        else:
+            rsi = round(100.0 - (100.0 / (1.0 + gains / losses)), 2)
+
+    win20 = closes[-20:]
+    mu20 = sum(win20) / max(1, len(win20))
+    var20 = sum((x - mu20) ** 2 for x in win20) / max(1, len(win20))
+    sd20 = math.sqrt(var20)
+    bb_z = round((closes[-1] - mu20) / sd20, 4) if sd20 > 1e-12 else 0.0
+
+    return {
+        "rsi": rsi,
+        "bb_z": bb_z,
+        "wick_ratio": wick_ratio,
+        "upper_wick_ratio": upper_wick_ratio,
+        "lower_wick_ratio": lower_wick_ratio,
+        "streak": streak,
+        "body_ratio": body_ratio,
+    }
+
+
+def shadow_predict(closes: list[float], interval: str = "1m") -> tuple[str, float]:
+    """Retorna (direção sombra, p_up) estritamente causal.
+
+    Em 5m/15m aplica reversão à média causal (RSI-14 + rev5, margem >= 0.06) validada
+    em walk-forward OOS cronológico com purge (corrigindo o anti-sinal de momentum em 15m).
+    Em 1m mantém a combinação causal padrão de momentum curto + reversão de 5 candles.
+    """
     if len(closes) < MIN_HISTORY:
         return SHADOW_ABSTAIN, 0.5
     rets = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
@@ -281,8 +371,24 @@ def shadow_predict(closes: list[float]) -> tuple[str, float]:
     scale = sum(abs(r) for r in recent) / max(1, len(recent))
     if scale <= 0:
         return SHADOW_ABSTAIN, 0.5
-    mom3 = sum(rets[-3:]) / scale
     rev5 = -(closes[-1] - closes[-6]) / scale
+    norm_itv = normalize_public_interval(interval)
+    if norm_itv in ("5m", "15m"):
+        rsi_rets = rets[-14:]
+        gains = sum(r for r in rsi_rets if r > 0.0) / max(1, len(rsi_rets))
+        losses = sum(-r for r in rsi_rets if r < 0.0) / max(1, len(rsi_rets))
+        if losses <= 0.0 and gains <= 0.0:
+            rsi = 50.0
+        elif losses <= 0.0:
+            rsi = 100.0
+        else:
+            rsi = 100.0 - (100.0 / (1.0 + gains / losses))
+        score = ((50.0 - rsi) / 18.0) * 0.6 + rev5 * 0.4
+        p_up = 1.0 / (1.0 + math.exp(-max(-6.0, min(6.0, score)) / 2.0))
+        if abs(p_up - 0.5) < MR_MIN_CONFIDENCE_MARGIN:
+            return SHADOW_ABSTAIN, p_up
+        return (SHADOW_UP if p_up > 0.5 else SHADOW_DOWN), p_up
+    mom3 = sum(rets[-3:]) / scale
     score = 0.6 * mom3 + 0.4 * rev5
     p_up = 1.0 / (1.0 + math.exp(-max(-6.0, min(6.0, score)) / 2.0))
     if abs(p_up - 0.5) < 0.02:
@@ -322,6 +428,7 @@ CREATE TABLE IF NOT EXISTS shadow_predictions (
   p_up REAL NOT NULL,
   anti_loss_guard INTEGER NOT NULL DEFAULT 0,
   repeat_loss_block INTEGER NOT NULL DEFAULT 0,
+  low_accuracy_suppression INTEGER NOT NULL DEFAULT 0,
   regime TEXT NOT NULL DEFAULT 'RANGING',
   volatility_bucket TEXT NOT NULL DEFAULT 'MEDIUM',
   created_at_ms INTEGER NOT NULL,
@@ -421,6 +528,8 @@ class ShadowLearningEngine:
             self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN regime TEXT NOT NULL DEFAULT 'RANGING'")
         if "volatility_bucket" not in cols:
             self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN volatility_bucket TEXT NOT NULL DEFAULT 'MEDIUM'")
+        if "low_accuracy_suppression" not in cols:
+            self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN low_accuracy_suppression INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         with self._lock:
@@ -644,6 +753,33 @@ class ShadowLearningEngine:
         ).fetchone()["n"]
         return guarded < ANTI_LOSS_COOLDOWN
 
+    def _is_low_accuracy_suppressed(self, symbol: str, domain: str, interval: str) -> bool:
+        """Suprime série degradada para ABSTAIN quando a taxa recente cai abaixo do patamar estatístico."""
+        rows = self._conn.execute(
+            """SELECT hit, target_open_time_ms FROM shadow_predictions
+               WHERE symbol=? AND domain=? AND interval=? AND hit IS NOT NULL AND prediction != ?
+               ORDER BY target_open_time_ms DESC LIMIT ?""",
+            (symbol, domain, interval, SHADOW_ABSTAIN, LOW_ACCURACY_WINDOW),
+        ).fetchall()
+        n = len(rows)
+        if n < LOW_ACCURACY_MIN_N:
+            return False
+        hits = sum(1 for r in rows if int(r["hit"]) == 1)
+        hr = hits / n
+        ucb = wilson_ucb_95(hits, n)
+        degraded = (ucb is not None and ucb < LOW_ACCURACY_BREAKEVEN_UCB) or (
+            n >= LOW_ACCURACY_HARD_MIN_N and hr < LOW_ACCURACY_HARD_MAX_HR
+        )
+        if not degraded:
+            return False
+        last_scored_target = int(rows[0]["target_open_time_ms"])
+        suppressed_since = self._conn.execute(
+            """SELECT COUNT(*) AS n FROM shadow_predictions
+               WHERE symbol=? AND domain=? AND interval=? AND low_accuracy_suppression=1 AND basis_open_time_ms >= ?""",
+            (symbol, domain, interval, last_scored_target),
+        ).fetchone()["n"]
+        return int(suppressed_since) < LOW_ACCURACY_COOLDOWN_BARS
+
     def _is_repeat_loss_pattern_blocked(
         self, domain: str, symbol: str, regime: str, vol_bucket: str, direction: str
     ) -> bool:
@@ -749,6 +885,13 @@ class ShadowLearningEngine:
                     hit=hit,
                     now_ms=now_ms,
                 )
+                self.optimizer.record_live_outcome(
+                    domain=domain,
+                    symbol=symbol,
+                    interval=interval,
+                    hit=hit,
+                    scored_at_ms=now_ms,
+                )
         if operar:
             for d in self._conn.execute(
                 "SELECT * FROM operational_decisions WHERE symbol=? AND domain=? AND interval=? AND outcome IS NULL",
@@ -788,11 +931,13 @@ class ShadowLearningEngine:
             if target_t in existing_targets:
                 continue
             window_closes = closes_all[max(0, i - LOOKBACK) : i + 1]
-            raw, p_up = shadow_predict(window_closes)
+            raw, p_up = shadow_predict(window_closes, interval=interval)
             regime, vol_bucket = classify_causal_context(window_closes)
-            guard, repeat_block, emitted = 0, 0, raw
+            guard, repeat_block, low_acc_block, emitted = 0, 0, 0, raw
             if raw != SHADOW_ABSTAIN:
-                if self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
+                if self._is_low_accuracy_suppressed(symbol, domain, interval):
+                    guard, low_acc_block, emitted = 1, 1, SHADOW_ABSTAIN
+                elif self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
                     guard, repeat_block, emitted = 1, 1, SHADOW_ABSTAIN
                 elif self._anti_loss_active(symbol, domain, interval):
                     guard, emitted = 1, SHADOW_ABSTAIN
@@ -803,12 +948,12 @@ class ShadowLearningEngine:
                 hit = 1 if ((emitted == SHADOW_UP) == (outcome == "UP")) else 0
             self._conn.execute(
                 """INSERT OR IGNORE INTO shadow_predictions (symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
-                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, regime, volatility_bucket,
-                   created_at_ms, outcome, target_close, hit, scored_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, low_accuracy_suppression,
+                   regime, volatility_bucket, created_at_ms, outcome, target_close, hit, scored_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, domain, interval, int(candles[i]["open_time_ms"]), target_t, basis_close,
-                    emitted, raw, p_up, guard, repeat_block, regime, vol_bucket,
+                    emitted, raw, p_up, guard, repeat_block, low_acc_block, regime, vol_bucket,
                     now_ms, outcome, closes_all[i + 1], hit, now_ms,
                 ),
             )
@@ -826,7 +971,7 @@ class ShadowLearningEngine:
         basis_t = int(last["open_time_ms"])
         target_t = basis_t + step_ms
         closes = [float(c["close"]) for c in candles[-(LOOKBACK + 1):]]
-        raw, p_up = shadow_predict(closes)
+        raw, p_up = shadow_predict(closes, interval=interval)
         regime, vol_bucket = classify_causal_context(closes)
         exists = self._conn.execute(
             "SELECT prediction FROM shadow_predictions WHERE symbol=? AND domain=? AND interval=? AND target_open_time_ms=?",
@@ -836,19 +981,22 @@ class ShadowLearningEngine:
         if exists is None:
             guard = 0
             repeat_block = 0
+            low_acc_block = 0
             if raw != SHADOW_ABSTAIN:
-                if self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
+                if self._is_low_accuracy_suppressed(symbol, domain, interval):
+                    guard, low_acc_block, emitted = 1, 1, SHADOW_ABSTAIN
+                elif self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
                     guard, repeat_block, emitted = 1, 1, SHADOW_ABSTAIN
                 elif self._anti_loss_active(symbol, domain, interval):
                     guard, emitted = 1, SHADOW_ABSTAIN
             self._conn.execute(
                 """INSERT INTO shadow_predictions (symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
-                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, regime, volatility_bucket,
-                   created_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, low_accuracy_suppression,
+                   regime, volatility_bucket, created_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, domain, interval, basis_t, target_t, float(last["close"]),
-                    emitted, raw, p_up, guard, repeat_block, regime, vol_bucket, now_ms,
+                    emitted, raw, p_up, guard, repeat_block, low_acc_block, regime, vol_bucket, now_ms,
                 ),
             )
         else:
@@ -1096,6 +1244,153 @@ class ShadowLearningEngine:
                 "operational_pnl": float(self._get_state("operational_pnl", "0.0")),
             }
 
+    def recent_predictions(
+        self,
+        *,
+        limit: int = 100,
+        symbol: str | None = None,
+        interval: str | None = None,
+        direction: str | None = None,
+    ) -> dict[str, Any]:
+        """Retorna histórico recente candle a candle de previsões sombra com indicadores estritamente causais."""
+        clamped_limit = max(1, min(500, int(limit)))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol.strip().upper())
+        if interval:
+            clauses.append("interval = ?")
+            params.append(normalize_public_interval(interval))
+        if direction:
+            d_norm = direction.strip().upper()
+            dir_map = {
+                "CALL": SHADOW_UP,
+                "COMPRA": SHADOW_UP,
+                "UP": SHADOW_UP,
+                SHADOW_UP: SHADOW_UP,
+                "PUT": SHADOW_DOWN,
+                "VENDA": SHADOW_DOWN,
+                "DOWN": SHADOW_DOWN,
+                SHADOW_DOWN: SHADOW_DOWN,
+                "ABSTAIN": SHADOW_ABSTAIN,
+                SHADOW_ABSTAIN: SHADOW_ABSTAIN,
+            }
+            mapped = dir_map.get(d_norm, d_norm)
+            clauses.append("prediction = ?")
+            params.append(mapped)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT id, symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
+                           basis_close, target_close, prediction, raw_prediction, p_up,
+                           anti_loss_guard, repeat_loss_block, low_accuracy_suppression,
+                           regime, volatility_bucket, outcome, hit, scored_at_ms
+                    FROM shadow_predictions
+                    {where_sql}
+                    ORDER BY basis_open_time_ms DESC, id DESC
+                    LIMIT ?""",
+                (*params, clamped_limit),
+            ).fetchall()
+            series_keys = {(str(r["symbol"]), str(r["domain"]), str(r["interval"])) for r in rows}
+            candles_by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+            for sk in series_keys:
+                c_rows = self._conn.execute(
+                    """SELECT open_time_ms, open, high, low, close, volume
+                       FROM shadow_candles
+                       WHERE symbol=? AND domain=? AND interval=?
+                       ORDER BY open_time_ms ASC""",
+                    sk,
+                ).fetchall()
+                candles_by_key[sk] = [dict(cr) for cr in c_rows]
+            missing_keys = [sk for sk in series_keys if not candles_by_key.get(sk)]
+            if missing_keys and self.main_store is not None:
+                loaded, _ = self.load_series()
+                for sk in missing_keys:
+                    if sk in loaded:
+                        candles_by_key[sk] = loaded[sk]
+
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            pred = str(r["prediction"])
+            if pred == SHADOW_UP:
+                dir_label = "CALL"
+            elif pred == SHADOW_DOWN:
+                dir_label = "PUT"
+            else:
+                dir_label = "ABSTAIN"
+
+            raw_outcome = r["outcome"]
+            hit_val = r["hit"]
+            if pred == SHADOW_ABSTAIN:
+                outcome_label = "ABSTAIN"
+            elif raw_outcome is None:
+                outcome_label = "PENDING"
+            elif raw_outcome == "TIE":
+                outcome_label = "TIE"
+            elif hit_val == 1:
+                outcome_label = "WIN"
+            elif hit_val == 0:
+                outcome_label = "LOSS"
+            else:
+                outcome_label = str(raw_outcome)
+
+            p_up = float(r["p_up"])
+            confidence = round(max(p_up, 1.0 - p_up), 6)
+            basis_ms = int(r["basis_open_time_ms"])
+            sk = (str(r["symbol"]), str(r["domain"]), str(r["interval"]))
+            series_candles = candles_by_key.get(sk, [])
+            causal_slice = [c for c in series_candles if int(c["open_time_ms"]) <= basis_ms][-25:]
+            indicators = compute_causal_candle_indicators(causal_slice)
+
+            items.append(
+                {
+                    "id": int(r["id"]),
+                    "symbol": str(r["symbol"]),
+                    "domain": str(r["domain"]),
+                    "interval": str(r["interval"]),
+                    "open_time_ms": basis_ms,
+                    "target_open_time_ms": int(r["target_open_time_ms"]),
+                    "basis_close": float(r["basis_close"]),
+                    "target_close": float(r["target_close"]) if r["target_close"] is not None else None,
+                    "direction": dir_label,
+                    "prediction": pred,
+                    "raw_prediction": str(r["raw_prediction"]),
+                    "outcome": outcome_label,
+                    "raw_outcome": raw_outcome,
+                    "hit": hit_val,
+                    "confidence": confidence,
+                    "p_up": round(p_up, 6),
+                    "regime": str(r["regime"] or "RANGING"),
+                    "volatility_bucket": str(r["volatility_bucket"] or "MEDIUM"),
+                    "anti_loss_guard": bool(r["anti_loss_guard"]),
+                    "repeat_loss_block": bool(r["repeat_loss_block"]),
+                    "low_accuracy_suppression": bool(r["low_accuracy_suppression"]),
+                    "rsi": indicators["rsi"],
+                    "bb_z": indicators["bb_z"],
+                    "wick_ratio": indicators["wick_ratio"],
+                    "upper_wick_ratio": indicators["upper_wick_ratio"],
+                    "lower_wick_ratio": indicators["lower_wick_ratio"],
+                    "streak": indicators["streak"],
+                    "body_ratio": indicators["body_ratio"],
+                    "scored_at_ms": r["scored_at_ms"],
+                }
+            )
+        return {
+            "shadow_only": True,
+            "DECISION": DECISION,
+            "REAL_ORDERS": REAL_ORDERS,
+            "synthetic_data": False,
+            "limit": clamped_limit,
+            "count": len(items),
+            "filters": {
+                "symbol": symbol.strip().upper() if symbol else None,
+                "interval": normalize_public_interval(interval) if interval else None,
+                "direction": direction.strip().upper() if direction else None,
+            },
+            "predictions": items,
+        }
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             operar = self._get_state("operar_enabled", "0") == "1"
@@ -1152,6 +1447,14 @@ class ShadowLearningEngine:
                 "bucket_key": ["domain", "symbol", "regime", "volatility_bucket", "direction"],
                 "cross_domain_transfer": False,
                 "cross_asset_transfer": False,
+            },
+            "low_accuracy_suppression_policy": {
+                "min_n": LOW_ACCURACY_MIN_N,
+                "hard_min_n": LOW_ACCURACY_HARD_MIN_N,
+                "hard_max_hit_rate": LOW_ACCURACY_HARD_MAX_HR,
+                "breakeven_wilson_ucb_95": round(LOW_ACCURACY_BREAKEVEN_UCB, 6),
+                "window": LOW_ACCURACY_WINDOW,
+                "cooldown_bars": LOW_ACCURACY_COOLDOWN_BARS,
             },
             "optimizer": opt_status,
             "public_fuel": {
