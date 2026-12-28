@@ -54,13 +54,18 @@ HttpGet = Callable[[str], Any]
 
 
 def collector_enabled() -> bool:
-    """Ligado por padrão; desligado em pytest, com TITAN_CONNECT=0 ou TITAN_MICROSTRUCTURE_COLLECTOR=0."""
+    """Coletor público sombra (R$ 0) ligado por padrão em produção, inclusive com TITAN_CONNECT=0.
+
+    TITAN_CONNECT controla apenas a execução em corretoras reais; os dados públicos de sombra
+    continuam sendo coletados 24/7. Desligado automaticamente durante pytest
+    (PYTEST_CURRENT_TEST ou pytest carregado) ou com TITAN_MICROSTRUCTURE_COLLECTOR=0.
+    """
+    import sys
+
     flag = os.environ.get("TITAN_MICROSTRUCTURE_COLLECTOR", "").strip().lower()
     if flag in {"0", "off", "false", "no"}:
         return False
-    if os.environ.get("TITAN_CONNECT", "1").strip() == "0":
-        return False
-    if "PYTEST_CURRENT_TEST" in os.environ:
+    if "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules:
         return False
     return True
 
@@ -464,6 +469,15 @@ SNIPER_SIM_START_BANKROLL = 20.0
 SNIPER_SIM_STAKE = 1.0
 SNIPER_SIM_HORIZON_MIN = 5
 SNIPER_MARTINGALE = "1.0x_HARD_BLOCKED"
+_SNIPER_SIM_CAPITAL_BLOCKS = frozenset({
+    "DAILY_MAX_LOSS_BREAKER",
+    "TRAILING_DRAWDOWN_BREAKER",
+    "LOSS_STREAK_COOLDOWN",
+    "NEGATIVE_EXPECTANCY_BUCKET_VETO",
+    "DELEVERAGE_STAKE_ZERO",
+    "DAILY_STOP_WIN_LOCK",
+    "INSUFFICIENT_SIM_BANKROLL",
+})
 try:
     from zoneinfo import ZoneInfo
 
@@ -585,6 +599,20 @@ CREATE TABLE IF NOT EXISTS sniper_sim_trades (
   bankroll_after REAL NOT NULL,
   PRIMARY KEY (snapshot_id, horizon_min)
 );
+CREATE TABLE IF NOT EXISTS sniper_risk_guard_log (
+  snapshot_id INTEGER NOT NULL,
+  horizon_min INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  captured_at_ms INTEGER NOT NULL,
+  settled_at_ms INTEGER NOT NULL,
+  risk_guard_allowed INTEGER NOT NULL,
+  risk_guard_reasons TEXT NOT NULL,
+  stake_multiplier REAL NOT NULL,
+  sim_executed INTEGER NOT NULL,
+  sim_skip_reasons TEXT NOT NULL,
+  PRIMARY KEY (snapshot_id, horizon_min)
+);
 CREATE TABLE IF NOT EXISTS sniper_daily_ledger (
   date_brt TEXT PRIMARY KEY,
   date_utc TEXT NOT NULL,
@@ -631,6 +659,14 @@ class MicrostructureShadowCollector:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(_SCHEMA)
+        existing = {r[1] for r in self._conn.execute("PRAGMA table_info(sniper_sim_trades)")}
+        for col, decl in (
+            ("risk_guard_allowed", "INTEGER"),
+            ("risk_guard_reasons", "TEXT"),
+            ("stake_multiplier", "REAL"),
+        ):
+            if col not in existing:
+                self._conn.execute(f"ALTER TABLE sniper_sim_trades ADD COLUMN {col} {decl}")
         self._conn.commit()
         self.loop_running = False
         self.loop_iterations = 0
@@ -959,8 +995,16 @@ class MicrostructureShadowCollector:
         """Reconstrói deterministicamente o ledger SNIPER a partir SOMENTE de sinais sniper_signal resolvidos.
 
         Contabilidade 100% separada: nunca lê nem escreve métricas/banca do modo NORMAL.
-        Simulação sombra com stake fixo de $1.00 (martingale bloqueado) e payout 85% hipotético.
+        A camada anti-perda sniper_risk_guard é avaliada em cada entrada SNIPER (replay causal em
+        ordem de tempo) e o resultado de cada trade simulado executado é registrado nela.
+        Bootstrap da sombra: gates estatísticos/de liberação real (payout >= 88%, p_LCB >= 58%,
+        EV_LCB > 0) são registrados como risk_guard_* mas NÃO impedem a simulação isolada de $20
+        de coletar amostra prospectiva. As travas de capital (perda diária, drawdown trailing,
+        pausa por sequência, veto de bucket negativo, escada anti-martingale, stop-win diário)
+        são aplicadas diretamente na banca simulada.
         """
+        from .sniper_risk_guard import SniperRiskGuard
+
         now = int(time.time() * 1000) if now_ms is None else int(now_ms)
         h = SNIPER_SIM_HORIZON_MIN
         with self._lock:
@@ -973,41 +1017,110 @@ class MicrostructureShadowCollector:
             ).fetchall()
             self._conn.execute("DELETE FROM sniper_sim_trades")
             self._conn.execute("DELETE FROM sniper_daily_ledger")
-            bankroll = SNIPER_SIM_START_BANKROLL
-            days: dict[str, dict[str, Any]] = {}
-            order: list[str] = []
-            for r in rows:
-                settled = int(r["target_ms"])
-                d_brt = datetime.fromtimestamp(settled / 1000, tz=_BRT).date().isoformat()
-                d_utc = datetime.fromtimestamp(settled / 1000, tz=timezone.utc).date().isoformat()
-                if d_brt not in days:
-                    days[d_brt] = {"date_utc": d_utc, "start": bankroll, "peak": bankroll, "max_dd": 0.0, "wins": 0, "losses": 0, "ties": 0, "skipped": 0, "pnl": 0.0}
-                    order.append(d_brt)
-                day = days[d_brt]
-                direction = direction_of(r["sniper_signal"])
-                outcome = r["outcome"]
-                if bankroll < SNIPER_SIM_STAKE:
-                    day["skipped"] += 1
-                    continue
-                if outcome == "TIE":
-                    result, pnl = "TIE", 0.0
-                    day["ties"] += 1
-                elif (direction == "CALL" and outcome == "UP") or (direction == "PUT" and outcome == "DOWN"):
-                    result, pnl = "WIN", SNIPER_SIM_STAKE * PAYOUT_85
-                    day["wins"] += 1
-                else:
-                    result, pnl = "LOSS", -SNIPER_SIM_STAKE
-                    day["losses"] += 1
-                bankroll = round(bankroll + pnl, 6)
-                day["pnl"] += pnl
-                day["peak"] = max(day["peak"], bankroll)
-                day["max_dd"] = max(day["max_dd"], day["peak"] - bankroll)
-                self._conn.execute(
-                    "INSERT INTO sniper_sim_trades (snapshot_id, horizon_min, symbol, captured_at_ms, settled_at_ms, date_brt, date_utc, direction, interval, timestamp_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (r["snapshot_id"], h, r["symbol"], r["captured_at_ms"], settled, d_brt, d_utc, direction, f"{h}m", int(r["captured_at_ms"]),
-                     r["entry_price"], r["exit_price"], outcome, result, SNIPER_SIM_STAKE, round(pnl, 6), bankroll),
-                )
+            self._conn.execute("DELETE FROM sniper_risk_guard_log")
+            guard = SniperRiskGuard(":memory:")
+            try:
+                bankroll = SNIPER_SIM_START_BANKROLL
+                days: dict[str, dict[str, Any]] = {}
+                order: list[str] = []
+                # Replay causal: liquidações antes de entradas no mesmo instante.
+                events: list[tuple[int, int, int, Any]] = []
+                for r in rows:
+                    events.append((int(r["captured_at_ms"]), 1, int(r["snapshot_id"]), ("entry", r)))
+                    events.append((int(r["target_ms"]), 0, int(r["snapshot_id"]), ("settle", r)))
+                events.sort(key=lambda e: (e[0], e[1], e[2]))
+                pending: dict[int, dict[str, Any]] = {}
+                settled_hist: dict[str, list[int]] = {"CALL": [], "PUT": []}
+                for ts, _k, sid, (kind, r) in events:
+                    direction = direction_of(r["sniper_signal"]) or "CALL"
+                    if kind == "entry":
+                        hist = settled_hist[direction]
+                        n_dec = len(hist)
+                        p_lcb = wilson_bounds_95(sum(hist), n_dec)[0] if n_dec > 0 else None
+                        decision = guard.evaluate_entry(
+                            symbol=r["symbol"],
+                            interval=f"{h}m",
+                            direction=direction,
+                            payout=PAYOUT_85,
+                            p_lcb=p_lcb,
+                            now_ms=int(r["captured_at_ms"]),
+                            mode="SNIPER",
+                            confluence_ok=True,
+                        )
+                        reasons = list(decision.reason_codes)
+                        capital_blocks = [x for x in reasons if x in _SNIPER_SIM_CAPITAL_BLOCKS]
+                        mult = min(1.0, max(0.0, float(decision.stake_multiplier)))
+                        if not capital_blocks and mult <= 0.0:
+                            capital_blocks = ["DELEVERAGE_STAKE_ZERO"]
+                        stake = round(SNIPER_SIM_STAKE * mult, 6)
+                        if not capital_blocks and bankroll < stake:
+                            capital_blocks = ["INSUFFICIENT_SIM_BANKROLL"]
+                        executed = not capital_blocks
+                        pending[sid] = {
+                            "executed": executed,
+                            "stake": stake if executed else 0.0,
+                            "mult": mult,
+                            "allowed": bool(decision.allowed),
+                            "reasons": reasons,
+                            "skip": capital_blocks,
+                            "direction": direction,
+                        }
+                        self._conn.execute(
+                            "INSERT OR REPLACE INTO sniper_risk_guard_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (sid, h, r["symbol"], direction, int(r["captured_at_ms"]), int(r["target_ms"]),
+                             int(bool(decision.allowed)), ",".join(reasons), mult, int(executed), ",".join(capital_blocks)),
+                        )
+                        continue
+                    info = pending.pop(sid, None)
+                    if info is None:
+                        continue
+                    settled = int(r["target_ms"])
+                    d_brt = datetime.fromtimestamp(settled / 1000, tz=_BRT).date().isoformat()
+                    d_utc = datetime.fromtimestamp(settled / 1000, tz=timezone.utc).date().isoformat()
+                    if d_brt not in days:
+                        days[d_brt] = {"date_utc": d_utc, "start": bankroll, "peak": bankroll, "max_dd": 0.0, "wins": 0, "losses": 0, "ties": 0, "skipped": 0, "pnl": 0.0}
+                        order.append(d_brt)
+                    day = days[d_brt]
+                    outcome = r["outcome"]
+                    if outcome == "TIE":
+                        result = "TIE"
+                    elif (direction == "CALL" and outcome == "UP") or (direction == "PUT" and outcome == "DOWN"):
+                        result = "WIN"
+                    else:
+                        result = "LOSS"
+                    # Amostra empírica causal por direção (todos os sinais SNIPER resolvidos, executados ou não).
+                    if result != "TIE":
+                        settled_hist[direction].append(1 if result == "WIN" else 0)
+                    if not info["executed"]:
+                        day["skipped"] += 1
+                        continue
+                    stake = float(info["stake"])
+                    if result == "TIE":
+                        pnl = 0.0
+                        day["ties"] += 1
+                    elif result == "WIN":
+                        pnl = stake * PAYOUT_85
+                        day["wins"] += 1
+                    else:
+                        pnl = -stake
+                        day["losses"] += 1
+                    guard.record_outcome(
+                        symbol=r["symbol"], interval=f"{h}m", direction=direction, outcome=result,
+                        stake_usd=stake, payout=PAYOUT_85, entry_ms=int(r["captured_at_ms"]), settled_ms=settled,
+                    )
+                    bankroll = round(bankroll + pnl, 6)
+                    day["pnl"] += pnl
+                    day["peak"] = max(day["peak"], bankroll)
+                    day["max_dd"] = max(day["max_dd"], day["peak"] - bankroll)
+                    self._conn.execute(
+                        "INSERT INTO sniper_sim_trades (snapshot_id, horizon_min, symbol, captured_at_ms, settled_at_ms, date_brt, date_utc, direction, interval, timestamp_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after, risk_guard_allowed, risk_guard_reasons, stake_multiplier) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (r["snapshot_id"], h, r["symbol"], r["captured_at_ms"], settled, d_brt, d_utc, direction, f"{h}m", int(r["captured_at_ms"]),
+                         r["entry_price"], r["exit_price"], outcome, result, stake, round(pnl, 6), bankroll,
+                         int(info["allowed"]), ",".join(info["reasons"]), info["mult"]),
+                    )
+            finally:
+                guard.close()
             for d in order:
                 day = days[d]
                 n = day["wins"] + day["losses"]
@@ -1059,8 +1172,17 @@ class MicrostructureShadowCollector:
                 w, l = int(r["w"] or 0), int(r["l"] or 0)
                 per_symbol[r["symbol"]] = {"wins": w, "losses": l, "n": w + l, "hit_rate": (w / (w + l)) if (w + l) else None}
             recent = [dict(r) for r in self._conn.execute(
-                "SELECT symbol, direction, interval, timestamp_ms, settled_at_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after "
+                "SELECT symbol, direction, interval, timestamp_ms, settled_at_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after, "
+                "risk_guard_allowed, risk_guard_reasons, stake_multiplier "
                 "FROM sniper_sim_trades ORDER BY timestamp_ms DESC, snapshot_id DESC LIMIT 50"
+            )]
+            rg = self._conn.execute(
+                "SELECT COUNT(*) AS n, SUM(CASE WHEN risk_guard_allowed=0 THEN 1 ELSE 0 END) AS blocked, "
+                "SUM(CASE WHEN sim_executed=0 THEN 1 ELSE 0 END) AS skipped FROM sniper_risk_guard_log"
+            ).fetchone()
+            rg_skips = [dict(r) for r in self._conn.execute(
+                "SELECT snapshot_id, symbol, direction, captured_at_ms, risk_guard_allowed, risk_guard_reasons, stake_multiplier, sim_skip_reasons "
+                "FROM sniper_risk_guard_log WHERE sim_executed=0 ORDER BY captured_at_ms DESC LIMIT 20"
             )]
         ranked = sorted(
             (s for s, m in per_symbol.items() if m["hit_rate"] is not None),
@@ -1081,13 +1203,23 @@ class MicrostructureShadowCollector:
             "by_symbol": {s: {**m, "hit_rate": None if m["hit_rate"] is None else round(m["hit_rate"], 6)} for s, m in per_symbol.items()},
             "trades_table": "sniper_sim_trades",
             "isolated_from_normal_mode": True,
+            "risk_guard": {
+                "wired": True,
+                "scope": "SNIPER_ONLY",
+                "evaluated_entries": int(rg["n"] or 0),
+                "risk_guard_blocked_count": int(rg["blocked"] or 0),
+                "sim_skipped_by_capital_gates": int(rg["skipped"] or 0),
+                "recent_sim_skips": rg_skips,
+                "bootstrap_note": "Gates de liberação real (payout >= 88%, p_LCB >= 58%, EV_LCB > 0) ficam registrados por trade; a simulação sombra de $20 continua coletando amostra. Travas de capital são aplicadas na banca simulada.",
+                "enforced_on_sim_bankroll": sorted(_SNIPER_SIM_CAPITAL_BLOCKS),
+            },
             "ledger_table": "sniper_daily_ledger",
             "simulation_horizon": f"{SNIPER_SIM_HORIZON_MIN}m",
             "starting_bankroll": SNIPER_SIM_START_BANKROLL,
             "current_simulated_bankroll": round(current, 6),
             "cumulative_pnl": round(current - SNIPER_SIM_START_BANKROLL, 6),
             "stake": SNIPER_SIM_STAKE,
-            "stake_mode": "FLAT",
+            "stake_mode": "ANTI_MARTINGALE_LADDER_MAX_1.0x",
             "MARTINGALE": SNIPER_MARTINGALE,
             "payout_assumption": PAYOUT_85,
             "payout_label": "85% payout assumption — shadow simulation only",

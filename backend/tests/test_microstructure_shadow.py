@@ -239,10 +239,18 @@ def test_directional_gate_is_causal_in_collector(tmp_path: Path):
 
 
 def test_collector_disabled_offline_in_tests_and_with_titan_connect_0(monkeypatch):
+    import sys
+
+    # pytest: sempre offline, mesmo com TITAN_CONNECT=0 ou coletor explicitamente ligado
     monkeypatch.setenv("TITAN_CONNECT", "0")
     assert collector_enabled() is False
-    monkeypatch.setenv("TITAN_CONNECT", "1")
+    monkeypatch.setenv("TITAN_MICROSTRUCTURE_COLLECTOR", "1")
+    assert collector_enabled() is False
+    # modo produção (sem pytest): TITAN_CONNECT=0 NÃO desliga o coletor público sombra
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delitem(sys.modules, "pytest", raising=False)
+    monkeypatch.delenv("TITAN_MICROSTRUCTURE_COLLECTOR", raising=False)
+    monkeypatch.setenv("TITAN_CONNECT", "0")
     assert collector_enabled() is True
     monkeypatch.setenv("TITAN_MICROSTRUCTURE_COLLECTOR", "0")
     assert collector_enabled() is False
@@ -500,5 +508,70 @@ def test_sniper_simulation_persists_trades_today_summary_and_recent_trades(tmp_p
         assert rows[0][0] == "CALL" and rows[0][4] == "WIN"
         assert rows[1][0] == "PUT" and rows[1][4] == "LOSS"
         assert sim["REAL_ORDERS"] == 0 and sim["DECISION"] == "AGUARDAR"
+    finally:
+        c.close()
+
+
+def _sniper_pair(c, base):
+    a = c.record_snapshot("BTCUSDT", _strong_book("up"), _flow(base, "up"), base, "KRAKEN")
+    b = c.record_snapshot("ETHUSDT", _strong_book("down"), _flow(base + 1000, "down"), base + 1000, "KRAKEN")
+    assert a["sniper_signal"] == SHADOW_UP and b["sniper_signal"] == SHADOW_DOWN
+    for sym in ("BTCUSDT", "ETHUSDT"):
+        for h in (1, 5, 15):
+            ts = base + (1000 if sym == "ETHUSDT" else 0) + h * 60_000
+            c.record_snapshot(sym, _book([(101.00, 1.0)], [(101.01, 1.0)]), [], ts, "KRAKEN")
+
+
+def test_sniper_risk_guard_wired_bootstrap_records_decision(tmp_path: Path):
+    c = MicrostructureShadowCollector(tmp_path / "m.db", enabled=False)
+    try:
+        _sniper_pair(c, T0)
+        c.score_pending(T0 + 16 * 60_000)
+        sim = c.status()["sniper_mode"]["simulation"]
+        rg = sim["risk_guard"]
+        assert rg["wired"] is True and rg["scope"] == "SNIPER_ONLY"
+        assert rg["evaluated_entries"] == 2
+        # bootstrap: payout 85% < 88% e p_LCB indisponível bloqueariam execução REAL,
+        # mas a simulação sombra isolada continua registrando a amostra.
+        assert rg["risk_guard_blocked_count"] == 2
+        assert sim["trades"] == 2
+        assert sim["current_simulated_bankroll"] == pytest.approx(19.85)
+        for t in sim["recent_trades"]:
+            assert t["risk_guard_allowed"] == 0
+            assert "PAYOUT_BELOW_MIN" in t["risk_guard_reasons"]
+            assert 0.0 <= t["stake_multiplier"] <= 1.0
+            assert t["stake"] <= 1.0
+        assert sim["REAL_ORDERS"] == 0 and sim["DECISION"] == "AGUARDAR"
+    finally:
+        c.close()
+
+
+def test_sniper_risk_guard_enforces_daily_loss_on_sim_bankroll(tmp_path: Path):
+    c = MicrostructureShadowCollector(tmp_path / "m.db", enabled=False)
+    try:
+        # três sinais SNIPER PUT no mesmo dia; PUT perde quando o preço sobe.
+        base = T0
+        for k in range(3):
+            t = base + k * 10 * 60_000
+            s = c.record_snapshot("ETHUSDT", _strong_book("down"), _flow(t, "down"), t, "KRAKEN")
+            assert s["sniper_signal"] == SHADOW_DOWN
+            for h in (1, 5, 15):
+                c.record_snapshot("ETHUSDT", _book([(101.00, 1.0)], [(101.01, 1.0)]), [], t + h * 60_000, "KRAKEN")
+        c.score_pending(base + 60 * 60_000)
+        sim = c.status()["sniper_mode"]["simulation"]
+        conn = sqlite3.connect(tmp_path / "m.db")
+        log = conn.execute("SELECT stake_multiplier, sim_executed, sim_skip_reasons FROM sniper_risk_guard_log ORDER BY captured_at_ms").fetchall()
+        trades = conn.execute("SELECT stake, stake_multiplier, result FROM sniper_sim_trades ORDER BY timestamp_ms").fetchall()
+        conn.close()
+        assert len(log) == 3
+        assert log[0][1] == 1 and log[0][0] == pytest.approx(1.0)
+        # após a 1ª perda de $1 (> 3% de $20 = $0,60) a perda máxima diária bloqueia o resto do dia
+        assert log[1][1] == 0 and "DAILY_MAX_LOSS_BREAKER" in log[1][2]
+        assert log[2][1] == 0
+        assert len(trades) == 1 and trades[0][0] == pytest.approx(1.0) and trades[0][2] == "LOSS"
+        assert all(t[1] <= 1.0 for t in trades)
+        assert sim["risk_guard"]["sim_skipped_by_capital_gates"] == 2
+        assert sim["current_simulated_bankroll"] == pytest.approx(19.0)
+        assert sim["MARTINGALE"] == "1.0x_HARD_BLOCKED"
     finally:
         c.close()
