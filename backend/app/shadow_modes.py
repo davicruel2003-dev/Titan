@@ -197,12 +197,47 @@ def summarize(items: Iterable[tuple[str, int, int]], payouts: dict[str, float]) 
     }
 
 
-def _leader(modes: dict[str, dict[str, Any]], window: str, key: str) -> str | None:
+DISCARD_REASON_NEGATIVE = "NEGATIVE_SIMULATED_PROFIT"
+DISCARDED_SELECT_DETAIL = "Modo descartado por prejuízo simulado negativo"
+DAILY_DISCARD_MIN_N = 5
+
+
+class DiscardedShadowMode(InvalidShadowMode):
+    """Modo válido, porém descartado da seleção por lucro simulado negativo."""
+
+
+def mode_discard_state(daily: dict[str, Any], all_time: dict[str, Any]) -> tuple[bool, str, str | None]:
+    """Retorna (selectable, status, discard_reason) de um modo.
+
+    Descartado se lucro simulado histórico < 0 (com amostra) ou lucro diário < 0 com >= 5 entradas hoje.
+    """
+    all_n = int(all_time.get("n") or 0)
+    daily_n = int(daily.get("n") or 0)
+    all_neg = all_n > 0 and float(all_time.get("simulated_profit_usd_1x") or 0.0) < 0.0
+    daily_neg = daily_n >= DAILY_DISCARD_MIN_N and float(daily.get("simulated_profit_usd_1x") or 0.0) < 0.0
+    if all_neg or daily_neg:
+        return False, "DISCARDED_NEGATIVE_PROFIT", DISCARD_REASON_NEGATIVE
+    if all_n == 0:
+        return True, "AWAITING_SAMPLE", None
+    return True, "ACTIVE_PROFITABLE", None
+
+
+def _leader(
+    modes: dict[str, dict[str, Any]],
+    window: str,
+    key: str,
+    *,
+    require_non_negative_profit: bool = False,
+) -> str | None:
     best: str | None = None
     best_val: float | None = None
     for m in SHADOW_MODES:
+        if modes[m].get("selectable") is False:
+            continue  # nunca recomendar modo descartado por prejuízo
         w = modes[m][window]
         if int(w["n"]) < 1:
+            continue
+        if require_non_negative_profit and float(w.get("simulated_profit_usd_1x") or 0.0) < 0.0:
             continue
         val = w.get(key)
         if val is None:
@@ -234,7 +269,27 @@ def get_selected_shadow_mode(shadow_db_path: str | Path | None) -> str:
         return _MEMORY_SELECTION.get(_mem_key(shadow_db_path), DEFAULT_SHADOW_MODE)
 
 
-def set_selected_shadow_mode(shadow_db_path: str | Path | None, mode: Any) -> str:
+def current_mode_states(
+    shadow_db_path: str | Path | None,
+    *,
+    payouts: dict[str, Any] | None = None,
+    now_ms: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Estado atual (daily/all_time + selectable) de cada modo, lido do DB."""
+    return build_shadow_modes_report(shadow_db_path, payouts=payouts, now_ms=now_ms)["modes"]
+
+
+def set_selected_shadow_mode(
+    shadow_db_path: str | Path | None,
+    mode: Any,
+    *,
+    payouts: dict[str, Any] | None = None,
+    now_ms: int | None = None,
+) -> str:
+    if isinstance(mode, str) and mode in SHADOW_MODES:
+        state = current_mode_states(shadow_db_path, payouts=payouts, now_ms=now_ms).get(mode) or {}
+        if state.get("selectable") is False:
+            raise DiscardedShadowMode(DISCARDED_SELECT_DETAIL)
     if not isinstance(mode, str) or mode not in SHADOW_MODES:
         raise InvalidShadowMode(f"modo inválido; permitidos: {', '.join(SHADOW_MODES)}")
     persisted = False
@@ -280,21 +335,44 @@ def build_shadow_modes_report(
     for m in SHADOW_MODES:
         all_rows = rows[m]
         daily_rows = [it for it in all_rows if it[1] >= start_ms]
+        daily_sum = summarize(daily_rows, pay)
+        all_sum = summarize(all_rows, pay)
+        selectable, status, reason = mode_discard_state(daily_sum, all_sum)
         modes[m] = {
             "mode": m,
             "label": MODE_LABELS[m],
-            "daily": summarize(daily_rows, pay),
-            "all_time": summarize(all_rows, pay),
+            "daily": daily_sum,
+            "all_time": all_sum,
+            "selectable": selectable,
+            "status": status,
+            "discard_reason": reason,
         }
-    daily_acc = _leader(modes, "daily", "hit_rate")
-    daily_profit = _leader(modes, "daily", "simulated_profit_usd_1x")
-    all_acc = _leader(modes, "all_time", "hit_rate")
-    all_profit = _leader(modes, "all_time", "simulated_profit_usd_1x")
+    selectable_modes = [m for m in SHADOW_MODES if modes[m]["selectable"]]
+    discarded_modes = [m for m in SHADOW_MODES if not modes[m]["selectable"]]
+    saved = get_selected_shadow_mode(shadow_db_path)
+    effective = saved
+    fallback = False
+    if saved not in selectable_modes:
+        fallback = True
+        effective = None
+        best_profit: float | None = None
+        for m in selectable_modes:
+            prof = float(modes[m]["all_time"].get("simulated_profit_usd_1x") or 0.0)
+            if best_profit is None or prof > best_profit + 1e-12:
+                effective, best_profit = m, prof
+    daily_acc = _leader(modes, "daily", "hit_rate", require_non_negative_profit=True)
+    daily_profit = _leader(modes, "daily", "simulated_profit_usd_1x", require_non_negative_profit=True)
+    all_acc = _leader(modes, "all_time", "hit_rate", require_non_negative_profit=True)
+    all_profit = _leader(modes, "all_time", "simulated_profit_usd_1x", require_non_negative_profit=True)
     return {
+        "selectable_modes": selectable_modes,
+        "discarded_modes": discarded_modes,
+        "saved_selected_shadow_mode": saved,
+        "selected_shadow_mode_fallback": fallback,
         "ok": True,
         "modes": modes,
         "modes_order": list(SHADOW_MODES),
-        "selected_shadow_mode": get_selected_shadow_mode(shadow_db_path),
+        "selected_shadow_mode": effective,
         "default_shadow_mode": DEFAULT_SHADOW_MODE,
         "allowed_shadow_modes": list(SHADOW_MODES),
         "daily_reset_timezone": DAILY_RESET_TIMEZONE,

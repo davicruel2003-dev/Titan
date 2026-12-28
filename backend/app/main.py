@@ -753,19 +753,26 @@ def build_app(
     @app.post("/api/shadow/modes/select")
     def shadow_modes_select(payload: dict | None = None):
         """Seleciona o modo sombra exibido (estritamente sombra; não altera decisão nem envia ordens)."""
-        from .shadow_modes import InvalidShadowMode, build_shadow_modes_report, set_selected_shadow_mode
+        from .shadow_modes import (
+            DiscardedShadowMode,
+            InvalidShadowMode,
+            build_shadow_modes_report,
+            set_selected_shadow_mode,
+        )
         from .xglobal_asset_catalog import load_bridge_observed_payouts
 
         shadow_db = getattr(getattr(app.state, "shadow_learning", None), "path", None)
         mode = (payload or {}).get("mode") if isinstance(payload, dict) else None
         try:
-            set_selected_shadow_mode(shadow_db, mode)
-        except InvalidShadowMode as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        try:
             payouts = load_bridge_observed_payouts(app.state.hub.store)
         except Exception:
             payouts = {}
+        try:
+            set_selected_shadow_mode(shadow_db, mode, payouts=payouts)
+        except DiscardedShadowMode as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except InvalidShadowMode as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return build_shadow_modes_report(shadow_db, payouts=payouts)
 
     # Ponte privada e somente leitura do Tampermonkey (protegida pelo PasswordGate acima).
