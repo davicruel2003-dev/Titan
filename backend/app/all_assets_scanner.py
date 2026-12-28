@@ -39,6 +39,7 @@ MIN_CANDLES = 30
 MIN_OUTCOMES = 30
 MIN_HIT_RATE = 0.5
 DEFAULT_PAYOUT = 0.80  # payout hipotético usado só para estimar vantagem quando não há payout real
+REFERENCE_PAYOUT_PCT = 85.0  # referência explícita de payout quando a ponte não observou payout ao vivo
 MAX_ASSETS_PER_REQUEST = 500
 MAX_CANDLES_PER_REQUEST = 20000
 ALLOWED_INTERVALS = ("1m",)
@@ -899,6 +900,11 @@ def scan_shadow_opportunities(
                     "ev_85": round(ev85, 6),
                     "ev_88": round(ev88, 6),
                     "advantage_ev": round(ev85, 6),
+                    "effective_payout_pct": REFERENCE_PAYOUT_PCT,
+                    "effective_payout_source": "REFERENCE_85_PCT",
+                    "expected_profit_per_dollar": round(ev85, 6),
+                    "simulated_profit_usd_1x": round(hits * REFERENCE_PAYOUT_PCT / 100.0 - losses * 1.0, 6),
+                    "profitable_ev_positive": bool(ev85 > 0.0),
                     "above_breakeven_85": above_be,
                     "meets_target_58": meets_58,
                     "meets_lcb_58": meets_lcb_58,
@@ -1000,10 +1006,13 @@ def rank_open_assets(
             sym = canonical_symbol(row[0]) or str(row[0])
             candle_counts[sym] = candle_counts.get(sym, 0) + int(row[1])
         for row in store._conn.execute(
-            "SELECT symbol, method, result, regime FROM learning_samples WHERE result IN ('WIN','LOSS')"
+            "SELECT symbol, method, result, regime, recorded_at_ms, expiry FROM learning_samples WHERE result IN ('WIN','LOSS')"
         ).fetchall():
             sym = canonical_symbol(row[0]) or str(row[0])
-            bucket = outcomes.setdefault(sym, {"wins": 0, "n": 0, "methods": {}, "regimes": {}})
+            bucket = outcomes.setdefault(
+                sym, {"wins": 0, "n": 0, "methods": {}, "regimes": {}, "rows": []}
+            )
+            bucket["rows"].append((str(row[5] or ""), int(row[4] or 0), 1 if row[2] == "WIN" else 0))
             win = row[2] == "WIN"
             bucket["n"] += 1
             bucket["wins"] += 1 if win else 0
@@ -1041,6 +1050,11 @@ def rank_open_assets(
         live_pct = payout_rec["live_observed_payout_pct"] if payout_rec else None
         eff_payout = (live_pct / 100.0) if live_pct is not None else DEFAULT_PAYOUT
         ev = (hit * eff_payout - (1 - hit)) if hit is not None else None
+        # Lucratividade com payout efetivo: ao vivo observado (ponte) ou referência explícita 85%.
+        effective_payout_pct = float(live_pct) if live_pct is not None else REFERENCE_PAYOUT_PCT
+        eff_ref = effective_payout_pct / 100.0
+        expected_profit = (hit * eff_ref - (1 - hit)) if hit is not None else None
+        sim_profit = (wins * eff_ref - (n - wins) * 1.0) if n else 0.0
         cat_entry = lookup_catalog_asset(sym)
         if cat_entry is not None:
             asset_domain = cat_entry["domain"]
@@ -1068,7 +1082,8 @@ def rank_open_assets(
         if wl is not None:
             score = round(
                 0.55 * wl
-                + 0.25 * max(0.0, min(1.0, ((ev or 0.0) + 1.0) / (1.0 + eff_payout)))
+                + 0.15 * max(0.0, min(1.0, ((ev or 0.0) + 1.0) / (1.0 + eff_payout)))
+                + 0.10 * max(0.0, min(1.0, ((expected_profit or 0.0) + 1.0) / (1.0 + eff_ref)))
                 + 0.10 * (coherence or 0.0)
                 + 0.10 * alignment,
                 6,
@@ -1087,6 +1102,11 @@ def rank_open_assets(
             "hit_rate": None if hit is None else round(hit, 4),
             "calibrated_assertiveness": None if wl is None else round(wl, 4),
             "advantage_ev": None if ev is None else round(ev, 4),
+            "effective_payout_pct": round(effective_payout_pct, 4),
+            "effective_payout_source": "BRIDGE_OBSERVED" if live_pct is not None else "REFERENCE_85_PCT",
+            "expected_profit_per_dollar": None if expected_profit is None else round(expected_profit, 6),
+            "simulated_profit_usd_1x": round(sim_profit, 6),
+            "profitable_ev_positive": bool(expected_profit is not None and expected_profit > 0.0),
             "regime": dominant_regime,
             "regime_coherence": None if coherence is None else round(coherence, 4),
             "winning_engines": [e["engine"] for e in winning[:3]],
@@ -1194,6 +1214,15 @@ def rank_open_assets(
                 "hit_rate": opp.get("hit_rate"),
                 "calibrated_assertiveness": opp.get("wilson_lcb_95"),
                 "advantage_ev": opp.get("ev_85"),
+                "effective_payout_pct": REFERENCE_PAYOUT_PCT,
+                "effective_payout_source": "REFERENCE_85_PCT",
+                "expected_profit_per_dollar": opp.get("ev_85"),
+                "simulated_profit_usd_1x": round(
+                    int(opp.get("wins") or 0) * REFERENCE_PAYOUT_PCT / 100.0
+                    - (int(opp.get("settled_outcomes") or 0) - int(opp.get("wins") or 0)) * 1.0,
+                    6,
+                ),
+                "profitable_ev_positive": bool((opp.get("ev_85") or 0.0) > 0.0),
                 "regime": None,
                 "regime_coherence": None,
                 "winning_engines": [],
@@ -1260,7 +1289,137 @@ def rank_open_assets(
     }
     if not alias_top_one:
         payload["selected_asset"] = selected[0] if selected else None
+    _attach_profit_and_daily_windows(payload, store, resolved_shadow_path, live_payouts)
     return payload
+
+
+def _attach_profit_and_daily_windows(
+    payload: dict[str, Any],
+    store,
+    shadow_db_path: Path | None,
+    live_payouts: dict[str, Any],
+    *,
+    now_ms: int | None = None,
+) -> None:
+    """Anexa lucro simulado 1.0x (histórico + diário 00:00 America/Sao_Paulo) por ativo.
+
+    Somente leitura; o placar diário é uma janela por timestamp, nunca apaga histórico.
+    """
+    from .shadow_modes import (
+        DAILY_RESET_TIMEZONE,
+        asset_profit_windows,
+        daily_window_start_ms,
+        load_asset_outcome_rows,
+        normalize_payouts,
+        payout_for,
+    )
+
+    start_ms = daily_window_start_ms(now_ms)
+    shadow_rows = load_asset_outcome_rows(shadow_db_path)
+    bridge_rows: dict[str, list[tuple[str, int, int]]] = {}
+    with store._lock:
+        for row in store._conn.execute(
+            "SELECT symbol, expiry, recorded_at_ms, result FROM learning_samples WHERE result IN ('WIN','LOSS')"
+        ).fetchall():
+            sym = canonical_symbol(row[0]) or str(row[0])
+            bridge_rows.setdefault(sym, []).append(
+                (str(row[1] or ""), int(row[2] or 0), 1 if row[3] == "WIN" else 0)
+            )
+    pay = normalize_payouts(live_payouts)
+
+    def rows_for(sym: str) -> list[tuple[str, int, int]]:
+        key = str(sym or "").upper()
+        if key in bridge_rows:
+            return bridge_rows[key]
+        if key in shadow_rows:
+            return shadow_rows[key]
+        base = key[:-4] if key.endswith(".OTC") else key
+        return shadow_rows.get(base, [])
+
+    def enrich(item: dict[str, Any], *, interval: str | None) -> None:
+        sym = str(item.get("symbol") or "")
+        pct = item.get("effective_payout_pct")
+        if pct is None:
+            live = item.get("live_observed_payout_pct")
+            pct = float(live) if live is not None else payout_for(sym, pay)[0]
+            item["effective_payout_pct"] = round(float(pct), 4)
+            item.setdefault(
+                "effective_payout_source",
+                "BRIDGE_OBSERVED" if live is not None else payout_for(sym, pay)[1],
+            )
+        windows = asset_profit_windows(rows_for(sym), float(pct), start_ms, interval=interval)
+        item.update(windows)
+        if item.get("simulated_profit_usd_1x") is None:
+            item["simulated_profit_usd_1x"] = windows["shadow_simulated_profit_usd_1x"]
+
+    seen_lists: list[list[dict[str, Any]]] = []
+    for key in ("qualified_assets", "selected_assets"):
+        lst = payload.get(key)
+        if isinstance(lst, list):
+            seen_lists.append(lst)
+    for lst in seen_lists:
+        for it in lst:
+            if isinstance(it, dict):
+                enrich(it, interval=None)
+    sel = payload.get("selected_asset")
+    if isinstance(sel, dict):
+        enrich(sel, interval=None)
+
+    shadow = payload.get("shadow_opportunities")
+    opp_items: list[dict[str, Any]] = []
+    if isinstance(shadow, dict):
+        for key in ("all_ranked_opportunities", "qualified_opportunities"):
+            for it in shadow.get(key) or []:
+                if isinstance(it, dict):
+                    opp_items.append(it)
+        top = shadow.get("top_opportunity")
+        if isinstance(top, dict):
+            opp_items.append(top)
+    for it in opp_items:
+        enrich(it, interval=str(it.get("interval") or "") or None)
+
+    pool: list[dict[str, Any]] = []
+    for lst in seen_lists:
+        pool.extend(it for it in lst if isinstance(it, dict))
+    if not pool:
+        pool = [it for it in opp_items]
+    # Dedup por símbolo mantendo a primeira ocorrência.
+    uniq: dict[str, dict[str, Any]] = {}
+    for it in pool:
+        uniq.setdefault(str(it.get("symbol")), it)
+    candidates = [it for it in uniq.values() if int(it.get("settled_outcomes") or 0) >= 1 or int(it.get("all_time_n") or it.get("shadow_all_time_n") or 0) >= 1]
+
+    def brief(it: dict[str, Any] | None) -> dict[str, Any] | None:
+        if it is None:
+            return None
+        return {
+            "symbol": it.get("symbol"),
+            "interval": it.get("interval"),
+            "hit_rate": it.get("hit_rate"),
+            "effective_payout_pct": it.get("effective_payout_pct"),
+            "expected_profit_per_dollar": it.get("expected_profit_per_dollar"),
+            "simulated_profit_usd_1x": it.get("simulated_profit_usd_1x"),
+            "daily_n": it.get("daily_n"),
+            "daily_hit_rate": it.get("daily_hit_rate"),
+            "daily_simulated_profit_usd_1x": it.get("daily_simulated_profit_usd_1x"),
+        }
+
+    acc = [it for it in candidates if it.get("hit_rate") is not None]
+    prof = [it for it in candidates if it.get("simulated_profit_usd_1x") is not None]
+    dprof = [it for it in candidates if int(it.get("daily_n") or 0) >= 1]
+    payload["highest_accuracy_asset"] = brief(
+        max(acc, key=lambda it: (float(it["hit_rate"]), float(it.get("simulated_profit_usd_1x") or 0.0))) if acc else None
+    )
+    payload["highest_profit_asset"] = brief(
+        max(prof, key=lambda it: (float(it["simulated_profit_usd_1x"]), float(it.get("hit_rate") or 0.0))) if prof else None
+    )
+    payload["highest_daily_profit_asset"] = brief(
+        max(dprof, key=lambda it: float(it.get("daily_simulated_profit_usd_1x") or 0.0)) if dprof else None
+    )
+    payload["daily_reset_timezone"] = DAILY_RESET_TIMEZONE
+    payload["daily_window_start_ms"] = start_ms
+    payload["history_preserved"] = True
+    payload["simulated_stake_usd"] = 1.0
 
 
 def bridge_assets_status(hub) -> dict[str, Any]:
