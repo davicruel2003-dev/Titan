@@ -128,7 +128,29 @@ def normalize_asset_symbol(raw: str | None) -> str | None:
     for alias in sorted(_ASSET_ALIASES.keys(), key=len, reverse=True):
         if re.search(rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])", text):
             return _ASSET_ALIASES[alias]
-    return None
+    return _normalize_dynamic_asset_symbol(text)
+
+
+_DYNAMIC_ASSET_RE = re.compile(r"^([A-Z0-9]{2,16})(?:/([A-Z0-9]{2,12}))?(?:\.OTC)?$")
+
+
+def _normalize_dynamic_asset_symbol(text: str) -> str | None:
+    """Accept any single-token open-asset symbol, not only the 10-item seed catalog."""
+    stripped = text.strip().upper()
+    if not stripped:
+        return None
+    if " " in stripped and "/" not in stripped:
+        return None
+    compact = re.sub(r"\s+", "", stripped)
+    match = _DYNAMIC_ASSET_RE.match(compact)
+    if not match:
+        return None
+    base = match.group(1) + (match.group(2) or "")
+    if base.isdigit() or len(base) < 3:
+        return None
+    if not re.search(r"[A-Z]", base):
+        return None
+    return base + ".OTC"
 
 
 def parse_balance_info(balance_text: str | None) -> tuple[float | None, str]:
@@ -297,7 +319,7 @@ def select_open_assets(
     if candidates:
         for idx, item in enumerate(candidates):
             sym = normalize_asset_symbol(item.get("symbol") or item.get("asset"))
-            if not sym or sym not in TITAN_ASSET_CATALOG:
+            if not sym:
                 continue
             if bool(item.get("market_closed", False) or item.get("marketClosed", False)):
                 continue
@@ -353,7 +375,7 @@ def parse_voice_command(text: str | None) -> dict[str, Any]:
             if cnt_match:
                 parsed_cnt = int(cnt_match.group(1))
                 if parsed_cnt > 0:
-                    target_asset_count = min(parsed_cnt, len(TITAN_ASSET_CATALOG))
+                    target_asset_count = parsed_cnt
         neg_match = re.search(r"-\s*\d+(?:[.,]\d+)?", lower)
         if neg_match:
             val = float(neg_match.group(0).replace(" ", "").replace(",", "."))

@@ -109,7 +109,19 @@ object CompanionSafetyEngine {
                 return ASSET_ALIASES[alias]
             }
         }
-        return null
+        return normalizeDynamicAsset(upper)
+    }
+
+    private fun normalizeDynamicAsset(text: String): String? {
+        val stripped = text.trim().uppercase()
+        if (stripped.isEmpty()) return null
+        if (stripped.contains(' ') && !stripped.contains('/')) return null
+        val compact = stripped.replace(Regex("""\s+"""), "")
+        val match = Regex("^([A-Z0-9]{2,16})(?:/([A-Z0-9]{2,12}))?(?:[.]OTC)?$").matchEntire(compact) ?: return null
+        val base = match.groupValues[1] + match.groupValues[2]
+        if (base.all { it.isDigit() } || base.length < 3) return null
+        if (base.none { it.isLetter() }) return null
+        return base + ".OTC"
     }
 
     fun canSwitchMode(target: AccountMode, confirmed: Boolean): Pair<Boolean, String> {
@@ -186,7 +198,7 @@ object CompanionSafetyEngine {
         val openPool = candidates
             .mapNotNull { c ->
                 val sym = normalizeAsset(c.symbol) ?: return@mapNotNull null
-                if (c.marketClosed || sym !in ASSET_CATALOG) null else AssetCandidate(sym, c.score, false)
+                if (c.marketClosed) null else AssetCandidate(sym, c.score, false)
             }
             .sortedByDescending { it.score }
 

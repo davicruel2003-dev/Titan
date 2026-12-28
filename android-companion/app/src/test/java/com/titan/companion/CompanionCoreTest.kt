@@ -8,6 +8,19 @@ import com.titan.companion.core.ScreenTreeParser
 import com.titan.companion.core.UiTextNode
 import com.titan.companion.core.VoiceCommandParser
 import com.titan.companion.core.VoiceIntent
+import com.titan.companion.core.OrbState
+import com.titan.companion.core.UltronWakeWord
+import com.titan.companion.core.WakeRoute
+import com.titan.companion.core.OrbHysteresis
+import com.titan.companion.core.OrbOverlayMath
+import com.titan.companion.core.OrbSingletonState
+import com.titan.companion.core.UltronVoiceProfile
+import com.titan.companion.core.OrbAudioLevel
+import com.titan.companion.core.JarvisVoiceSelector
+import com.titan.companion.core.VoiceCandidate
+import com.titan.companion.core.JarvisLocalResponder
+import com.titan.companion.core.JarvisConversationGate
+import com.titan.companion.core.BargeInDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -249,5 +262,366 @@ class CompanionCoreTest {
 
         val deltaDown = ScreenTreeParser.computeTickDelta(1.08462, 1.08457)
         assertEquals(-0.00005, deltaDown ?: 0.0, 0.0000001)
+    }
+
+    @Test
+    fun testOrbStateVisualParametersOrderingAndStoppedIsStatic() {
+        val idle = OrbState.IDLE.visual()
+        val monitoring = OrbState.MONITORING.visual()
+        val speaking = OrbState.SPEAKING.visual()
+        val stopped = OrbState.STOPPED.visual()
+
+        assertEquals("EM ESPERA", OrbState.IDLE.label)
+        assertEquals("MONITORANDO", OrbState.MONITORING.label)
+        assertEquals("FALANDO", OrbState.SPEAKING.label)
+        assertEquals("PARADO", OrbState.STOPPED.label)
+
+        assertEquals(0.78f, idle.scale, 0.0001f)
+        assertEquals(0.92f, monitoring.scale, 0.0001f)
+        assertEquals(1.05f, speaking.scale, 0.0001f)
+
+        assertTrue(speaking.scale > monitoring.scale)
+        assertTrue(monitoring.scale > idle.scale)
+        assertTrue(speaking.rotationSpeed > monitoring.rotationSpeed)
+        assertTrue(monitoring.rotationSpeed > idle.rotationSpeed)
+        assertTrue(speaking.waveSpeed > monitoring.waveSpeed)
+        assertTrue(monitoring.waveSpeed > idle.waveSpeed)
+        assertTrue(speaking.waveAmplitude > monitoring.waveAmplitude)
+        assertTrue(monitoring.waveAmplitude > idle.waveAmplitude)
+
+        assertFalse(stopped.animated)
+        assertTrue(stopped.muted)
+        assertEquals(0f, stopped.rotationSpeed, 0.0001f)
+        assertEquals(0f, stopped.waveSpeed, 0.0001f)
+        assertEquals(0f, stopped.waveAmplitude, 0.0001f)
+        assertTrue(monitoring.coreVisible)
+        assertFalse(idle.coreVisible)
+
+        assertEquals(OrbState.STOPPED, OrbState.resolve(killSwitch = true, speaking = true, monitoring = true))
+        assertEquals(OrbState.SPEAKING, OrbState.resolve(killSwitch = false, speaking = true, monitoring = true))
+        assertEquals(OrbState.MONITORING, OrbState.resolve(killSwitch = false, speaking = false, monitoring = true))
+        assertEquals(OrbState.IDLE, OrbState.resolve(killSwitch = false, speaking = false, monitoring = false))
+
+        assertEquals(0.86f, UltronVoiceProfile.PITCH, 0.0001f)
+        assertEquals(0.94f, UltronVoiceProfile.SPEECH_RATE, 0.0001f)
+    }
+
+    @Test
+    fun testDynamicMultiAssetSelectionKeepsSymbolsOutsideSeedCatalog() {
+        val dynamic = listOf(
+            "BTCUSDT.OTC", "ETHUSDT.OTC", "SOLUSDT.OTC", "XRPUSDT.OTC", "ADAUSDT.OTC",
+            "EURUSD.OTC", "GBPUSD.OTC", "EURGBP.OTC", "USDJPY.OTC", "GOOGLUSDT.OTC",
+            "NZDUSD.OTC", "AUDCAD.OTC", "DOGEUSDT.OTC", "USDCHF.OTC", "NZDJPY.OTC", "LTCUSDT.OTC"
+        )
+        assertEquals("NZDUSD.OTC", CompanionSafetyEngine.normalizeAsset("NZDUSD.OTC"))
+        assertEquals("AUDCAD.OTC", CompanionSafetyEngine.normalizeAsset("AUDCAD"))
+        assertEquals("DOGEUSDT.OTC", CompanionSafetyEngine.normalizeAsset("DOGEUSDT.OTC"))
+        assertEquals("NZDUSD.OTC", CompanionSafetyEngine.normalizeAsset("NZD/USD"))
+
+        val candidates = dynamic.mapIndexed { idx, sym ->
+            AssetCandidate(sym, score = 0.99 - idx * 0.01, marketClosed = false)
+        }
+        val allOpen = CompanionSafetyEngine.selectOpenAssets(candidates, selectAll = true)
+        assertEquals(16, allOpen.size)
+        assertTrue(allOpen.contains("NZDUSD.OTC"))
+        assertTrue(allOpen.contains("AUDCAD.OTC"))
+        assertTrue(allOpen.contains("DOGEUSDT.OTC"))
+
+        val top15 = CompanionSafetyEngine.selectOpenAssets(candidates, targetAssetCount = 15)
+        assertEquals(15, top15.size)
+
+        val voice15 = VoiceCommandParser.parse("Ultron, operar em 15 ativos")
+        assertEquals(15, voice15.targetAssetCount)
+    }
+
+    @Test
+    fun testOrbPositionClampingKeepsOrbInsideScreenBounds() {
+        val topLeft = OrbOverlayMath.clampPosition(-40, -10, 100, 120, 1080, 1920)
+        assertEquals(0, topLeft.first)
+        assertEquals(0, topLeft.second)
+
+        val bottomRight = OrbOverlayMath.clampPosition(2000, 3000, 100, 120, 1080, 1920)
+        assertEquals(980, bottomRight.first)
+        assertEquals(1800, bottomRight.second)
+
+        val inside = OrbOverlayMath.clampPosition(240, 360, 100, 120, 1080, 1920)
+        assertEquals(240, inside.first)
+        assertEquals(360, inside.second)
+    }
+
+    @Test
+    fun testDismissHitZoneMathAtBottomCenter() {
+        val zone = OrbOverlayMath.dismissZoneCenter(1080, 1920, 64, 28)
+        assertEquals(540f, zone.first, 0.01f)
+        assertEquals(1920f - 28f - 32f, zone.second, 0.01f)
+
+        assertTrue(
+            OrbOverlayMath.isInsideDismissZone(zone.first, zone.second, zone.first, zone.second, 40f)
+        )
+        assertTrue(
+            OrbOverlayMath.isInsideDismissZone(zone.first + 30f, zone.second, zone.first, zone.second, 40f)
+        )
+        assertFalse(
+            OrbOverlayMath.isInsideDismissZone(zone.first + 80f, zone.second, zone.first, zone.second, 40f)
+        )
+        assertFalse(
+            OrbOverlayMath.isInsideDismissZone(20f, 20f, zone.first, zone.second, 40f)
+        )
+    }
+
+    @Test
+    fun testOrbSingletonAttachIsIdempotent() {
+        OrbSingletonState.resetForTest()
+        assertTrue(OrbSingletonState.requestOrbAttach())
+        assertFalse(OrbSingletonState.requestOrbAttach())
+        assertEquals(1, OrbSingletonState.orbAttachCount)
+        assertTrue(OrbSingletonState.orbAttached)
+
+        assertTrue(OrbSingletonState.requestDismissAttach())
+        assertFalse(OrbSingletonState.requestDismissAttach())
+        assertEquals(1, OrbSingletonState.dismissAttachCount)
+
+        OrbSingletonState.releaseOrb()
+        assertFalse(OrbSingletonState.orbAttached)
+        assertTrue(OrbSingletonState.requestOrbAttach())
+        assertEquals(2, OrbSingletonState.orbAttachCount)
+
+        OrbSingletonState.releaseDismiss()
+        assertFalse(OrbSingletonState.dismissAttached)
+        OrbSingletonState.resetForTest()
+    }
+
+    @Test
+    fun testWakeWordDetectionAndRouting() {
+        assertTrue(UltronWakeWord.containsWakeWord("Ultron"))
+        assertTrue(UltronWakeWord.containsWakeWord("ultro"))
+        assertTrue(UltronWakeWord.containsWakeWord("ei ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("Ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("Ei Ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("Olá Ultron"))
+        assertTrue(UltronWakeWord.isWakeOnly("O Ultron"))
+
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Ultron", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("ultro", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("ei ultron", false).route)
+
+        val operate = UltronWakeWord.route("Ultron operar com 20 dólares", false)
+        assertEquals(WakeRoute.CONTROL_COMMAND, operate.route)
+
+        val bank = UltronWakeWord.route("Ultron qual a banca", false)
+        assertEquals(WakeRoute.CHAT, bank.route)
+
+        assertEquals(WakeRoute.IGNORE, UltronWakeWord.route("qual a banca", false).route)
+        assertEquals(WakeRoute.CHAT, UltronWakeWord.route("qual a banca", true).route)
+        assertEquals(WakeRoute.CONTROL_COMMAND, UltronWakeWord.route("operar com 20 dólares", true).route)
+    }
+
+    @Test
+    fun testOrbHysteresisHoldsMonitoringAndListeningHasPriority() {
+        val now = 100_000L
+        assertTrue(
+            OrbHysteresis.monitoringActive(
+                accessibilityConnected = false,
+                paused = false,
+                lastMonitoringAtMs = now - 5_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            OrbHysteresis.monitoringActive(
+                accessibilityConnected = false,
+                paused = false,
+                lastMonitoringAtMs = now - 16_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            OrbHysteresis.monitoringActive(
+                accessibilityConnected = true,
+                paused = true,
+                lastMonitoringAtMs = now,
+                nowMs = now
+            )
+        )
+        assertEquals(
+            OrbState.LISTENING,
+            OrbState.resolve(killSwitch = false, speaking = false, monitoring = true, listening = true)
+        )
+        assertEquals(
+            OrbState.SPEAKING,
+            OrbState.resolve(killSwitch = false, speaking = true, monitoring = true, listening = true)
+        )
+        assertEquals("OUVINDO", OrbState.LISTENING.label)
+    }
+
+    @Test
+    fun testJarvisWakeWordIsPrimaryAndUltronRemainsAlias() {
+        assertTrue(UltronWakeWord.containsWakeWord("Jarvis"))
+        assertTrue(UltronWakeWord.containsWakeWord("járvis"))
+        assertTrue(UltronWakeWord.containsWakeWord("javis"))
+        assertTrue(UltronWakeWord.containsWakeWord("javes"))
+        assertTrue(UltronWakeWord.containsWakeWord("jarves"))
+        assertTrue(UltronWakeWord.containsWakeWord("ei jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Ei Jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Olá Jarvis"))
+        assertTrue(UltronWakeWord.isWakeOnly("Oi Jarvis"))
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Jarvis", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("ei jarvis", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("javis", false).route)
+        assertEquals(WakeRoute.CONTROL_COMMAND, UltronWakeWord.route("Jarvis operar com 20 dólares", false).route)
+        assertEquals(WakeRoute.CHAT, UltronWakeWord.route("Jarvis qual a banca", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Ultron", false).route)
+    }
+
+    @Test
+    fun testAudioLevelKeepsOuterRibbonCalmWhenSilentAndScalesWithVolume() {
+        assertEquals(0f, OrbAudioLevel.normalizeMicRms(-2f), 0.0001f)
+        assertEquals(0f, OrbAudioLevel.normalizeMicRms(1.5f), 0.0001f)
+        val quiet = OrbAudioLevel.normalizeMicRms(4f)
+        val loud = OrbAudioLevel.normalizeMicRms(9f)
+        assertTrue(quiet > 0f)
+        assertTrue(loud > quiet)
+        assertEquals(1f, OrbAudioLevel.normalizeMicRms(12f), 0.0001f)
+
+        assertEquals(0f, OrbAudioLevel.ribbonAmplitude(100f, 0f), 0.0001f)
+        assertTrue(OrbAudioLevel.ribbonAmplitude(100f, 0.8f) > OrbAudioLevel.ribbonAmplitude(100f, 0.2f))
+
+        val rising = OrbAudioLevel.smooth(0f, 1f)
+        assertTrue(rising in 0.25f..0.35f)
+        val falling = OrbAudioLevel.smooth(1f, 0f)
+        assertTrue(falling in 0.65f..0.75f)
+        var level = 1f
+        repeat(12) { level = OrbAudioLevel.smooth(level, 0f) }
+        assertEquals(0f, level, 0.0001f)
+
+        assertEquals(0.6f, OrbAudioLevel.effectiveLevel(0.6f, 1000L, 1100L), 0.0001f)
+        assertEquals(0f, OrbAudioLevel.effectiveLevel(0.6f, 1000L, 1300L), 0.0001f)
+
+        val silence = ByteArray(64)
+        assertEquals(0f, OrbAudioLevel.pcmRmsLevel(silence), 0.0001f)
+        val loudPcm = ByteArray(64)
+        var i = 0
+        while (i + 1 < loudPcm.size) {
+            loudPcm[i] = 0x00
+            loudPcm[i + 1] = 0x40
+            i += 2
+        }
+        assertTrue(OrbAudioLevel.pcmRmsLevel(loudPcm) > 0.4f)
+    }
+
+    @Test
+    fun testJarvisVoiceSelectorPrefersMalePtBrAndFlagsFemaleOnlyDevices() {
+        fun v(name: String, network: Boolean = false) = VoiceCandidate(name, "pt", "BR", network)
+        val mixed = listOf(
+            v("pt-br-x-afs-local"),
+            v("pt-br-x-ptb-local"),
+            v("pt-br-x-pte-network", true),
+            v("pt-br-x-ptd-local"),
+            v("pt-br-x-pte-local")
+        )
+        val picked = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed)
+        assertEquals("pt-br-x-ptd-local", picked.name)
+        assertTrue(picked.maleVoiceInstalled)
+        assertEquals(0.86f, picked.pitch, 0.0001f)
+        assertEquals(0.94f, picked.speechRate, 0.0001f)
+
+        val pteOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-pte-local")))
+        assertEquals("pt-br-x-pte-local", pteOnly.name)
+
+        val femaleOnly = JarvisVoiceSelector.pickBestMalePtBrVoice(listOf(v("pt-br-x-afs-local"), v("pt-br-x-ptb-local")))
+        assertFalse(femaleOnly.maleVoiceInstalled)
+        assertEquals(0.90f, femaleOnly.pitch, 0.0001f)
+        assertEquals(0.96f, femaleOnly.speechRate, 0.0001f)
+
+        val manual = JarvisVoiceSelector.pickBestMalePtBrVoice(mixed, "pt-br-x-pte-local")
+        assertEquals("pt-br-x-pte-local", manual.name)
+        assertEquals("pt-br-x-afs-local", JarvisVoiceSelector.nextVoiceName(listOf(v("pt-br-x-afs-local"), v("pt-br-x-ptd-local")), "pt-br-x-ptd-local"))
+    }
+
+    @Test
+    fun testJarvisLocalResponderAnswersGreetingsOfflineAndLeavesMarketQuestionsForChat() {
+        JarvisLocalResponder.resetRotation()
+        assertEquals("Sim, senhor. Estou escutando.", JarvisLocalResponder.replyFor("Jarvis, você tá me escutando?", null))
+        assertEquals("Bom dia, senhor. Estou à disposição.", JarvisLocalResponder.replyFor("bom dia", null))
+        assertEquals("Eu sou o Jarvis, assistente do TITAN, senhor.", JarvisLocalResponder.replyFor("quem é você?", null))
+        assertEquals("Sim, senhor. Estou ouvindo.", JarvisLocalResponder.replyFor("não entendi", "Sim, senhor. Estou ouvindo."))
+        assertEquals(JarvisLocalResponder.WAKE_REPLY, JarvisLocalResponder.replyFor("Jarvis", null))
+        assertNull(JarvisLocalResponder.replyFor("Jarvis qual a banca", null))
+        assertEquals(WakeRoute.CHAT, UltronWakeWord.route("Jarvis qual a banca", false).route)
+        assertEquals(WakeRoute.WAKE_ONLY, UltronWakeWord.route("Jarvis", false).route)
+    }
+
+    @Test
+    fun testPassiveStandbyIgnoresSpeechWithoutJarvisWakeWord() {
+        assertFalse(JarvisConversationGate.acceptsUtterance("bom dia", false))
+        assertFalse(JarvisConversationGate.acceptsUtterance("você tá me escutando?", false))
+        assertFalse(JarvisConversationGate.acceptsUtterance("qual a banca", false))
+        assertFalse(JarvisConversationGate.acceptsUtterance("", false))
+        assertTrue(JarvisConversationGate.acceptsUtterance("Jarvis", false))
+        assertTrue(JarvisConversationGate.acceptsUtterance("ei jarvis", false))
+        assertTrue(JarvisConversationGate.acceptsUtterance("qual a banca", true))
+        assertFalse(JarvisConversationGate.drivesMicLevel(false, false))
+        assertTrue(JarvisConversationGate.drivesMicLevel(true, false))
+        assertTrue(JarvisConversationGate.drivesMicLevel(false, true))
+        assertEquals(WakeRoute.IGNORE, UltronWakeWord.route("bom dia", false).route)
+    }
+
+    // ---- PROPOSTA GB-157 (não compilada): testes novos para os patches ----
+
+    @Test
+    fun testWakeReplyGreetsJeffAndLocalRepliesVary() {
+        JarvisLocalResponder.resetRotation()
+        assertEquals("Olá, Jeff. O que vamos fazer?", JarvisLocalResponder.WAKE_REPLY)
+        assertEquals("Olá, Jeff. O que vamos fazer?", JarvisLocalResponder.replyFor("Jarvis", null))
+        val a = JarvisLocalResponder.replyFor("quem é você?", null)
+        val b = JarvisLocalResponder.replyFor("quem é você?", null)
+        assertTrue(a != null && a.contains("Jarvis"))
+        assertTrue(a != b)
+        assertNull(JarvisLocalResponder.replyFor("Jarvis qual a banca", null))
+    }
+
+    @Test
+    fun testEndConversationPhrasesDoNotCatchMarketQuestions() {
+        assertTrue(JarvisLocalResponder.isEndConversation("tchau"))
+        assertTrue(JarvisLocalResponder.isEndConversation("Jarvis, encerrar conversa"))
+        assertFalse(JarvisLocalResponder.isEndConversation("qual a banca"))
+        assertFalse(JarvisLocalResponder.isEndConversation("parar"))
+    }
+
+    private fun pcmFrame(amplitude: Int): ByteArray {
+        val out = ByteArray(640)
+        var i = 0
+        while (i + 1 < out.size) {
+            val v = if ((i / 2) % 2 == 0) amplitude else -amplitude
+            out[i] = (v and 0xFF).toByte()
+            out[i + 1] = ((v shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
+    }
+
+    @Test
+    fun testBargeInDetectorIgnoresEchoAndFiresOnSustainedUserSpeech() {
+        val detector = BargeInDetector()
+        val echo = pcmFrame(600)      // eco baixo do alto-falante
+        val user = pcmFrame(9000)     // voz do usuário perto do microfone
+        repeat(40) { assertFalse(detector.onFrame(echo)) }
+        var fired = false
+        repeat(8) { if (detector.onFrame(user)) fired = true }
+        assertTrue(fired)
+        // Depois de disparar, não dispara de novo até reset().
+        assertFalse(detector.onFrame(user))
+        detector.reset()
+        assertFalse(detector.triggered)
+    }
+
+    @Test
+    fun testBargeInDetectorDoesNotFireOnShortNoiseBurst() {
+        val detector = BargeInDetector()
+        repeat(20) { detector.onFrame(pcmFrame(500)) }
+        assertFalse(detector.onFrame(pcmFrame(9000)))
+        assertFalse(detector.onFrame(pcmFrame(9000)))
+        repeat(10) { assertFalse(detector.onFrame(pcmFrame(500))) }
     }
 }

@@ -139,8 +139,17 @@
   }
 
   // -------------------------------------------------------------------------
-  // Reconhecimento de Voz (pt-BR) + Wake Word "Ultron" + Interrupção (Barge-in)
+  // Reconhecimento de Voz (pt-BR) + Wake Word "Jarvis" + Interrupção (Barge-in)
   // -------------------------------------------------------------------------
+
+  function matchesJarvisWake(transcript) {
+    const normalized = String(transcript || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    return /\b(?:jarvis|javis|javes|jarves|ultron|ultro|autron)\b/.test(normalized);
+  }
+
   function startVoiceRecognition(wakeMode) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
@@ -161,7 +170,7 @@
     rec.continuous = Boolean(wakeMode || uState.prefs.continuous_conversation);
     rec.onstart = () => {
       uState.listening = true;
-      setStatus(wakeMode ? "Aguardando 'Ultron'..." : "Ouvindo (pt-BR)...", "listening");
+      setStatus(wakeMode ? "Aguardando 'Jarvis'..." : "Ouvindo (pt-BR)...", "listening");
       paint();
     };
     rec.onspeechstart = () => {
@@ -173,7 +182,7 @@
       if (!last || !last[0]) return;
       const transcript = (last[0].transcript || "").trim();
       if (!transcript) return;
-      if (wakeMode && !/ultron/i.test(transcript)) {
+      if (wakeMode && !matchesJarvisWake(transcript)) {
         // Evita falsos acionamentos quando modo wake word está ativo
         return;
       }
@@ -501,7 +510,7 @@
       return (
         '<div class="ultron-msg assistant">' +
         'Olá. Sou o <b>ULTRON AI</b>, integrado ao TITAN VISION AI (voz padrão: <i>Jarvis pt-BR calmo</i>).<br/>' +
-        'Diga <b>"Ultron"</b>, pergunte sobre clima, notícias, ativos, motores do TITAN ou clique em <b>COMPARTILHAR TELA</b> para analisar gráficos comigo.' +
+        'Diga <b>"Jarvis"</b>, pergunte sobre clima, notícias, ativos, motores do TITAN ou clique em <b>COMPARTILHAR TELA</b> para analisar gráficos comigo.' +
         '<div class="ultron-msg-meta"><span>REAL_ORDERS=0 · DECISION=AGUARDAR · Custo R$ 0</span></div></div>'
       );
     }
@@ -678,7 +687,7 @@
       '<div class="ultron-kv"><span>Modelo</span><b>' + esc(mp.model_name || "ultron-hybrid-local-v1") + "</b></div>" +
       '<div class="ultron-kv"><span>Claude usado / Custo</span><b>Não / R$ 0</b></div>' +
       '<div class="ultron-kv"><span>Latência média / p95</span><b>' + esc(lat.avg_ms ?? 0) + " ms / " + esc(lat.p95_ms ?? 0) + " ms</b></div>" +
-      '<div class="ultron-note" style="margin-top:6px">No Chrome Android, o wake word "Ultron" requer aba ativa com permissão explícita de microfone (sem garantia em tela bloqueada).</div>' +
+      '<div class="ultron-note" style="margin-top:6px">No Chrome Android, o wake word "Jarvis" requer aba ativa com permissão explícita de microfone (sem garantia em tela bloqueada).</div>' +
       "</div></div>" +
       '<div class="ultron-card"><h4>Memória Contextual Editável (Zero Senhas/Tokens)</h4>' +
       memRows +
@@ -736,7 +745,7 @@
         '<div id="ultron-feed" class="ultron-feed">' + renderFeedHtml() + "</div>" +
         '<div class="ultron-toolbar">' +
         '<button type="button" class="ultron-btn ' + (uState.listening ? "active" : "") + '" id="u-mic-btn">Microfone</button>' +
-        '<button type="button" class="ultron-btn" id="u-wake-btn">Ativar "Ultron"</button>' +
+        '<button type="button" class="ultron-btn" id="u-wake-btn">Ativar "Jarvis"</button>' +
         '<button type="button" class="ultron-btn ' + (uState.screenActive ? "active" : "") + '" id="u-share-btn">COMPARTILHAR TELA</button>' +
         '<label class="ultron-btn" for="u-print-input" style="cursor:pointer">Enviar print / foto<input type="file" id="u-print-input" accept="image/*" class="ultron-hidden"/></label>' +
         '<button type="button" class="ultron-btn danger" id="u-stop-speech">Interromper fala</button>' +

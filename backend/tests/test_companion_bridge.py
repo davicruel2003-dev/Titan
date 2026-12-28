@@ -266,3 +266,30 @@ def test_websocket_full_roundtrip_and_balance_reconciliation(companion_client: T
         )
         ack = ws.receive_json()
         assert ack["type"] == "ack_recorded" and ack["balance_delta"] == -1.0
+
+
+def test_dynamic_open_assets_beyond_seed_catalog_are_not_dropped() -> None:
+    dynamic = [
+        "BTCUSDT.OTC", "ETHUSDT.OTC", "SOLUSDT.OTC", "XRPUSDT.OTC", "ADAUSDT.OTC",
+        "EURUSD.OTC", "GBPUSD.OTC", "EURGBP.OTC", "USDJPY.OTC", "GOOGLUSDT.OTC",
+        "NZDUSD.OTC", "AUDCAD.OTC", "DOGEUSDT.OTC", "USDCHF.OTC", "NZDJPY.OTC", "LTCUSDT.OTC",
+    ]
+    assert len(dynamic) >= 15
+    assert normalize_asset_symbol("NZDUSD.OTC") == "NZDUSD.OTC"
+    assert normalize_asset_symbol("AUDCAD.OTC") == "AUDCAD.OTC"
+    assert normalize_asset_symbol("DOGEUSDT.OTC") == "DOGEUSDT.OTC"
+    assert normalize_asset_symbol("NZD/USD") == "NZDUSD.OTC"
+    assert normalize_asset_symbol("ETH") == "ETHUSDT.OTC"
+
+    candidates = [
+        {"symbol": sym, "score": 0.99 - i * 0.01, "market_closed": False}
+        for i, sym in enumerate(dynamic)
+    ]
+    selected_all = select_open_assets(candidates, target_asset_count="ALL")["selected_assets"]
+    assert len(selected_all) == 16
+    for sym in ("NZDUSD.OTC", "AUDCAD.OTC", "DOGEUSDT.OTC", "USDCHF.OTC", "NZDJPY.OTC", "LTCUSDT.OTC"):
+        assert sym in selected_all
+
+    selected_15 = select_open_assets(candidates, target_asset_count=15)["selected_assets"]
+    assert len(selected_15) == 15
+    assert parse_voice_command("Ultron, operar em 15 ativos")["target_asset_count"] == 15
