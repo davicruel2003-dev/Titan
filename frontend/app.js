@@ -2971,7 +2971,7 @@ function render() {
   const deskOn = state.view === "operar" || state.view === "simular";
   const desk = $("desk");
   if (desk) desk.classList.toggle("hidden", !deskOn);
-  ["inicio","operar","historico","radar","perfil","estudo"].forEach((name) => {
+  ["inicio","operar","historico","radar","perfil","estudo","ultron"].forEach((name) => {
     $("view-" + name).classList.toggle("hidden", name !== state.view);
   });
   document.querySelectorAll("#dock button").forEach((button) => button.classList.toggle("on", button.dataset.go === state.view));
@@ -2982,6 +2982,7 @@ function render() {
   if (state.view === "radar") renderRadar();
   if (state.view === "perfil") renderPerfil();
   if (state.view === "estudo") renderEstudo();
+  if (state.view === "ultron" && typeof window.renderUltronView === "function") window.renderUltronView();
 }
 
 function go(name) {
