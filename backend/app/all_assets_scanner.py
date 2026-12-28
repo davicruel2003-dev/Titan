@@ -1405,8 +1405,17 @@ def _attach_profit_and_daily_windows(
         }
 
     acc = [it for it in candidates if it.get("hit_rate") is not None]
-    prof = [it for it in candidates if it.get("simulated_profit_usd_1x") is not None]
-    dprof = [it for it in candidates if int(it.get("daily_n") or 0) >= 1]
+    # Nunca recomendar ativo com lucro simulado negativo (descartado por prejuízo).
+    prof = [
+        it
+        for it in candidates
+        if it.get("simulated_profit_usd_1x") is not None and float(it["simulated_profit_usd_1x"]) >= 0.0
+    ]
+    dprof = [
+        it
+        for it in candidates
+        if int(it.get("daily_n") or 0) >= 1 and float(it.get("daily_simulated_profit_usd_1x") or 0.0) >= 0.0
+    ]
     payload["highest_accuracy_asset"] = brief(
         max(acc, key=lambda it: (float(it["hit_rate"]), float(it.get("simulated_profit_usd_1x") or 0.0))) if acc else None
     )

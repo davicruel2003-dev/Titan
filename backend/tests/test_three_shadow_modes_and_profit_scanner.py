@@ -338,3 +338,199 @@ def test_scanner_shadow_opportunities_daily_by_interval(app_client):
     s15 = by[("SOLUSDT", "15m")]
     assert s15["daily_n"] == 1
     assert s15["daily_simulated_profit_usd_1x"] == pytest.approx(-1.0)
+
+def _save_selection(db: Path, mode: str) -> None:
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS shadow_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO shadow_state (key, value) VALUES ('selected_shadow_mode', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (mode,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_negative_profit_mode_discarded_and_select_rejected(app_client):
+    app, client, _ = app_client
+    _, today, yesterday = _today_and_yesterday()
+    db = Path(app.state.shadow_learning.path)
+    conn = sqlite3.connect(db)
+    try:
+        # clássico: 2 wins + 8 losses => lucro negativo (como -US$ 338 no histórico real)
+        for i in range(2):
+            _pred(conn, "BTCUSDT", "5m", yesterday + i, 1)
+        for i in range(8):
+            _pred(conn, "BTCUSDT", "15m", today + i, 0)
+        # rápido e seletivo lucrativos
+        for i in range(4):
+            _ces(conn, "ETHUSDT", "1m", today + 100 + i, 1, allowed=1, htf=1)
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = client.get("/api/shadow/modes", headers=_auth()).json()
+    classic = body["modes"][MODE_CLASSIC]
+    assert classic["all_time"]["simulated_profit_usd_1x"] < 0
+    assert classic["selectable"] is False
+    assert classic["status"] == "DISCARDED_NEGATIVE_PROFIT"
+    assert classic["discard_reason"] == "NEGATIVE_SIMULATED_PROFIT"
+    assert MODE_CLASSIC in body["discarded_modes"]
+    assert MODE_CLASSIC not in body["selectable_modes"]
+    for m in (MODE_1M_FAST, MODE_1M_SELECTIVE):
+        assert body["modes"][m]["selectable"] is True
+        assert body["modes"][m]["status"] == "ACTIVE_PROFITABLE"
+        assert body["modes"][m]["discard_reason"] is None
+        assert m in body["selectable_modes"]
+    for scope in ("daily", "all_time"):
+        assert body["leaders"][scope]["highest_accuracy_mode"] != MODE_CLASSIC
+        assert body["leaders"][scope]["highest_profit_mode"] != MODE_CLASSIC
+    for key in (
+        "highest_accuracy_mode",
+        "highest_profit_mode",
+        "highest_accuracy_mode_all_time",
+        "highest_profit_mode_all_time",
+    ):
+        assert body[key] != MODE_CLASSIC
+
+    bad = client.post("/api/shadow/modes/select", headers=_auth(), json={"mode": MODE_CLASSIC})
+    assert bad.status_code == 400
+    assert bad.json()["detail"] == "Modo descartado por prejuízo simulado negativo"
+    assert client.get("/api/shadow/modes", headers=_auth()).json()["selected_shadow_mode"] != MODE_CLASSIC
+
+    ok = client.post("/api/shadow/modes/select", headers=_auth(), json={"mode": MODE_1M_FAST})
+    assert ok.status_code == 200
+    assert ok.json()["selected_shadow_mode"] == MODE_1M_FAST
+    assert body["decision"] == "AGUARDAR" and body["real_orders"] == 0
+
+
+def test_daily_negative_profit_with_five_entries_discards_mode(tmp_path):
+    db = tmp_path / "shadow_learning.db"
+    _ensure_db(db)
+    _, today, yesterday = _today_and_yesterday()
+    conn = sqlite3.connect(db)
+    try:
+        # rápido: ontem 10 wins (histórico positivo), hoje 5 losses (diário negativo, n=5)
+        for i in range(10):
+            _ces(conn, "XRPUSDT", "1m", yesterday + i, 1, allowed=0, htf=0)
+        for i in range(5):
+            _ces(conn, "XRPUSDT", "1m", today + i, 0, allowed=0, htf=0)
+        conn.commit()
+    finally:
+        conn.close()
+    rep = build_shadow_modes_report(db)
+    fast = rep["modes"][MODE_1M_FAST]
+    assert fast["all_time"]["simulated_profit_usd_1x"] > 0
+    assert fast["daily"]["n"] == 5 and fast["daily"]["simulated_profit_usd_1x"] < 0
+    assert fast["selectable"] is False
+    assert fast["discard_reason"] == "NEGATIVE_SIMULATED_PROFIT"
+    assert MODE_1M_FAST in rep["discarded_modes"]
+    # modos sem amostra continuam selecionáveis (aguardando amostra)
+    assert rep["modes"][MODE_CLASSIC]["selectable"] is True
+    assert rep["modes"][MODE_CLASSIC]["status"] == "AWAITING_SAMPLE"
+
+
+def test_saved_discarded_selection_falls_back_to_best_selectable(tmp_path):
+    db = tmp_path / "shadow_learning.db"
+    _ensure_db(db)
+    _, today, _ = _today_and_yesterday()
+    conn = sqlite3.connect(db)
+    try:
+        for i in range(6):
+            _pred(conn, "BTCUSDT", "5m", today + i, 0)  # clássico negativo
+        for i in range(2):
+            _ces(conn, "ETHUSDT", "1m", today + 50 + i, 1, allowed=1, htf=1)  # seletivo +1.70
+        for i in range(3):
+            _ces(conn, "XRPUSDT", "1m", today + 80 + i, 1, allowed=0, htf=0)  # rápido +4.25
+        conn.commit()
+    finally:
+        conn.close()
+    _save_selection(db, MODE_CLASSIC)
+    rep = build_shadow_modes_report(db)
+    assert rep["saved_selected_shadow_mode"] == MODE_CLASSIC
+    assert rep["selected_shadow_mode_fallback"] is True
+    assert rep["selected_shadow_mode"] == MODE_1M_FAST  # selecionável de maior lucro
+
+    # todos negativos => nenhum selecionável, fallback None
+    conn = sqlite3.connect(db)
+    try:
+        for i in range(6):
+            _ces(conn, "ETHUSDT", "1m", today + 200 + i, 0, allowed=1, htf=1)
+        for i in range(6):
+            _ces(conn, "XRPUSDT", "1m", today + 300 + i, 0, allowed=0, htf=0)
+        conn.commit()
+    finally:
+        conn.close()
+    rep2 = build_shadow_modes_report(db)
+    assert rep2["selectable_modes"] == []
+    assert set(rep2["discarded_modes"]) == {MODE_1M_FAST, MODE_1M_SELECTIVE, MODE_CLASSIC}
+    assert rep2["selected_shadow_mode"] is None
+    assert rep2["highest_profit_mode"] is None
+    assert rep2["highest_accuracy_mode"] is None
+
+
+def test_scanner_never_recommends_negative_profit_asset(app_client):
+    app, client, _ = app_client
+    _, today, _ = _today_and_yesterday()
+    store = app.state.hub.store
+    blocks = [
+        {"symbol": "EUR/USD", "category": "FOREX", "payout_pct": 90, "market_open": True, "candles": _candles()},
+        {"symbol": "Bear Market", "category": "SYNTHETIC", "market_open": True, "candles": _candles(base_price=50.0)},
+    ]
+    assert client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks}).status_code == 200
+    from app.all_assets_scanner import canonical_symbol
+    eur = canonical_symbol("EUR/USD")
+    bear = canonical_symbol("Bear Market")
+    urls = ("/api/scanner/top-ranked?limit=all", "/api/scanner/top-one")
+
+    def snapshot():
+        out = []
+        for url in urls:
+            body = client.get(url, headers=_auth()).json()
+            items = {it["symbol"]: it for it in body["qualified_assets"]}
+            out.append((body, items))
+        return out
+
+    # Garante EUR presente e empurra o lucro diário de todos os ativos qualificados para negativo hoje.
+    _seed_learning(store, eur, ["WIN"] * 3, [today + 5000 + i for i in range(3)])
+    for _ in range(3):
+        snap = snapshot()
+        negatives_needed = [
+            it for it in snap[0][1].values()
+            if int(it.get("daily_n") or 0) >= 1 and float(it.get("daily_simulated_profit_usd_1x") or 0.0) >= 0.0
+        ]
+        if not negatives_needed:
+            break
+        for it in negatives_needed:
+            daily_profit = float(it["daily_simulated_profit_usd_1x"])
+            losses = int(daily_profit) + 2
+            base = today + 6000 + _ * 1000
+            _seed_learning(store, it["symbol"], ["LOSS"] * losses, [base + j for j in range(losses)])
+
+    checked_daily = False
+    for body, items in snapshot():
+        assert items, "cenário precisa ter ativos qualificados"
+        hp = body["highest_profit_asset"]
+        hd = body["highest_daily_profit_asset"]
+        assert hp is None or float(hp["simulated_profit_usd_1x"]) >= 0.0
+        assert hd is None or float(hd["daily_simulated_profit_usd_1x"]) >= 0.0
+        daily_vals = [
+            float(it["daily_simulated_profit_usd_1x"])
+            for it in items.values()
+            if int(it.get("daily_n") or 0) >= 1
+        ]
+        if daily_vals and all(v < 0 for v in daily_vals):
+            assert hd is None
+            checked_daily = True
+        all_vals = [
+            float(it["simulated_profit_usd_1x"])
+            for it in items.values()
+            if it.get("simulated_profit_usd_1x") is not None
+        ]
+        if all_vals and all(v < 0 for v in all_vals):
+            assert hp is None
+    assert checked_daily, "o cenário de prejuízo diário em todos os ativos não foi montado"
