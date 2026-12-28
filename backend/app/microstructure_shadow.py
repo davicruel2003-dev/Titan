@@ -40,6 +40,21 @@ OBI_THRESHOLD = 0.20
 AGGRESSOR_THRESHOLD = 0.15
 MAX_SPREAD_BPS = 5.0
 
+# Limiares mínimos reais de força para confluência HIGH / SNIPER (evita disparo com +0,01)
+SNIPER_MIN_OBI_L1 = 0.15
+SNIPER_MIN_OBI_L5 = 0.15
+SNIPER_MIN_AGGRESSOR_60S = 0.15
+SNIPER_MIN_AGGRESSOR_300S = 0.10
+SNIPER_MIN_MICROPRICE_BPS = 0.05
+
+# Deduplicação e filtro causal de gráfico no Modo Sniper
+SNIPER_SYMBOL_COOLDOWN_MS = 300_000
+SNIPER_CORRELATED_WINDOW_MS = 300_000
+SNIPER_CHART_MIN_CANDLES = 20
+SNIPER_POST_JUMP_BAR_MULT = 2.2
+SNIPER_POST_JUMP_MID_MULT = 1.8
+DEFAULT_PAYOUT_SOURCE = "ASSUMPTION_85_SHADOW_ONLY"
+
 COLLECT_INTERVAL_S = 30.0
 HTTP_TIMEOUT_S = 6.0
 CYCLE_BUDGET_S = 25.0
@@ -408,37 +423,55 @@ CONFLUENCE_FACTOR_NAMES: tuple[str, ...] = (
 )
 
 
-def confluence_priority(feats: dict[str, Any], raw_signal: str) -> dict[str, Any]:
-    """Confluência multifator estritamente causal (usa só features do snapshot em captured_at_ms).
+_CONFLUENCE_MIN_STRENGTH: tuple[tuple[str, float], ...] = (
+    ("obi_l1", SNIPER_MIN_OBI_L1),
+    ("obi_l5", SNIPER_MIN_OBI_L5),
+    ("aggressor_imbalance_60s", SNIPER_MIN_AGGRESSOR_60S),
+    ("aggressor_imbalance_300s", SNIPER_MIN_AGGRESSOR_300S),
+    ("microprice_offset_bps", SNIPER_MIN_MICROPRICE_BPS),
+)
 
-    Conta, para CALL e para PUT separadamente, quantos dos 6 fatores apontam naquela direção:
-    obi_l1, obi_l5, aggressor_imbalance_60s, aggressor_imbalance_300s e microprice_offset_bps com o
-    sinal da direção, mais spread_bps apertado (<= MAX_SPREAD_BPS), que vale para ambas.
-    priority = HIGH se os 6 fatores alinham numa direção e o sinal bruto concorda (ou abstém);
-    NORMAL se há sinal direcional sem confluência total; NONE se não há sinal direcional.
-    Não atribui probabilidade: a taxa de acerto é medida empiricamente na avaliação prospectiva.
+
+def confluence_priority(feats: dict[str, Any], raw_signal: str) -> dict[str, Any]:
+    """Confluência multifator estritamente causal com limiares mínimos reais de força.
+
+    Conta, para CALL e para PUT separadamente, quantos dos 6 fatores superam o limiar mínimo
+    de força naquela direção (evitando disparos com desequilíbrio residual tipo +0,01):
+    obi_l1 >= 0.15, obi_l5 >= 0.15, aggressor_imbalance_60s >= 0.15,
+    aggressor_imbalance_300s >= 0.10, microprice_offset_bps >= 0.05 bps e spread <= 5 bps.
+    Também reporta os 4 grupos independentes (book_imbalance, flow_60s, flow_300s, tight_spread)
+    para evitar redundância enganosa entre fatores de topo de livro.
     """
     spread = feats.get("spread_bps")
     tight = spread is not None and 0 <= float(spread) <= MAX_SPREAD_BPS
 
-    def _count(sign: float) -> tuple[int, list[str]]:
+    def _count(sign: float) -> tuple[int, list[str], list[str]]:
         aligned: list[str] = []
-        for name in ("obi_l1", "obi_l5", "aggressor_imbalance_60s", "aggressor_imbalance_300s", "microprice_offset_bps"):
+        for name, min_val in _CONFLUENCE_MIN_STRENGTH:
             v = feats.get(name)
-            if v is not None and sign * float(v) > 0:
+            if v is not None and sign * float(v) >= min_val:
                 aligned.append(name)
         if tight:
             aligned.append("tight_spread")
-        return len(aligned), aligned
+        groups: list[str] = []
+        if {"obi_l1", "obi_l5", "microprice_offset_bps"} <= set(aligned):
+            groups.append("book_imbalance")
+        if "aggressor_imbalance_60s" in aligned:
+            groups.append("flow_60s")
+        if "aggressor_imbalance_300s" in aligned:
+            groups.append("flow_300s")
+        if "tight_spread" in aligned:
+            groups.append("tight_spread")
+        return len(aligned), aligned, groups
 
-    call_n, call_f = _count(1.0)
-    put_n, put_f = _count(-1.0)
+    call_n, call_f, call_g = _count(1.0)
+    put_n, put_f, put_g = _count(-1.0)
     if call_n > put_n:
-        direction, n, factors = "CALL", call_n, call_f
+        direction, n, factors, groups = "CALL", call_n, call_f, call_g
     elif put_n > call_n:
-        direction, n, factors = "PUT", put_n, put_f
+        direction, n, factors, groups = "PUT", put_n, put_f, put_g
     else:
-        direction, n, factors = None, call_n, []
+        direction, n, factors, groups = None, call_n, [], []
     raw_dir = direction_of(raw_signal)
     if n == len(CONFLUENCE_FACTOR_NAMES) and direction is not None and (raw_dir is None or raw_dir == direction):
         priority = "HIGH"
@@ -459,6 +492,7 @@ def confluence_priority(feats: dict[str, Any], raw_signal: str) -> dict[str, Any
         "confluence_call_factors": call_n,
         "confluence_put_factors": put_n,
         "confluence_aligned": factors,
+        "confluence_independent_groups": groups,
         "priority": priority,
         "priority_signal": signal,
     }
@@ -493,6 +527,113 @@ def sniper_signal(conf: dict[str, Any]) -> str:
         return SHADOW_ABSTAIN
     sig = conf.get("priority_signal")
     return sig if sig in (SHADOW_UP, SHADOW_DOWN) else SHADOW_ABSTAIN
+
+
+def _causal_ema_trend(closes: list[float]) -> str:
+    """Tendência causal usando somente fechamentos já encerrados (EMA5 vs EMA15 + retorno líquido 5 barras)."""
+    if len(closes) < 15:
+        return "NEUTRAL"
+    ema_fast = closes[0]
+    ema_slow = closes[0]
+    a_fast = 2.0 / (5.0 + 1.0)
+    a_slow = 2.0 / (15.0 + 1.0)
+    for c in closes[1:]:
+        ema_fast = a_fast * c + (1.0 - a_fast) * ema_fast
+        ema_slow = a_slow * c + (1.0 - a_slow) * ema_slow
+    net5 = closes[-1] - closes[-6]
+    if ema_fast > ema_slow and net5 > 0 and closes[-1] >= ema_slow:
+        return "CALL"
+    if ema_fast < ema_slow and net5 < 0 and closes[-1] <= ema_slow:
+        return "PUT"
+    return "NEUTRAL"
+
+
+def evaluate_sniper_chart_context(
+    candles_5m: list[dict[str, Any]],
+    candles_15m: list[dict[str, Any]],
+    direction: str,
+    captured_at_ms: int,
+    mid_price: float | None = None,
+) -> dict[str, Any]:
+    """Filtro estritamente causal de gráfico, tendência (5m + 15m), regime e pós-salto para o SNIPER.
+
+    Usa APENAS velas já fechadas até captured_at_ms (open_time_ms + step_ms <= captured_at_ms).
+    Bloqueia:
+      - histórico insuficiente (< 20 velas fechadas em 5m ou 15m)
+      - regime LOW_VOL_CHOP ou HIGH_VOL_EXTREME em 5m ou 15m
+      - desalinhamento de tendência/estrutura em 5m ou 15m com a direção do sinal
+      - entrada atrasada logo após salto brusco de preço (última vela 5m ou mid_price)
+    """
+    from .shadow_optimizer import classify_causal_context
+
+    c5 = sorted(
+        [c for c in candles_5m if int(c["open_time_ms"]) + 300_000 <= captured_at_ms],
+        key=lambda c: int(c["open_time_ms"]),
+    )
+    c15 = sorted(
+        [c for c in candles_15m if int(c["open_time_ms"]) + 900_000 <= captured_at_ms],
+        key=lambda c: int(c["open_time_ms"]),
+    )
+    reasons: list[str] = []
+    if len(c5) < SNIPER_CHART_MIN_CANDLES or len(c15) < SNIPER_CHART_MIN_CANDLES:
+        reasons.append("CHART_HISTORY_INSUFFICIENT")
+        return {
+            "allowed": False,
+            "reasons": reasons,
+            "regime_5m": None,
+            "vol_5m": None,
+            "regime_15m": None,
+            "vol_15m": None,
+            "trend_5m": None,
+            "trend_15m": None,
+            "candles_5m_used": len(c5),
+            "candles_15m_used": len(c15),
+        }
+
+    closes_5m = [float(c["close"]) for c in c5[-60:]]
+    closes_15m = [float(c["close"]) for c in c15[-60:]]
+    regime_5m, vol_5m = classify_causal_context(closes_5m)
+    regime_15m, vol_15m = classify_causal_context(closes_15m)
+    trend_5m = _causal_ema_trend(closes_5m)
+    trend_15m = _causal_ema_trend(closes_15m)
+
+    if regime_5m == "LOW_VOL_CHOP" or regime_15m == "LOW_VOL_CHOP":
+        reasons.append("CHART_REGIME_LOW_VOL_CHOP")
+    if regime_5m == "HIGH_VOL_EXTREME" or regime_15m == "HIGH_VOL_EXTREME":
+        reasons.append("CHART_REGIME_HIGH_VOL_EXTREME")
+
+    expected_regime = "TREND_UP" if direction == "CALL" else "TREND_DOWN"
+    opposed_regime = "TREND_DOWN" if direction == "CALL" else "TREND_UP"
+
+    ok_5m = (trend_5m == direction or regime_5m == expected_regime) and regime_5m != opposed_regime
+    ok_15m = (trend_15m == direction or regime_15m == expected_regime) and regime_15m != opposed_regime
+    if not ok_5m:
+        reasons.append("CHART_TREND_5M_MISALIGNED")
+    if not ok_15m:
+        reasons.append("CHART_TREND_15M_MISALIGNED")
+
+    # Anti-chasing: bloqueia entrada logo após salto de preço na última vela 5m ou no mid_price
+    abs_moves = [abs(closes_5m[i] - closes_5m[i - 1]) for i in range(1, len(closes_5m))]
+    base_moves = abs_moves[-15:-1] if len(abs_moves) >= 15 else abs_moves[:-1]
+    mean_move = (sum(base_moves) / len(base_moves)) if base_moves else 0.0
+    if mean_move > 0.0:
+        last_bar_move = abs_moves[-1] if abs_moves else 0.0
+        mid_jump = abs(float(mid_price) - closes_5m[-1]) if mid_price is not None else 0.0
+        if last_bar_move > SNIPER_POST_JUMP_BAR_MULT * mean_move or mid_jump > SNIPER_POST_JUMP_MID_MULT * mean_move:
+            reasons.append("CHART_POST_JUMP_LATE_ENTRY")
+
+    return {
+        "allowed": len(reasons) == 0,
+        "reasons": reasons,
+        "regime_5m": regime_5m,
+        "vol_5m": vol_5m,
+        "regime_15m": regime_15m,
+        "vol_15m": vol_15m,
+        "trend_5m": trend_5m,
+        "trend_15m": trend_15m,
+        "candles_5m_used": len(c5),
+        "candles_15m_used": len(c15),
+    }
 
 
 def sniper_release_gate(metrics: dict[str, Any]) -> dict[str, Any]:
@@ -664,9 +805,30 @@ class MicrostructureShadowCollector:
             ("risk_guard_allowed", "INTEGER"),
             ("risk_guard_reasons", "TEXT"),
             ("stake_multiplier", "REAL"),
+            ("observed_payout", "REAL"),
+            ("payout_source", "TEXT"),
         ):
             if col not in existing:
                 self._conn.execute(f"ALTER TABLE sniper_sim_trades ADD COLUMN {col} {decl}")
+        snap_existing = {r[1] for r in self._conn.execute("PRAGMA table_info(microstructure_snapshots)")}
+        for col, decl in (
+            ("sniper_filter_reason", "TEXT"),
+            ("chart_regime_5m", "TEXT"),
+            ("chart_regime_15m", "TEXT"),
+            ("chart_vol_5m", "TEXT"),
+            ("chart_vol_15m", "TEXT"),
+            ("observed_payout", "REAL"),
+            ("payout_source", "TEXT"),
+        ):
+            if col not in snap_existing:
+                self._conn.execute(f"ALTER TABLE microstructure_snapshots ADD COLUMN {col} {decl}")
+        rg_existing = {r[1] for r in self._conn.execute("PRAGMA table_info(sniper_risk_guard_log)")}
+        for col, decl in (
+            ("observed_payout", "REAL"),
+            ("payout_source", "TEXT"),
+        ):
+            if col not in rg_existing:
+                self._conn.execute(f"ALTER TABLE sniper_risk_guard_log ADD COLUMN {col} {decl}")
         self._conn.commit()
         self.loop_running = False
         self.loop_iterations = 0
@@ -686,6 +848,16 @@ class MicrostructureShadowCollector:
                 pass
 
     # -- coleta -------------------------------------------------------------
+    def _load_closed_candles(self, symbol: str, interval: str, captured_at_ms: int, limit: int = 80) -> list[dict[str, Any]]:
+        step_ms = 300_000 if interval == "5m" else (900_000 if interval == "15m" else 60_000)
+        rows = self._conn.execute(
+            "SELECT open_time_ms, open, high, low, close FROM shadow_candles "
+            "WHERE symbol=? AND domain=? AND interval=? AND open_time_ms + ? <= ? "
+            "ORDER BY open_time_ms DESC LIMIT ?",
+            (symbol, DOMAIN, interval, step_ms, int(captured_at_ms), limit),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
     def record_snapshot(
         self,
         symbol: str,
@@ -693,30 +865,94 @@ class MicrostructureShadowCollector:
         trades: list[dict[str, Any]],
         captured_at_ms: int,
         source: str,
+        *,
+        observed_payout: float | None = None,
+        payout_source: str | None = None,
     ) -> dict[str, Any] | None:
-        feats = compute_features(book, trades, int(captured_at_ms))
+        ts_ms = int(captured_at_ms)
+        feats = compute_features(book, trades, ts_ms)
         if feats.get("mid_price") is None:
             return None
         raw = aligned_signal(feats)
         conf = confluence_priority(feats, raw)
+        filter_reasons: list[str] = []
+        chart_ctx: dict[str, Any] | None = None
         with self._lock:
-            gates = self._gates_as_of(int(captured_at_ms))
+            gates = self._gates_as_of(ts_ms)
             gated = apply_direction_gate(raw, gates)
             if direction_of(conf["priority_signal"]) and apply_direction_gate(conf["priority_signal"], gates) == SHADOW_ABSTAIN:
                 conf = {**conf, "priority_signal": SHADOW_ABSTAIN}
             sniper = sniper_signal(conf)
+            if sniper in (SHADOW_UP, SHADOW_DOWN):
+                sniper_dir = direction_of(sniper)
+                # Item 1: filtro causal de gráfico (5m + 15m), regime e anti-chasing quando shadow_candles existe
+                if self._has_shadow_candles() and sniper_dir is not None:
+                    c5 = self._load_closed_candles(symbol, "5m", ts_ms)
+                    c15 = self._load_closed_candles(symbol, "15m", ts_ms)
+                    chart_ctx = evaluate_sniper_chart_context(
+                        c5, c15, sniper_dir, ts_ms, mid_price=feats.get("mid_price")
+                    )
+                    if not chart_ctx["allowed"]:
+                        filter_reasons.extend(chart_ctx["reasons"])
+                # Item 2a: cooldown de 5 min por ativo para impedir sinais duplicados/invertidos em sequência
+                recent_sym = self._conn.execute(
+                    "SELECT 1 FROM microstructure_snapshots "
+                    "WHERE symbol=? AND sniper_signal <> 'SHADOW_ABSTAIN' AND captured_at_ms > ? AND captured_at_ms < ? LIMIT 1",
+                    (symbol, ts_ms - SNIPER_SYMBOL_COOLDOWN_MS, ts_ms),
+                ).fetchone()
+                if recent_sym is not None:
+                    filter_reasons.append("SYMBOL_COOLDOWN_5M")
+                # Item 2b: no máximo 1 exposição direcional por janela de 5 min entre ativos cripto correlacionados
+                recent_corr = self._conn.execute(
+                    "SELECT 1 FROM microstructure_snapshots "
+                    "WHERE symbol <> ? AND sniper_signal = ? AND captured_at_ms > ? AND captured_at_ms <= ? LIMIT 1",
+                    (symbol, sniper, ts_ms - SNIPER_CORRELATED_WINDOW_MS, ts_ms),
+                ).fetchone()
+                if recent_corr is not None:
+                    filter_reasons.append("CORRELATED_DIRECTION_CAP")
+                if filter_reasons:
+                    sniper = SHADOW_ABSTAIN
+            reason_str = ",".join(filter_reasons) if filter_reasons else None
+            eff_payout = float(observed_payout) if observed_payout is not None else None
+            eff_payout_src = str(payout_source) if payout_source else (DEFAULT_PAYOUT_SOURCE if eff_payout is None else "OBSERVED_LIVE")
             cols = ", ".join(_SNAP_COLS)
             marks = ", ".join("?" for _ in _SNAP_COLS)
             cur = self._conn.execute(
-                f"INSERT OR IGNORE INTO microstructure_snapshots (domain, symbol, captured_at_ms, source, {cols}, raw_signal, gated_signal, confluence_factors, confluence_score, confluence_direction, priority, priority_signal, sniper_signal, synthetic_data) "
-                f"VALUES (?, ?, ?, ?, {marks}, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                (DOMAIN, symbol, int(captured_at_ms), source, *[feats.get(c) for c in _SNAP_COLS], raw, gated,
-                 conf["confluence_factors"], conf["confluence_score"], conf["confluence_direction"], conf["priority"], conf["priority_signal"], sniper),
+                f"INSERT OR IGNORE INTO microstructure_snapshots "
+                f"(domain, symbol, captured_at_ms, source, {cols}, raw_signal, gated_signal, "
+                f"confluence_factors, confluence_score, confluence_direction, priority, priority_signal, sniper_signal, "
+                f"sniper_filter_reason, chart_regime_5m, chart_regime_15m, chart_vol_5m, chart_vol_15m, "
+                f"observed_payout, payout_source, synthetic_data) "
+                f"VALUES (?, ?, ?, ?, {marks}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (
+                    DOMAIN, symbol, ts_ms, source, *[feats.get(c) for c in _SNAP_COLS], raw, gated,
+                    conf["confluence_factors"], conf["confluence_score"], conf["confluence_direction"],
+                    conf["priority"], conf["priority_signal"], sniper,
+                    reason_str,
+                    None if chart_ctx is None else chart_ctx.get("regime_5m"),
+                    None if chart_ctx is None else chart_ctx.get("regime_15m"),
+                    None if chart_ctx is None else chart_ctx.get("vol_5m"),
+                    None if chart_ctx is None else chart_ctx.get("vol_15m"),
+                    eff_payout, eff_payout_src,
+                ),
             )
             self._conn.commit()
             if cur.rowcount:
                 self.snapshots_written += 1
-        return {**feats, "symbol": symbol, "captured_at_ms": int(captured_at_ms), "source": source, "raw_signal": raw, "gated_signal": gated, **conf, "sniper_signal": sniper}
+        return {
+            **feats,
+            "symbol": symbol,
+            "captured_at_ms": ts_ms,
+            "source": source,
+            "raw_signal": raw,
+            "gated_signal": gated,
+            **conf,
+            "sniper_signal": sniper,
+            "sniper_filter_reason": reason_str,
+            "chart_context": chart_ctx,
+            "observed_payout": eff_payout,
+            "payout_source": eff_payout_src,
+        }
 
     def collect_once(self, now_ms: int | None = None) -> dict[str, Any]:
         started = time.monotonic()
@@ -906,6 +1142,14 @@ class MicrostructureShadowCollector:
                 (len(HORIZONS_MIN),),
             ).fetchone()[0])
             price_sources = {r["exit_price_source"]: int(r["n"]) for r in self._conn.execute("SELECT exit_price_source, COUNT(*) AS n FROM microstructure_outcomes GROUP BY exit_price_source")}
+            filter_block_counts: dict[str, int] = {}
+            for r in self._conn.execute(
+                "SELECT sniper_filter_reason FROM microstructure_snapshots WHERE sniper_filter_reason IS NOT NULL AND sniper_filter_reason <> ''"
+            ):
+                for code in str(r["sniper_filter_reason"]).split(","):
+                    code = code.strip()
+                    if code:
+                        filter_block_counts[code] = filter_block_counts.get(code, 0) + 1
         return {
             "module": "microstructure_shadow",
             "collector": {
@@ -951,9 +1195,40 @@ class MicrostructureShadowCollector:
                 "cadence_reference_ms": ref_ms,
                 "last_signal": None if last_sniper is None else dict(last_sniper),
                 "empirical_hit_rate": sniper_eval,
+                "raw_high_vs_filtered": {
+                    h: {
+                        "raw_high_overall": priority_eval[h]["HIGH"]["overall"],
+                        "sniper_filtered_overall": sniper_eval[h]["overall"],
+                    }
+                    for h in sniper_eval
+                },
+                "filter_block_counts": filter_block_counts,
+                "strength_thresholds": {
+                    "obi_l1": SNIPER_MIN_OBI_L1,
+                    "obi_l5": SNIPER_MIN_OBI_L5,
+                    "aggressor_imbalance_60s": SNIPER_MIN_AGGRESSOR_60S,
+                    "aggressor_imbalance_300s": SNIPER_MIN_AGGRESSOR_300S,
+                    "microprice_offset_bps": SNIPER_MIN_MICROPRICE_BPS,
+                    "max_spread_bps": MAX_SPREAD_BPS,
+                },
+                "chart_filter_policy": {
+                    "enabled_when_shadow_candles_present": True,
+                    "timeframes_aligned": ["5m", "15m"],
+                    "min_closed_candles": SNIPER_CHART_MIN_CANDLES,
+                    "blocked_regimes": ["LOW_VOL_CHOP", "HIGH_VOL_EXTREME"],
+                    "post_jump_bar_mult": SNIPER_POST_JUMP_BAR_MULT,
+                    "post_jump_mid_mult": SNIPER_POST_JUMP_MID_MULT,
+                    "strictly_causal": True,
+                },
+                "deduplication_policy": {
+                    "symbol_cooldown_ms": SNIPER_SYMBOL_COOLDOWN_MS,
+                    "correlated_direction_window_ms": SNIPER_CORRELATED_WINDOW_MS,
+                    "max_correlated_same_direction": 1,
+                },
                 "release_gate_by_horizon": {h: sniper_eval[h]["release_gate"]["overall"] for h in sniper_eval},
                 "sniper_release_allowed": any(sniper_eval[h]["release_gate"]["overall"]["sniper_release_allowed"] for h in sniper_eval),
                 "simulation": self.sniper_simulation(),
+                "asymmetric_payoff_shadow": self.asymmetric_payoff_evaluation(),
                 "shadow_only": True,
                 "DECISION": "AGUARDAR",
                 "REAL_ORDERS": 0,
@@ -1009,7 +1284,8 @@ class MicrostructureShadowCollector:
         h = SNIPER_SIM_HORIZON_MIN
         with self._lock:
             rows = self._conn.execute(
-                "SELECT o.snapshot_id, o.symbol, o.target_ms, o.outcome, o.entry_price, o.exit_price, s.captured_at_ms, s.sniper_signal "
+                "SELECT o.snapshot_id, o.symbol, o.target_ms, o.outcome, o.entry_price, o.exit_price, "
+                "s.captured_at_ms, s.sniper_signal, s.observed_payout, s.payout_source "
                 "FROM microstructure_outcomes o JOIN microstructure_snapshots s ON s.id = o.snapshot_id "
                 "WHERE o.horizon_min=? AND o.outcome <> 'UNAVAILABLE' AND s.sniper_signal <> 'SHADOW_ABSTAIN' "
                 "ORDER BY o.target_ms ASC, o.snapshot_id ASC",
@@ -1037,11 +1313,13 @@ class MicrostructureShadowCollector:
                         hist = settled_hist[direction]
                         n_dec = len(hist)
                         p_lcb = wilson_bounds_95(sum(hist), n_dec)[0] if n_dec > 0 else None
+                        eff_payout = float(r["observed_payout"]) if r["observed_payout"] is not None else PAYOUT_85
+                        eff_payout_src = str(r["payout_source"]) if r["payout_source"] else DEFAULT_PAYOUT_SOURCE
                         decision = guard.evaluate_entry(
                             symbol=r["symbol"],
                             interval=f"{h}m",
                             direction=direction,
-                            payout=PAYOUT_85,
+                            payout=eff_payout,
                             p_lcb=p_lcb,
                             now_ms=int(r["captured_at_ms"]),
                             mode="SNIPER",
@@ -1064,11 +1342,18 @@ class MicrostructureShadowCollector:
                             "reasons": reasons,
                             "skip": capital_blocks,
                             "direction": direction,
+                            "payout": eff_payout,
+                            "payout_source": eff_payout_src,
                         }
                         self._conn.execute(
-                            "INSERT OR REPLACE INTO sniper_risk_guard_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            "INSERT OR REPLACE INTO sniper_risk_guard_log "
+                            "(snapshot_id, horizon_min, symbol, direction, captured_at_ms, settled_at_ms, "
+                            "risk_guard_allowed, risk_guard_reasons, stake_multiplier, sim_executed, sim_skip_reasons, "
+                            "observed_payout, payout_source) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (sid, h, r["symbol"], direction, int(r["captured_at_ms"]), int(r["target_ms"]),
-                             int(bool(decision.allowed)), ",".join(reasons), mult, int(executed), ",".join(capital_blocks)),
+                             int(bool(decision.allowed)), ",".join(reasons), mult, int(executed), ",".join(capital_blocks),
+                             eff_payout, eff_payout_src),
                         )
                         continue
                     info = pending.pop(sid, None)
@@ -1095,29 +1380,30 @@ class MicrostructureShadowCollector:
                         day["skipped"] += 1
                         continue
                     stake = float(info["stake"])
+                    trade_payout = float(info["payout"])
                     if result == "TIE":
                         pnl = 0.0
                         day["ties"] += 1
                     elif result == "WIN":
-                        pnl = stake * PAYOUT_85
+                        pnl = stake * trade_payout
                         day["wins"] += 1
                     else:
                         pnl = -stake
                         day["losses"] += 1
                     guard.record_outcome(
                         symbol=r["symbol"], interval=f"{h}m", direction=direction, outcome=result,
-                        stake_usd=stake, payout=PAYOUT_85, entry_ms=int(r["captured_at_ms"]), settled_ms=settled,
+                        stake_usd=stake, payout=trade_payout, entry_ms=int(r["captured_at_ms"]), settled_ms=settled,
                     )
                     bankroll = round(bankroll + pnl, 6)
                     day["pnl"] += pnl
                     day["peak"] = max(day["peak"], bankroll)
                     day["max_dd"] = max(day["max_dd"], day["peak"] - bankroll)
                     self._conn.execute(
-                        "INSERT INTO sniper_sim_trades (snapshot_id, horizon_min, symbol, captured_at_ms, settled_at_ms, date_brt, date_utc, direction, interval, timestamp_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after, risk_guard_allowed, risk_guard_reasons, stake_multiplier) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO sniper_sim_trades (snapshot_id, horizon_min, symbol, captured_at_ms, settled_at_ms, date_brt, date_utc, direction, interval, timestamp_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after, risk_guard_allowed, risk_guard_reasons, stake_multiplier, observed_payout, payout_source) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (r["snapshot_id"], h, r["symbol"], r["captured_at_ms"], settled, d_brt, d_utc, direction, f"{h}m", int(r["captured_at_ms"]),
                          r["entry_price"], r["exit_price"], outcome, result, stake, round(pnl, 6), bankroll,
-                         int(info["allowed"]), ",".join(info["reasons"]), info["mult"]),
+                         int(info["allowed"]), ",".join(info["reasons"]), info["mult"], trade_payout, info["payout_source"]),
                     )
             finally:
                 guard.close()
@@ -1173,9 +1459,30 @@ class MicrostructureShadowCollector:
                 per_symbol[r["symbol"]] = {"wins": w, "losses": l, "n": w + l, "hit_rate": (w / (w + l)) if (w + l) else None}
             recent = [dict(r) for r in self._conn.execute(
                 "SELECT symbol, direction, interval, timestamp_ms, settled_at_ms, entry_price, exit_price, outcome, result, stake, pnl, bankroll_after, "
-                "risk_guard_allowed, risk_guard_reasons, stake_multiplier "
+                "risk_guard_allowed, risk_guard_reasons, stake_multiplier, observed_payout, payout_source "
                 "FROM sniper_sim_trades ORDER BY timestamp_ms DESC, snapshot_id DESC LIMIT 50"
             )]
+            ga_agg = self._conn.execute(
+                "SELECT SUM(CASE WHEN result='WIN' THEN 1 ELSE 0 END) AS w, "
+                "SUM(CASE WHEN result='LOSS' THEN 1 ELSE 0 END) AS l, "
+                "SUM(CASE WHEN result='TIE' THEN 1 ELSE 0 END) AS t, "
+                "COALESCE(SUM(pnl), 0.0) AS pnl, "
+                "SUM(CASE WHEN payout_source IS NOT NULL AND payout_source <> ? THEN 1 ELSE 0 END) AS obs_cnt "
+                "FROM sniper_sim_trades WHERE risk_guard_allowed=1",
+                (DEFAULT_PAYOUT_SOURCE,),
+            ).fetchone()
+            boot_obs_cnt = int(self._conn.execute(
+                "SELECT COUNT(*) FROM sniper_sim_trades WHERE payout_source IS NOT NULL AND payout_source <> ?",
+                (DEFAULT_PAYOUT_SOURCE,),
+            ).fetchone()[0])
+            payout_sources_all = {
+                (r["payout_source"] or DEFAULT_PAYOUT_SOURCE): int(r["n"])
+                for r in self._conn.execute("SELECT payout_source, COUNT(*) AS n FROM sniper_sim_trades GROUP BY payout_source")
+            }
+            payout_sources_ga = {
+                (r["payout_source"] or DEFAULT_PAYOUT_SOURCE): int(r["n"])
+                for r in self._conn.execute("SELECT payout_source, COUNT(*) AS n FROM sniper_sim_trades WHERE risk_guard_allowed=1 GROUP BY payout_source")
+            }
             rg = self._conn.execute(
                 "SELECT COUNT(*) AS n, SUM(CASE WHEN risk_guard_allowed=0 THEN 1 ELSE 0 END) AS blocked, "
                 "SUM(CASE WHEN sim_executed=0 THEN 1 ELSE 0 END) AS skipped FROM sniper_risk_guard_log"
@@ -1196,9 +1503,45 @@ class MicrostructureShadowCollector:
             t["is_highest_accuracy_asset"] = best is not None and t["symbol"] == best
         # Mais recentes primeiro; em empate de tempo, o ativo de maior acerto vem antes.
         recent.sort(key=lambda t: (t["timestamp_ms"], t["asset_hit_rate"] if t["asset_hit_rate"] is not None else -1.0), reverse=True)
+        ga_w, ga_l, ga_t = int(ga_agg["w"] or 0), int(ga_agg["l"] or 0), int(ga_agg["t"] or 0)
+        ga_dec = ga_w + ga_l
+        ga_pnl = round(float(ga_agg["pnl"] or 0.0), 6)
+        boot_dec = wins + losses
+        bootstrap_scoreboard = {
+            "scope": "BOOTSTRAP_COLLECTION_SIMULATION",
+            "trades": boot_dec,
+            "wins": wins,
+            "losses": losses,
+            "ties": ties,
+            "hit_rate": round(wins / boot_dec, 6) if boot_dec else None,
+            "wilson_lcb_95": round(wilson_bounds_95(wins, boot_dec)[0], 6) if boot_dec else None,
+            "starting_bankroll": SNIPER_SIM_START_BANKROLL,
+            "current_bankroll": round(current, 6),
+            "cumulative_pnl": round(current - SNIPER_SIM_START_BANKROLL, 6),
+            "observed_payout_count": boot_obs_cnt,
+            "payout_sources": payout_sources_all,
+            "note": "Placar de coleta inicial em sombra ($20); inclui trades onde o guard bloqueou conta real por bootstrap.",
+        }
+        guard_approved_scoreboard = {
+            "scope": "STRICT_RISK_GUARD_APPROVED_ONLY",
+            "trades": ga_dec,
+            "wins": ga_w,
+            "losses": ga_l,
+            "ties": ga_t,
+            "hit_rate": round(ga_w / ga_dec, 6) if ga_dec else None,
+            "wilson_lcb_95": round(wilson_bounds_95(ga_w, ga_dec)[0], 6) if ga_dec else None,
+            "starting_bankroll": SNIPER_SIM_START_BANKROLL,
+            "current_bankroll": round(SNIPER_SIM_START_BANKROLL + ga_pnl, 6),
+            "cumulative_pnl": ga_pnl,
+            "observed_payout_count": int(ga_agg["obs_cnt"] or 0),
+            "payout_sources": payout_sources_ga,
+            "note": "Placar estrito contendo SOMENTE entradas com risk_guard_allowed == 1 (payout >= 88%, p_LCB >= 58%, EV_LCB > 0).",
+        }
         return {
             "today_summary": today_summary,
             "recent_trades": recent[:20],
+            "bootstrap_collection_scoreboard": bootstrap_scoreboard,
+            "guard_approved_scoreboard": guard_approved_scoreboard,
             "highest_accuracy_asset": None if best is None else {"symbol": best, **{k: (round(v, 6) if isinstance(v, float) else v) for k, v in per_symbol[best].items()}},
             "by_symbol": {s: {**m, "hit_rate": None if m["hit_rate"] is None else round(m["hit_rate"], 6)} for s, m in per_symbol.items()},
             "trades_table": "sniper_sim_trades",
@@ -1238,6 +1581,12 @@ class MicrostructureShadowCollector:
             "REAL_ORDERS": 0,
             "cost": "R$ 0",
         }
+
+    def asymmetric_payoff_evaluation(self) -> dict[str, Any]:
+        """Avaliação em sombra de payoff assimétrico (triple-barrier com taxas reais) sobre sinais filtrados."""
+        from .triple_barrier_shadow import evaluate_filtered_signals_asymmetric
+
+        return evaluate_filtered_signals_asymmetric(self.path)
 
     # -- ciclo / loop -------------------------------------------------------
     def run_cycle(self, now_ms: int | None = None) -> dict[str, Any]:

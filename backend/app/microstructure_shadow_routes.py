@@ -29,4 +29,8 @@ def build_microstructure_shadow_router() -> APIRouter:
     ) -> dict[str, Any]:
         return await asyncio.to_thread(_collector(request).snapshots, limit, symbol)
 
+    @router.get("/api/shadow/microstructure/asymmetric-payoff")
+    async def microstructure_asymmetric_payoff(request: Request) -> dict[str, Any]:
+        return await asyncio.to_thread(_collector(request).asymmetric_payoff_evaluation)
+
     return router

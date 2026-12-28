@@ -280,6 +280,9 @@ LOW_ACCURACY_BREAKEVEN_UCB = 1.0 / 1.85
 LOW_ACCURACY_WINDOW = 40
 LOW_ACCURACY_COOLDOWN_BARS = 30
 MR_MIN_CONFIDENCE_MARGIN = 0.06  # >= 0.56 / <= 0.44
+NORMAL_BREAKEVEN_HIT_RATE = 1.0 / 1.85  # 54.054% (payout 85%)
+NORMAL_PROSPECTIVE_MIN_N = 20
+CHAMPION_PROSPECTIVE_TARGET_N = 100
 
 
 def compute_causal_candle_indicators(candles_slice: list[dict[str, Any]]) -> dict[str, Any]:
@@ -429,6 +432,7 @@ CREATE TABLE IF NOT EXISTS shadow_predictions (
   anti_loss_guard INTEGER NOT NULL DEFAULT 0,
   repeat_loss_block INTEGER NOT NULL DEFAULT 0,
   low_accuracy_suppression INTEGER NOT NULL DEFAULT 0,
+  prospective_abstain_reason TEXT,
   regime TEXT NOT NULL DEFAULT 'RANGING',
   volatility_bucket TEXT NOT NULL DEFAULT 'MEDIUM',
   created_at_ms INTEGER NOT NULL,
@@ -530,6 +534,8 @@ class ShadowLearningEngine:
             self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN volatility_bucket TEXT NOT NULL DEFAULT 'MEDIUM'")
         if "low_accuracy_suppression" not in cols:
             self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN low_accuracy_suppression INTEGER NOT NULL DEFAULT 0")
+        if "prospective_abstain_reason" not in cols:
+            self._conn.execute("ALTER TABLE shadow_predictions ADD COLUMN prospective_abstain_reason TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -780,6 +786,44 @@ class ShadowLearningEngine:
         ).fetchone()["n"]
         return int(suppressed_since) < LOW_ACCURACY_COOLDOWN_BARS
 
+    def _prospective_normal_abstention_state(self) -> dict[str, Any]:
+        """Calcula estado causal ao vivo de abstenção agressiva do Modo Normal (15m e CALL < 54,05%)."""
+        def _stats(where_sql: str, params: tuple[Any, ...]) -> dict[str, Any]:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits FROM shadow_predictions "
+                f"WHERE hit IS NOT NULL AND prediction != ? AND {where_sql}",
+                (SHADOW_ABSTAIN, *params),
+            ).fetchone()
+            n = int(row["n"] or 0)
+            hits = int(row["hits"] or 0)
+            hr = (hits / n) if n > 0 else None
+            lcb = wilson_lcb_95(hits, n) if n > 0 else None
+            suppressed = bool(n >= NORMAL_PROSPECTIVE_MIN_N and hr is not None and hr < NORMAL_BREAKEVEN_HIT_RATE)
+            return {
+                "n": n,
+                "hits": hits,
+                "hit_rate": round(hr, 6) if hr is not None else None,
+                "wilson_lcb_95": round(lcb, 6) if lcb is not None else None,
+                "breakeven": round(NORMAL_BREAKEVEN_HIT_RATE, 6),
+                "min_n": NORMAL_PROSPECTIVE_MIN_N,
+                "suppressed": suppressed,
+            }
+
+        tf15 = _stats("interval = ?", ("15m",))
+        call_dir = _stats("prediction = ?", (SHADOW_UP,))
+        return {"timeframe_15m": tf15, "direction_call": call_dir}
+
+    def _prospective_normal_abstain_reason(self, interval: str, raw_prediction: str) -> str | None:
+        """Retorna motivo de abstenção agressiva se 15m ou CALL estiverem abaixo do breakeven (54,05%)."""
+        if raw_prediction == SHADOW_ABSTAIN:
+            return None
+        state = self._prospective_normal_abstention_state()
+        if interval == "15m" and state["timeframe_15m"]["suppressed"]:
+            return "NORMAL_TIMEFRAME_15M_BELOW_BREAKEVEN"
+        if raw_prediction == SHADOW_UP and state["direction_call"]["suppressed"]:
+            return "NORMAL_DIRECTION_CALL_BELOW_BREAKEVEN"
+        return None
+
     def _is_repeat_loss_pattern_blocked(
         self, domain: str, symbol: str, regime: str, vol_bucket: str, direction: str
     ) -> bool:
@@ -934,8 +978,12 @@ class ShadowLearningEngine:
             raw, p_up = shadow_predict(window_closes, interval=interval)
             regime, vol_bucket = classify_causal_context(window_closes)
             guard, repeat_block, low_acc_block, emitted = 0, 0, 0, raw
+            abstain_reason: str | None = None
             if raw != SHADOW_ABSTAIN:
-                if self._is_low_accuracy_suppressed(symbol, domain, interval):
+                prospective_reason = self._prospective_normal_abstain_reason(interval, raw)
+                if prospective_reason is not None:
+                    guard, low_acc_block, emitted, abstain_reason = 1, 1, SHADOW_ABSTAIN, prospective_reason
+                elif self._is_low_accuracy_suppressed(symbol, domain, interval):
                     guard, low_acc_block, emitted = 1, 1, SHADOW_ABSTAIN
                 elif self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
                     guard, repeat_block, emitted = 1, 1, SHADOW_ABSTAIN
@@ -949,11 +997,11 @@ class ShadowLearningEngine:
             self._conn.execute(
                 """INSERT OR IGNORE INTO shadow_predictions (symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
                    basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, low_accuracy_suppression,
-                   regime, volatility_bucket, created_at_ms, outcome, target_close, hit, scored_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   prospective_abstain_reason, regime, volatility_bucket, created_at_ms, outcome, target_close, hit, scored_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, domain, interval, int(candles[i]["open_time_ms"]), target_t, basis_close,
-                    emitted, raw, p_up, guard, repeat_block, low_acc_block, regime, vol_bucket,
+                    emitted, raw, p_up, guard, repeat_block, low_acc_block, abstain_reason, regime, vol_bucket,
                     now_ms, outcome, closes_all[i + 1], hit, now_ms,
                 ),
             )
@@ -982,8 +1030,12 @@ class ShadowLearningEngine:
             guard = 0
             repeat_block = 0
             low_acc_block = 0
+            abstain_reason_live: str | None = None
             if raw != SHADOW_ABSTAIN:
-                if self._is_low_accuracy_suppressed(symbol, domain, interval):
+                prospective_reason = self._prospective_normal_abstain_reason(interval, raw)
+                if prospective_reason is not None:
+                    guard, low_acc_block, emitted, abstain_reason_live = 1, 1, SHADOW_ABSTAIN, prospective_reason
+                elif self._is_low_accuracy_suppressed(symbol, domain, interval):
                     guard, low_acc_block, emitted = 1, 1, SHADOW_ABSTAIN
                 elif self._is_repeat_loss_pattern_blocked(domain, symbol, regime, vol_bucket, raw):
                     guard, repeat_block, emitted = 1, 1, SHADOW_ABSTAIN
@@ -992,11 +1044,11 @@ class ShadowLearningEngine:
             self._conn.execute(
                 """INSERT INTO shadow_predictions (symbol, domain, interval, basis_open_time_ms, target_open_time_ms,
                    basis_close, prediction, raw_prediction, p_up, anti_loss_guard, repeat_loss_block, low_accuracy_suppression,
-                   regime, volatility_bucket, created_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   prospective_abstain_reason, regime, volatility_bucket, created_at_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, domain, interval, basis_t, target_t, float(last["close"]),
-                    emitted, raw, p_up, guard, repeat_block, low_acc_block, regime, vol_bucket, now_ms,
+                    emitted, raw, p_up, guard, repeat_block, low_acc_block, abstain_reason_live, regime, vol_bucket, now_ms,
                 ),
             )
         else:
@@ -1391,6 +1443,52 @@ class ShadowLearningEngine:
             "predictions": items,
         }
 
+    def _normal_prospective_abstention_report(self, opt_status: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            state = self._prospective_normal_abstention_state()
+            reason_counts = {
+                str(r["prospective_abstain_reason"]): int(r["n"])
+                for r in self._conn.execute(
+                    "SELECT prospective_abstain_reason, COUNT(*) AS n FROM shadow_predictions "
+                    "WHERE prospective_abstain_reason IS NOT NULL GROUP BY prospective_abstain_reason"
+                )
+            }
+        # Acompanhamento transparente dos campeões ao vivo até >= 100 trades prospectivos
+        champions_watch: list[dict[str, Any]] = []
+        raw_champs = opt_status.get("champions") or []
+        if isinstance(raw_champs, dict):
+            iter_champs = [{"key": k, **(v if isinstance(v, dict) else {})} for k, v in raw_champs.items()]
+        else:
+            iter_champs = [c for c in raw_champs if isinstance(c, dict)]
+        for c in iter_champs:
+            prosp = c.get("prospective") if isinstance(c.get("prospective"), dict) else {}
+            n = int(prosp.get("scored") or prosp.get("n") or c.get("prospective_n") or 0)
+            hits = int(prosp.get("hits") or c.get("prospective_hits") or 0)
+            hr = prosp.get("hit_rate")
+            if hr is None and n > 0:
+                hr = round(hits / n, 6)
+            champions_watch.append({
+                "key": c.get("key") or c.get("scope") or c.get("symbol") or c.get("interval"),
+                "symbol": c.get("symbol"),
+                "interval": c.get("interval"),
+                "prospective_n": n,
+                "prospective_hits": hits,
+                "prospective_hit_rate": hr,
+                "target_n": CHAMPION_PROSPECTIVE_TARGET_N,
+                "remaining_to_target_n": max(0, CHAMPION_PROSPECTIVE_TARGET_N - n),
+                "ready_for_statistical_verdict": n >= CHAMPION_PROSPECTIVE_TARGET_N,
+            })
+        return {
+            "breakeven_hit_rate": round(NORMAL_BREAKEVEN_HIT_RATE, 6),
+            "min_n": NORMAL_PROSPECTIVE_MIN_N,
+            "timeframe_15m": state["timeframe_15m"],
+            "direction_call": state["direction_call"],
+            "suppressed_counts_by_reason": reason_counts,
+            "champions_prospective_target_n": CHAMPION_PROSPECTIVE_TARGET_N,
+            "champions_prospective_watch": champions_watch,
+            "diagnostic_raw_preserved": True,
+        }
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             operar = self._get_state("operar_enabled", "0") == "1"
@@ -1456,6 +1554,7 @@ class ShadowLearningEngine:
                 "window": LOW_ACCURACY_WINDOW,
                 "cooldown_bars": LOW_ACCURACY_COOLDOWN_BARS,
             },
+            "normal_prospective_abstention": self._normal_prospective_abstention_report(opt_status),
             "optimizer": opt_status,
             "public_fuel": {
                 "enabled": self.fetch_enabled,
