@@ -29,6 +29,7 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conflict_audit_keys: set[str] | None = None
         self._init()
 
     def close(self) -> None:
@@ -431,29 +432,44 @@ class Store:
                 ):
                     # Não sobrescrever silenciosamente uma vela já usada em análises.
                     # A origem é metadado; só diferenças OHLCV são conflito de mercado.
-                    self._conn.execute(
-                        "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
-                        (
-                            int(time.time() * 1000),
-                            "candle_content_conflict",
-                            json.dumps(
-                                {
-                                    "symbol": candle.symbol,
-                                    "interval": candle.interval,
-                                    "open_time_ms": candle.open_time_ms,
-                                    "stored_source": existing["source"],
-                                    "incoming_source": candle.source,
-                                    "stored_received_at_ms": existing["received_at_ms"],
-                                    "incoming_received_at_ms": candle.received_at_ms,
-                                    "stored_sha256": existing["content_sha256"],
-                                    "incoming_sha256": incoming_hash,
-                                },
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            ),
-                        ),
-                    )
-                    self._conn.commit()
+                    from .audit_storage import conflict_key
+
+                    payload = {
+                        "symbol": candle.symbol,
+                        "interval": candle.interval,
+                        "open_time_ms": candle.open_time_ms,
+                        "stored_source": existing["source"],
+                        "incoming_source": candle.source,
+                        "stored_received_at_ms": existing["received_at_ms"],
+                        "incoming_received_at_ms": candle.received_at_ms,
+                        "stored_sha256": existing["content_sha256"],
+                        "incoming_sha256": incoming_hash,
+                    }
+                    key = conflict_key(payload)
+                    if self._conflict_audit_keys is None:
+                        self._conflict_audit_keys = {
+                            conflict_key(json.loads(r[0]))
+                            for r in self._conn.execute(
+                                "SELECT payload_json FROM audit WHERE kind='candle_content_conflict'"
+                            )
+                        }
+                    if key not in self._conflict_audit_keys:
+                        try:
+                            self._conn.execute(
+                                "INSERT INTO audit (ts_ms, kind, payload_json) VALUES (?,?,?)",
+                                (
+                                    int(time.time() * 1000),
+                                    "candle_content_conflict",
+                                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                                ),
+                            )
+                            self._conn.commit()
+                        except sqlite3.Error:
+                            self._conn.rollback()
+                            raise
+                        self._conflict_audit_keys.add(key)
+                # Encerra a transacao aberta pela tentativa de inserir uma vela duplicada.
+                self._conn.rollback()
                 return False
 
     def candle_tip(self, symbol: str, interval: str = "1m") -> tuple[int, int]:
