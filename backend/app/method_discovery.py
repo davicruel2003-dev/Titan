@@ -112,6 +112,11 @@ CREATE TABLE IF NOT EXISTS discovery_online (
     updates INTEGER NOT NULL,
     PRIMARY KEY (candidate_id, symbol)
 );
+CREATE TABLE IF NOT EXISTS discovery_weakness (
+    context TEXT PRIMARY KEY,
+    losses INTEGER NOT NULL,
+    wins INTEGER NOT NULL
+);
 """
 
 
@@ -341,8 +346,14 @@ class MethodDiscovery:
             newest = max(newest, a["open_time_ms"])
             move = b["close"] - a["close"]
             outcome = _sign(move)
+            # Prediz primeiro; só aprende depois que o candle seguinte fechou.
             if cand["family"] == "online_logit":
-                self._online_update(cand["id"], symbol, bars, i, outcome)
+                lost = direction != 0 and not (
+                    (direction > 0 and move > 0) or (direction < 0 and move < 0)
+                )
+                self._online_update(cand["id"], symbol, bars, i, outcome, emphasis=3.0 if lost else 1.0)
+                if direction != 0:
+                    self._record_weakness(bars, i, lost)
             if direction == 0:
                 continue
             win = (direction > 0 and move > 0) or (direction < 0 and move < 0)
@@ -370,7 +381,22 @@ class MethodDiscovery:
         mom = _sign(bars[i]["close"] - bars[i - 3]["close"]) if i >= 3 else 0
         return float(prev), float(clv), float(mom)
 
-    def _online_update(self, cid: str, symbol: str, bars, i, outcome: int) -> None:
+    def _record_weakness(self, bars, i, lost: bool) -> None:
+        prev, clv, mom = self._features(bars, i)
+        keys = [
+            "prev_up" if prev > 0 else "prev_down" if prev < 0 else "prev_flat",
+            "clv_high" if clv >= 0.5 else "clv_low",
+            "mom_up" if mom > 0 else "mom_down" if mom < 0 else "mom_flat",
+        ]
+        for key in keys:
+            self._conn.execute(
+                """INSERT INTO discovery_weakness(context, losses, wins) VALUES (?,?,?)
+                   ON CONFLICT(context) DO UPDATE SET
+                     losses=losses+excluded.losses, wins=wins+excluded.wins""",
+                (key, int(lost), int(not lost)),
+            )
+
+    def _online_update(self, cid: str, symbol: str, bars, i, outcome: int, emphasis: float = 1.0) -> None:
         if outcome == 0:
             return
         row = self._conn.execute(
@@ -383,7 +409,7 @@ class MethodDiscovery:
         z = sum(wj * xj for wj, xj in zip(w, x))
         p = 1 / (1 + math.exp(-max(-20, min(20, z))))
         y = 1.0 if outcome > 0 else 0.0
-        lr = 0.05
+        lr = 0.05 * float(emphasis)
         for k in range(4):
             w[k] += lr * (y - p) * x[k]
         self._conn.execute(
@@ -593,7 +619,61 @@ class MethodDiscovery:
             g["interval"] = interval
             if _genome_key(g) not in tried:
                 options.append(g)
-        return options[0] if options else None
+        weak = self._weakest_context()
+        if weak in ("prev_up", "mom_up", "clv_high"):
+            prefer = {"round_number", "autocorr_regime", "candle_flow"}
+        elif weak in ("prev_down", "mom_down", "clv_low"):
+            prefer = {"pattern_match", "change_point", "sign_entropy"}
+        else:
+            prefer = set()
+        for family in FAMILIES:
+            for interval in INTERVALS:
+                for param in PARAMS[family]:
+                    g = {"family": family, "domain": base["domain"], "interval": interval, "param": int(param)}
+                    if _genome_key(g) not in tried:
+                        options.append(g)
+        if not options:
+            return None
+        observed = self._observed_scores()
+        def rank(g):
+            fam = observed["family"].get(g["family"], 0.0)
+            iv = observed["interval"].get(g["interval"], 0.0)
+            par = observed["param"].get((g["family"], int(g["param"])), 0.0)
+            bonus = 1.0 if g["family"] in prefer else 0.0
+            # Mantém o domínio do pai; escolhe ferramenta, parâmetro e tempo pelo resultado observado.
+            return (bonus, fam + iv + par)
+        options.sort(key=rank, reverse=True)
+        return options[0]
+
+
+    def _observed_scores(self) -> dict:
+        family: dict[str, list[float]] = {}
+        interval: dict[str, list[float]] = {}
+        param: dict[tuple[str, int], list[float]] = {}
+        for row in self._conn.execute("SELECT id, family, interval, param FROM discovery_variants"):
+            st = self._stats(row["id"])
+            if st["n"] < 10:
+                continue
+            family.setdefault(row["family"], []).append(st["net"])
+            interval.setdefault(row["interval"], []).append(st["net"])
+            param.setdefault((row["family"], int(row["param"])), []).append(st["net"])
+        def avg(groups):
+            return {k: sum(v) / len(v) for k, v in groups.items()}
+        return {"family": avg(family), "interval": avg(interval), "param": avg(param)}
+
+    def _weakest_context(self) -> str | None:
+        rows = self._conn.execute("SELECT context, losses, wins FROM discovery_weakness").fetchall()
+        worst = None
+        worst_rate = -1.0
+        for row in rows:
+            n = int(row["losses"]) + int(row["wins"])
+            if n < 20:
+                continue
+            rate = int(row["losses"]) / n
+            if rate > worst_rate:
+                worst_rate = rate
+                worst = row["context"]
+        return worst
 
     def status(self) -> dict[str, Any]:
         with self._lock:
