@@ -291,11 +291,43 @@ def _all_genomes() -> list[dict]:
 
 
 
+def _bootstrap_needed(alpha: float) -> int:
+    alpha = min(max(float(alpha), 1e-12), 0.5)
+    return max(BOOTSTRAP_N, int(math.ceil(BOOTSTRAP_TAIL_POINTS / alpha)))
+
+
 def _bootstrap_resamples(alpha: float) -> int:
     """Reamostragens suficientes para o quantil do alpha ajustado por Bonferroni."""
-    alpha = min(max(float(alpha), 1e-12), 0.5)
-    need = int(math.ceil(BOOTSTRAP_TAIL_POINTS / alpha))
-    return min(BOOTSTRAP_CAP, max(BOOTSTRAP_N, need))
+    return min(BOOTSTRAP_CAP, _bootstrap_needed(alpha))
+
+
+def _bootstrap_method(alpha: float) -> str:
+    if _bootstrap_needed(alpha) > BOOTSTRAP_CAP:
+        return "block_analytic_lower_bound"
+    return "time_block_bootstrap"
+
+
+def _block_analytic_lower(rows, wins, alpha: float) -> float | None:
+    """Limite inferior unilateral conservador por blocos de tempo.
+
+    Usa a média dos blocos e o erro padrão entre blocos, com o quantil normal
+    do alpha ajustado. Não depende de reamostragem.
+    """
+    if not rows:
+        return None
+    blocks: dict[int, list[int]] = {}
+    for row, win in zip(rows, wins):
+        blocks.setdefault(int(row["decision_ts"]), []).append(int(win))
+    means = [sum(v) / len(v) for v in blocks.values() if v]
+    if not means:
+        return None
+    mu = sum(means) / len(means)
+    if len(means) < 2:
+        return 0.0
+    var = sum((x - mu) ** 2 for x in means) / (len(means) - 1)
+    se = math.sqrt(var / len(means))
+    z = _norm_sf_inv(min(max(alpha, 1e-12), 0.5))
+    return max(0.0, mu - z * se)
 
 
 def _block_bootstrap_lower(rows, wins, alpha: float) -> float | None:
@@ -312,6 +344,8 @@ def _block_bootstrap_lower(rows, wins, alpha: float) -> float | None:
     keys = list(blocks)
     if not keys:
         return None
+    if _bootstrap_needed(alpha) > BOOTSTRAP_CAP:
+        return _block_analytic_lower(rows, wins, alpha)
     rng = random.Random(199)
     stats = []
     bcount = len(keys)
@@ -1448,8 +1482,10 @@ class MethodDiscovery:
             "checkpoints": list(CHECKPOINTS),
             "required_sample": dict(REQUIRED_SAMPLE),
             "screening_minimum": MIN_TRADES,
-            "bootstrap": "time_block_one_sided_lower_bound",
-            "bootstrap_n": BOOTSTRAP_N,
+            "bootstrap": _bootstrap_method(alpha_adj),
+            "bootstrap_n": _bootstrap_resamples(alpha_adj) if _bootstrap_method(alpha_adj) == "time_block_bootstrap" else 0,
+            "bootstrap_cap": BOOTSTRAP_CAP,
+            "bootstrap_needed": _bootstrap_needed(alpha_adj),
             "learner_certifies": False,
             "variants": results,
         }

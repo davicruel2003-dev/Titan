@@ -7,6 +7,16 @@ path; nothing here is used as market evidence. Shadow-only governance is asserte
 
 from __future__ import annotations
 
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _legacy_runtime_on_for_legacy_tests(monkeypatch):
+    """Estes testes cobrem o preditor legado; em produção ele fica desligado."""
+    monkeypatch.setattr("app.shadow_learning.LEGACY_SHADOW_PREDICTOR_RUNTIME", True)
+    monkeypatch.setattr("app.shadow_learning.LEGACY_SHADOW_OPTIMIZER_RUNTIME", True)
+
 import asyncio
 import time
 from pathlib import Path

@@ -39,6 +39,9 @@ from .online_loss_learner import OnlineLossLearner, extract_causal_fingerprint
 ONLINE_LOSS_LEARNER_RUNTIME = False
 # Desligado do runtime: chart_exhaustion_1m e modos 1m com lucro simulado negativo.
 CHART_EXHAUSTION_RUNTIME = False
+# Preditor legado e otimizador que treina nele: fora do runtime. O loop segue só como host do feed e da descoberta.
+LEGACY_SHADOW_PREDICTOR_RUNTIME = False
+LEGACY_SHADOW_OPTIMIZER_RUNTIME = False
 from .method_discovery import (
     POLL_INTERVAL_S as DISCOVERY_POLL_S,
     MethodDiscovery,
@@ -739,7 +742,7 @@ class ShadowLearningEngine:
         self.last_series_errors = series_errors
         # 24/7 autonomous shadow optimization (runs even when Operar = OFF, strictly off event loop)
         try:
-            if not self._closed:
+            if not self._closed and LEGACY_SHADOW_OPTIMIZER_RUNTIME:
                 self.optimizer.maybe_run_auto_cycle(series, now_ms=now_ms)
         except Exception:
             log.exception("shadow: falha isolada no auto-otimizador")
@@ -756,6 +759,14 @@ class ShadowLearningEngine:
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         """Executa um ciclo limitado do otimizador em sombra (somente sombra, sem tocar banca)."""
+        if not LEGACY_SHADOW_OPTIMIZER_RUNTIME:
+            series, _ = self.load_series()
+            return {
+                "ran": False,
+                "runtime_enabled": False,
+                "reason": "otimizador legado desligado; historico preservado",
+                "optimizer": self.optimizer.status(series=series),
+            }
         series, _ = self.load_series()
         report = self.optimizer.run_cycle_for_series(
             series,
@@ -1006,6 +1017,9 @@ class ShadowLearningEngine:
                     (outcome, result, pnl, now_ms, d["id"]),
                 )
         if len(candles) < MIN_HISTORY:
+            self._conn.commit()
+            return
+        if not LEGACY_SHADOW_PREDICTOR_RUNTIME:
             self._conn.commit()
             return
         # Backfill causal: para cada candle histórico já seguido de outro fechado,
@@ -1594,6 +1608,9 @@ class ShadowLearningEngine:
             **safety_flags(),
             "status": "ACTIVE" if total_candles else "WAITING_FOR_REAL_CANDLES",
             "shadow_learning_active": bool(self.loop_running),
+            "legacy_predictor_runtime": LEGACY_SHADOW_PREDICTOR_RUNTIME,
+            "legacy_optimizer_runtime": LEGACY_SHADOW_OPTIMIZER_RUNTIME,
+            "loop_role": "host_feed_and_discovery",
             "shadow_loop_iterations": self.loop_iterations,
             "shadow_last_cycle_ms": self.last_cycle_ms,
             "shadow_last_cycle_latency_ms": self.last_cycle_latency_ms,
