@@ -199,6 +199,35 @@ def ensure_slots(engine: Any, now_ms: int) -> int:
     return added
 
 
+def deactivate_duplicate_slots(engine: Any, now_ms: int) -> int:
+    """Mantém a primeira vaga de cada célula. Desativa cópias sem apagar histórico."""
+    retired = 0
+    for domain, interval in CELLS:
+        rows = engine._conn.execute(
+            """SELECT id, active, retire_reason FROM discovery_variants
+               WHERE family='combined_tools' AND domain=? AND interval=?
+                 AND cohort IN ('classic_tools', 'frozen_combined', 'frozen_combined_duplicate')
+               ORDER BY created_at_ms, rowid""",
+            (domain, interval),
+        ).fetchall()
+        for row in rows[1:]:
+            if int(row["active"]) == 1:
+                engine._conn.execute(
+                    """UPDATE discovery_variants
+                       SET active=0, cohort='frozen_combined_duplicate',
+                           retired_at_ms=?, retire_reason='duplicado_modelo_congelado'
+                       WHERE id=?""",
+                    (int(now_ms), row["id"]),
+                )
+                engine._conn.execute(
+                    "UPDATE variant_registry SET retired=1 WHERE model_id=?", (row["id"],)
+                )
+                retired += 1
+    if retired:
+        engine._conn.commit()
+    return retired
+
+
 def _slots(engine: Any) -> list:
     return engine._conn.execute(
         """SELECT * FROM discovery_variants
@@ -332,6 +361,7 @@ def settle(engine: Any, now_ms: int) -> int:
 def run_cycle(engine: Any, now_ms: int) -> dict[str, int]:
     ensure_schema(engine)
     added_slots = ensure_slots(engine, now_ms)
+    deactivate_duplicate_slots(engine, now_ms)
     written = record(engine, now_ms)
     settled = settle(engine, now_ms)
     return {"slots_added": added_slots, "written": written, "settled": settled}
@@ -462,6 +492,7 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
             "pending_signals": pending,
             "accuracy": None if acc is None else round(acc, 4),
             "base_rate": None if base is None else round(base, 4),
+            "base_rate_method": "frequencia_de_alta_nos_candles_resolvidos_da_celula_ponderada_pelas_direcoes_dos_sinais",
             "difference": None if diff is None else round(diff, 4),
             "ci95": None if lo is None else [round(lo, 4), round(hi, 4)],
             "ci_method": "media_por_horario_de_decisao_agrupando_ativos",
@@ -479,6 +510,18 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
             "decision": "AMOSTRA_INSUFICIENTE" if not reached else "AMOSTRA_ATINGIDA_SEM_DECLARAR_ATE_REGRA",
             "integrity": {
                 "duplicates": int(dup),
+                "orphan_outcomes": int(engine._conn.execute(
+                    """SELECT COUNT(*) AS n FROM combined_validation_records r
+                       WHERE r.domain=? AND r.timeframe=? AND r.model_version=?
+                         AND (r.outcome IS NOT NULL OR r.state='SETTLED')
+                         AND (
+                           NOT EXISTS (SELECT 1 FROM discovery_variants v WHERE v.id=r.model_id)
+                           OR r.record_id != (r.model_version || ':' || r.asset || ':' || r.timeframe || ':' || r.decision_ts)
+                           OR r.outcome IS NULL OR r.settled_at_ms IS NULL
+                           OR r.settled_at_ms < r.written_at_ms
+                         )""",
+                    (domain, interval, MODEL_VERSION),
+                ).fetchone()["n"]),
                 "overdue_unresolved": overdue,
                 "components_complete": comp_ok,
                 "records": evaluated,
@@ -530,6 +573,53 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
             "SELECT id, domain, interval, active, cohort, created_at_ms FROM discovery_variants WHERE family='combined_tools'"
         )
     ]
+    tool_counts = {}
+    for tool in NEW_TOOLS:
+        slots_tool = [r for r in registered if r["family"] == tool]
+        ledger = engine._conn.execute(
+            """SELECT COUNT(*) AS registered,
+                      COALESCE(SUM(CASE WHEN p.state='SETTLED' THEN 1 ELSE 0 END), 0) AS settled,
+                      COALESCE(SUM(CASE WHEN p.state='PENDING' THEN 1 ELSE 0 END), 0) AS pending
+               FROM prediction_ledger p
+               JOIN discovery_variants v ON v.id=p.model_id
+               WHERE v.family=? AND p.legacy=0 AND (? IS NULL OR p.decision_ts > ?)""",
+            (tool, freeze, freeze),
+        ).fetchone()
+        item = {
+            "registered_slots": len(slots_tool),
+            "active_slots": sum(1 for r in slots_tool if int(r["active"]) == 1),
+            "ledger_predictions_after_freeze": int(ledger["registered"]),
+            "ledger_settled": int(ledger["settled"]),
+            "ledger_pending": int(ledger["pending"]),
+        }
+        if tool in names:
+            j = names.index(tool)
+            nonzero = sum(1 for vec in parsed if vec[j] != 0)
+            item["combined_component_recorded"] = len(parsed)
+            item["combined_component_signals"] = nonzero
+            item["combined_component_zero"] = len(parsed) - nonzero
+        else:
+            totals = engine._conn.execute(
+                """SELECT COUNT(*) AS evaluated, COALESCE(SUM(signal), 0) AS signals
+                   FROM combined_validation_records WHERE model_version=?""",
+                (MODEL_VERSION,),
+            ).fetchone()
+            item["combined_component_recorded"] = int(totals["evaluated"])
+            item["combined_component_signals"] = int(totals["signals"])
+            item["combined_component_zero"] = int(totals["evaluated"]) - int(totals["signals"])
+        tool_counts[tool] = item
+
+    orphan_ledger = engine._conn.execute(
+        """SELECT COUNT(*) AS n FROM prediction_ledger p
+           WHERE (p.outcome IS NOT NULL OR p.state='SETTLED')
+             AND NOT EXISTS (SELECT 1 FROM discovery_variants v WHERE v.id=p.model_id)"""
+    ).fetchone()["n"]
+    orphan_trades = engine._conn.execute(
+        """SELECT COUNT(*) AS n FROM discovery_trades t
+           WHERE t.win IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM discovery_variants v WHERE v.id=t.candidate_id)"""
+    ).fetchone()["n"]
+
     gaps = []
     for domain, interval in CELLS:
         step = md.STEP_MS[interval]
@@ -569,6 +659,14 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
         "cells": cells,
         "overlap": overlap,
         "new_tool_registration": registered,
+        "new_tool_registration_counts": tool_counts,
+        "integrity": {
+            "orphan_outcomes": sum(c["integrity"]["orphan_outcomes"] for c in cells),
+            "orphan_ledger_outcomes": int(orphan_ledger),
+            "orphan_discovery_trades": int(orphan_trades),
+            "active_combined_slots": sum(1 for s in slots if int(s["active"]) == 1),
+            "deactivated_duplicate_slots": sum(1 for s in slots if s["cohort"] == "frozen_combined_duplicate"),
+        },
         "combined_slots": slots,
         "collection_gaps": gaps,
         "edge_declared": False,

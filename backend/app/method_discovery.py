@@ -1312,7 +1312,7 @@ class MethodDiscovery:
         added = 0
         with self._lock:
             existing = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM discovery_variants WHERE cohort='classic_tools'"
+                "SELECT COUNT(*) AS n FROM discovery_variants WHERE cohort='classic_tools' OR (cohort='frozen_combined' AND interval='15m')"
             ).fetchone()["n"]
             if existing >= CLASSIC_COHORT_CAP:
                 return 0
@@ -1332,7 +1332,7 @@ class MethodDiscovery:
             present_pairs = {
                 (r["family"], r["domain"])
                 for r in self._conn.execute(
-                    "SELECT family, domain FROM discovery_variants WHERE cohort='classic_tools'"
+                    "SELECT family, domain FROM discovery_variants WHERE cohort IN ('classic_tools', 'frozen_combined', 'frozen_combined_duplicate')"
                 )
             }
             for family, domain in plan:
@@ -1905,7 +1905,10 @@ class MethodDiscovery:
     def certification(self) -> dict:
         with self._lock:
             self._migrate_methodology()
-            registry_n = self._conn.execute("SELECT COUNT(*) AS n FROM variant_registry").fetchone()["n"]
+            registry_n = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM variant_registry WHERE model_id NOT IN "
+                "(SELECT id FROM discovery_variants WHERE COALESCE(retire_reason, '')='duplicado_modelo_congelado')"
+            ).fetchone()["n"]
             m = max(1, int(registry_n))
             alpha_adj = ALPHA / m
             variants = self._conn.execute(
@@ -2021,7 +2024,9 @@ class MethodDiscovery:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
-            ever = self._conn.execute("SELECT COUNT(*) AS n FROM discovery_variants").fetchone()["n"]
+            ever = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM discovery_variants WHERE COALESCE(retire_reason, '') != 'duplicado_modelo_congelado'"
+            ).fetchone()["n"]
             m = max(1, int(ever))
             z = _norm_sf_inv(ALPHA / m)
             rows = self._conn.execute("SELECT * FROM discovery_variants ORDER BY created_at_ms, id").fetchall()
