@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import time
 
 from .auto_paper import (
@@ -18,6 +19,8 @@ from .candles import has_live_contiguous_tail
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
 from .filter_monitor import record_filter_observation, settle_due_filter_observations
+from .online_loss_learner import consult_online_loss_veto_readonly, extract_causal_fingerprint
+from .shadow_learning import resolve_shadow_db_path
 from .meta_labeling import (
     STATISTICAL_SEAL,
     evaluate_certification_lock,
@@ -147,6 +150,37 @@ def _best_expiry(probs: dict[str, float | None], side: str) -> tuple[str | None,
             best_interval = interval
             best_ev = ev
     return best_interval, best_ev
+
+
+
+def _candle_dicts(frames: list) -> list[dict]:
+    out = []
+    for c in frames or []:
+        if isinstance(c, dict):
+            out.append(c)
+            continue
+        out.append({
+            "open_time_ms": int(getattr(c, "open_time_ms", 0) or 0),
+            "open": float(getattr(c, "open", 0.0) or 0.0),
+            "high": float(getattr(c, "high", 0.0) or 0.0),
+            "low": float(getattr(c, "low", 0.0) or 0.0),
+            "close": float(getattr(c, "close", 0.0) or 0.0),
+            "volume": float(getattr(c, "volume", 0.0) or 0.0),
+        })
+    return out
+
+
+def consult_sniper_online_loss(hub, symbol: str, direction: str | None, frames: list) -> dict:
+    """Consulta causal e somente leitura do OnlineLossLearner para o Sniper."""
+    if direction not in ("COMPRA", "VENDA", "CALL", "PUT"):
+        return {"consulted": True, "vetoed": False, "reason": None, "skipped": "NO_DIRECTION"}
+    norm = "CALL" if direction in ("COMPRA", "CALL") else "PUT"
+    store_path = getattr(getattr(hub, "store", None), "path", None)
+    if store_path is None:
+        return {"consulted": False, "vetoed": None, "reason": "ONLINE_LOSS_LEARNER_UNAVAILABLE"}
+    db = resolve_shadow_db_path(Path(store_path).parent)
+    fp = extract_causal_fingerprint(_candle_dicts(frames), symbol=symbol, direction=norm)
+    return consult_online_loss_veto_readonly(db, fp)
 
 
 class Scanner:
@@ -569,6 +603,12 @@ class Scanner:
         sniper_gate = None
         sniper_selected_expiry = None
         if is_sniper:
+            learner = consult_sniper_online_loss(
+                hub,
+                symbol,
+                direction,
+                (item.get("frames_by_tf") or {}).get("1m") or [],
+            )
             sniper_gate = evaluate_sniper_gate(
                 symbol=symbol,
                 direction=direction,
@@ -579,7 +619,15 @@ class Scanner:
                 sniper_expiry_eval=item.get("sniper_expiry_eval"),
                 is_top_asset=is_top_asset,
                 market_closed=market_closed,
+                online_loss_vetoed=bool(learner.get("vetoed")) if learner.get("consulted") else None,
+                online_loss_consulted=bool(learner.get("consulted")),
             )
+            if isinstance(sniper_gate, dict):
+                sniper_gate["online_loss_consult"] = {
+                    "consulted": bool(learner.get("consulted")),
+                    "vetoed": learner.get("vetoed"),
+                    "reason": learner.get("reason"),
+                }
             sniper_selected_expiry = sniper_gate.get("selected_expiry")
             expiry = sniper_selected_expiry
         ev = decision["trace"].get("expectancy")
