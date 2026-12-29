@@ -886,6 +886,8 @@ SNIPER_MIN_PROB: float = 0.72
 SNIPER_MIN_META_SCORE: float = 0.68
 SNIPER_MIN_CONSENSUS: float = 0.70
 SNIPER_ALLOWED_IMPULSES: frozenset[str] = frozenset({"FRESH_IMPULSE", "CLEAN_PEAK"})
+SNIPER_MIN_ACCURACY = 0.59  # piso do modo cirurgião
+SNIPER_BELOW_59 = "BELOW_59_PCT_FLOOR"
 
 
 def select_sniper_expiry(
@@ -960,6 +962,18 @@ def select_sniper_expiry(
     }
 
 
+def _sniper_cert_hit_rate(cert: dict[str, Any]) -> float | None:
+    for key in ("backtest_win_rate", "backtest_hit_rate", "hit_rate"):
+        raw = cert.get(key)
+        if raw is None:
+            continue
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def evaluate_sniper_gate(
     *,
     symbol: str,
@@ -972,6 +986,8 @@ def evaluate_sniper_gate(
     is_top_asset: bool = True,
     market_closed: bool = False,
     payout: float = ASSUMED_PAYOUT_RATE,
+    observed_hit_rate: float | None = None,
+    online_loss_vetoed: bool | None = None,
 ) -> dict[str, Any]:
     """Portão cirúrgico do Modo SNIPER: 1 ativo (#1), prazo autônomo 5m/15m/30m, MTF 3/3,
     impulso limpo (FRESH_IMPULSE/CLEAN_PEAK), convicção ultra-alta e expectativa positiva."""
@@ -1006,9 +1022,19 @@ def evaluate_sniper_gate(
     mtf_n_conflict = int(mtf.get("mtf_n_conflict") or 0)
     impulse_stage = str(impulse.get("stage") or "NEUTRAL")
 
+    cert_hit = _sniper_cert_hit_rate(selected_cert if isinstance(selected_cert, dict) else {})
+    learner_veto = bool(online_loss_vetoed) if online_loss_vetoed is not None else bool(meta_gate.get("online_loss_vetoed"))
+
     def _res(decision: str, reason: str) -> dict[str, Any]:
         return {
             "sniper_decision": decision,
+            "sniper_role": "MODO_CIRURGIAO",
+            "min_champion_accuracy": SNIPER_MIN_ACCURACY,
+            "cert_hit_rate": None if cert_hit is None else round(cert_hit, 6),
+            "observed_hit_rate": None if observed_hit_rate is None else round(float(observed_hit_rate), 6),
+            "online_loss_vetoed": learner_veto,
+            "families_kept": ["trend_mtf_3_3", "volatility_not_stretched", "impulse_candle_clean", "positive_expectancy", "accuracy_floor_59"],
+            "families_dropped": ["candle_rejection_wick", "skip_after_previous_loss"],
             "selected_expiry": selected_expiry if selected_expiry in SNIPER_EXPIRIES else None,
             "reason": reason,
             "is_top_asset": bool(is_top_asset),
@@ -1031,6 +1057,16 @@ def evaluate_sniper_gate(
         return _res("HOLD", "SNIPER_WAIT: aguardando direção cirúrgica no ativo #1")
     if selected_expiry not in SNIPER_EXPIRIES or not bool(selected_cert.get("certified_positive")):
         return _res("VETO", str(exp_eval.get("reason") or "SNIPER_WAIT: nenhum prazo (5m/15m/30m) aprovado — aguardar"))
+    if cert_hit is None or cert_hit + 1e-12 < SNIPER_MIN_ACCURACY:
+        shown = "sem amostra" if cert_hit is None else f"{cert_hit * 100.0:.2f}%"
+        return _res("VETO", f"{SNIPER_BELOW_59}: taxa certificada {shown} abaixo do piso 59% — aguardar")
+    if observed_hit_rate is not None and float(observed_hit_rate) + 1e-12 < SNIPER_MIN_ACCURACY:
+        return _res("VETO", f"{SNIPER_BELOW_59}: taxa observada {float(observed_hit_rate) * 100.0:.2f}% abaixo do piso 59% — aguardar")
+    bt_exp = selected_cert.get("backtest_expectancy")
+    if bt_exp is None or float(bt_exp) <= 0.0:
+        return _res("VETO", "SNIPER_WAIT: expectativa não positiva acima do payout — aguardar")
+    if learner_veto:
+        return _res("VETO", "SNIPER_WAIT: OnlineLossLearner vetou este padrão — aguardar")
     if bool(vol.get("stretched")):
         return _res("VETO", f"SNIPER_WAIT: {vol.get('reason') or 'volatilidade/spread esticado — aguardar'}")
     if bool(regime.get("regime_veto")):

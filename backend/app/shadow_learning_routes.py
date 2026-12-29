@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from .shadow_optimizer import DEFAULT_MAX_CANDIDATES
 from .sniper_risk_routes import build_sniper_risk_router
+from .operation_autopsy import build_operation_autopsy
 
 
 class OperarBody(BaseModel):
@@ -77,6 +78,24 @@ def build_shadow_learning_router() -> APIRouter:
         return await asyncio.to_thread(
             _engine(request).chart_exhaustion_status,
             limit_recent=limit_recent,
+        )
+
+
+    @router.get("/api/shadow/operation-autopsy")
+    async def shadow_operation_autopsy(
+        request: Request,
+        timeframe: str | None = Query(default=None),
+        symbol: str | None = Query(default=None),
+        limit: int = Query(default=300, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        """Autópsia somente leitura, operação a operação, das simulações 5m/15m/30m."""
+        engine = _engine(request)
+        return await asyncio.to_thread(
+            build_operation_autopsy,
+            getattr(engine, "path", None),
+            timeframe=timeframe,
+            symbol=symbol,
+            limit=limit,
         )
 
     @router.get("/api/shadow/predictions")
