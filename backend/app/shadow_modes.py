@@ -539,6 +539,9 @@ def build_shadow_modes_report(
         # When a fresh system epoch is active, evaluate discard state on the new cycle (not mixed with old version)
         eval_ref = epoch_sum if epoch_ms is not None else all_sum
         selectable, status, reason = mode_discard_state(daily_sum, eval_ref)
+        # Histórico econômico negativo continua impedindo seleção, mesmo com epoch novo sem amostra.
+        if int(all_sum.get("n") or 0) > 0 and float(all_sum.get("simulated_profit_usd_1x") or 0.0) < 0.0:
+            selectable, status, reason = False, "DISCARDED_NEGATIVE_PROFIT", DISCARD_REASON_NEGATIVE
         modes[m] = {
             "mode": m,
             "label": MODE_LABELS[m],

@@ -35,6 +35,13 @@ LOOKBACK_MS = {"5m": 8 * 3600_000, "15m": 24 * 3600_000, "30m": 48 * 3600_000}
 INTERVALS = ("5m", "15m", "30m")
 STEP_MS = {"5m": 300_000, "15m": 900_000, "30m": 1_800_000}
 MIN_TRADES = 300
+CODE_VERSION = "discovery-methodology-v1"
+REQUIRED_SAMPLE = {
+    "XGLOBAL_OTC": 296,
+    "XGLOBAL_REAL": 3171,
+}
+CHECKPOINTS = (300, 600, 1200, 2400, 3171, 4800)
+BOOTSTRAP_N = 200
 ALPHA = 0.05
 
 OTC_ASSETS = tuple(ASSETS)
@@ -76,6 +83,80 @@ PARAMS = {
 }
 
 _SCHEMA = """
+
+CREATE TABLE IF NOT EXISTS prediction_ledger (
+    prediction_id TEXT PRIMARY KEY,
+    model_id TEXT NOT NULL,
+    code_version TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    decision_ts INTEGER NOT NULL,
+    direction INTEGER NOT NULL,
+    estimated_probability REAL,
+    price_at_decision REAL NOT NULL,
+    expiry TEXT NOT NULL,
+    observed_payout REAL,
+    payout_label TEXT NOT NULL,
+    params TEXT NOT NULL,
+    state TEXT NOT NULL,
+    outcome TEXT,
+    abstention_reason TEXT,
+    entry_reference_price REAL,
+    entry_reference_ts INTEGER,
+    theoretical_win INTEGER,
+    executable_win INTEGER,
+    tie INTEGER,
+    legacy INTEGER NOT NULL DEFAULT 0,
+    phase TEXT NOT NULL,
+    written_at_ms INTEGER NOT NULL,
+    settled_at_ms INTEGER,
+    UNIQUE (model_id, asset, decision_ts)
+);
+CREATE TABLE IF NOT EXISTS abstention_counts (
+    model_id TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (model_id, asset, reason)
+);
+CREATE TABLE IF NOT EXISTS variant_registry (
+    model_id TEXT PRIMARY KEY,
+    created_at_ms INTEGER NOT NULL,
+    retired INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS prediction_ledger_no_delete
+BEFORE DELETE ON prediction_ledger
+BEGIN
+    SELECT RAISE(ABORT, 'prediction ledger is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS prediction_ledger_immutable
+BEFORE UPDATE ON prediction_ledger
+BEGIN
+    SELECT CASE WHEN
+        NEW.prediction_id != OLD.prediction_id OR
+        NEW.model_id != OLD.model_id OR
+        NEW.code_version != OLD.code_version OR
+        NEW.asset != OLD.asset OR
+        NEW.domain != OLD.domain OR
+        NEW.timeframe != OLD.timeframe OR
+        NEW.decision_ts != OLD.decision_ts OR
+        NEW.direction != OLD.direction OR
+        IFNULL(NEW.estimated_probability, -1) != IFNULL(OLD.estimated_probability, -1) OR
+        NEW.price_at_decision != OLD.price_at_decision OR
+        NEW.expiry != OLD.expiry OR
+        IFNULL(NEW.observed_payout, -1) != IFNULL(OLD.observed_payout, -1) OR
+        NEW.payout_label != OLD.payout_label OR
+        NEW.params != OLD.params OR
+        NEW.legacy != OLD.legacy OR
+        NEW.phase != OLD.phase OR
+        NEW.written_at_ms != OLD.written_at_ms
+    THEN RAISE(ABORT, 'prediction fields are immutable') END;
+    SELECT CASE WHEN OLD.state = 'SETTLED' THEN RAISE(ABORT, 'settlement already recorded') END;
+    SELECT CASE WHEN OLD.entry_reference_price IS NOT NULL AND NEW.entry_reference_price IS NOT OLD.entry_reference_price
+        THEN RAISE(ABORT, 'entry reference already recorded') END;
+END;
+
 CREATE TABLE IF NOT EXISTS discovery_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS discovery_candles (
     symbol TEXT NOT NULL, domain TEXT NOT NULL, interval TEXT NOT NULL,
@@ -184,6 +265,35 @@ def _all_genomes() -> list[dict]:
     return out
 
 
+
+def _block_bootstrap_lower(rows, wins, alpha: float) -> float | None:
+    """Limite inferior unilateral por bootstrap de blocos de tempo.
+
+    Cada bloco é um decision_ts e contém todos os ativos daquele instante,
+    para respeitar correlação entre ativos, sobreposição e dependência temporal.
+    """
+    if not rows:
+        return None
+    blocks: dict[int, list[int]] = {}
+    for row, win in zip(rows, wins):
+        blocks.setdefault(int(row["decision_ts"]), []).append(int(win))
+    keys = list(blocks)
+    if not keys:
+        return None
+    rng = random.Random(199)
+    stats = []
+    bcount = len(keys)
+    for _ in range(BOOTSTRAP_N):
+        picked = [keys[rng.randrange(bcount)] for _ in range(bcount)]
+        vals = [w for k in picked for w in blocks[k]]
+        stats.append(sum(vals) / len(vals) if vals else 0.0)
+    stats.sort()
+    idx = int(alpha * len(stats))
+    if idx >= len(stats):
+        idx = len(stats) - 1
+    return stats[idx]
+
+
 class MethodDiscovery:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -196,6 +306,8 @@ class MethodDiscovery:
         self.last_poll_ms: int | None = None
         self.last_report: dict[str, Any] | None = None
         self._seed_if_empty()
+        with self._lock:
+            self._migrate_methodology()
 
     def _seed_if_empty(self) -> None:
         with self._lock:
@@ -231,6 +343,7 @@ class MethodDiscovery:
                VALUES (?,?,?,?,?,?,?,?,1)""",
             (vid, _genome_key(genome), genome["family"], genome["domain"], genome["interval"], int(genome["param"]), now, parent_id),
         )
+        self._register_variant(vid, now)
         return vid
 
     async def poll_and_score(self, now_ms: int | None = None) -> dict[str, Any]:
@@ -251,6 +364,8 @@ class MethodDiscovery:
                 report["fetched"] += len(candles)
                 report["inserted"] += self._store(symbol, interval, candles)
         self.score_new()
+        self.record_ledger(now_ms)
+        self.settle_ledger(now_ms)
         self.maybe_evolve(now_ms)
         self.last_poll_ms = now_ms
         self.last_report = report
@@ -339,7 +454,8 @@ class MethodDiscovery:
             if close_ms <= created:
                 newest = max(newest, a["open_time_ms"])
                 continue
-            if _flat(a) or _flat(b):
+            # Não descartar porque o candle seguinte é plano: isso usa o futuro.
+            if _flat(a):
                 newest = max(newest, a["open_time_ms"])
                 continue
             direction = self._signal(cand, bars, i, symbol, breadth)
@@ -573,6 +689,10 @@ class MethodDiscovery:
                         "UPDATE discovery_variants SET active=0, retired_at_ms=?, retire_reason=? WHERE id=?",
                         (now_ms, "perdedor_claro", cand["id"]),
                     )
+                    self._conn.execute(
+                        "UPDATE variant_registry SET retired=1 WHERE model_id=?",
+                        (cand["id"],),
+                    )
         active = list(self._active())
         ranked = []
         for cand in active:
@@ -675,6 +795,296 @@ class MethodDiscovery:
                 worst = row["context"]
         return worst
 
+
+    def _migrate_methodology(self) -> None:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_trades)")}
+        if "legacy" not in cols:
+            self._conn.execute("ALTER TABLE discovery_trades ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0")
+        marked = self._conn.execute("SELECT value FROM discovery_meta WHERE key='legacy_marked'").fetchone()
+        if marked is None:
+            self._conn.execute("UPDATE discovery_trades SET legacy=1")
+            self._conn.execute("INSERT INTO discovery_meta(key, value) VALUES ('legacy_marked', '1')")
+        for row in self._conn.execute("SELECT id, created_at_ms, active FROM discovery_variants"):
+            self._conn.execute(
+                "INSERT OR IGNORE INTO variant_registry(model_id, created_at_ms, retired) VALUES (?,?,?)",
+                (row["id"], row["created_at_ms"], 0 if row["active"] else 1),
+            )
+        self._conn.commit()
+
+    def record_ledger(self, now_ms: int) -> int:
+        added = 0
+        with self._lock:
+            self._migrate_methodology()
+            breadth = self._breadth_maps()
+            for cand in self._active():
+                symbols = OTC_ASSETS if cand["domain"] == "XGLOBAL_OTC" else REAL_ASSETS
+                for symbol in symbols:
+                    added += self._record_symbol(cand, symbol, breadth, now_ms)
+            self._conn.commit()
+        return added
+
+    def _record_symbol(self, cand, symbol, breadth, now_ms: int) -> int:
+        interval = cand["interval"]
+        step = STEP_MS[interval]
+        bars = self._bars(symbol, interval)
+        if len(bars) < 31:
+            return 0
+        created = int(cand["created_at_ms"])
+        added = 0
+        for i in range(30, len(bars)):
+            a = bars[i]
+            decision_ts = a["open_time_ms"] + step
+            if decision_ts <= created or decision_ts > now_ms:
+                continue
+            outcome_close = decision_ts + step
+            if now_ms >= outcome_close:
+                continue
+            self._ensure_abstention_cursor()
+            cur = self._conn.execute(
+                "SELECT last_decision_ts FROM abstention_cursor WHERE model_id=? AND asset=?",
+                (cand["id"], symbol),
+            ).fetchone()
+            last_abs = int(cur["last_decision_ts"]) if cur else 0
+            if _flat(a):
+                if decision_ts > last_abs:
+                    self._abstain(cand["id"], symbol, "decision_flat")
+                    self._mark_abstention_cursor(cand["id"], symbol, decision_ts)
+                continue
+            direction = self._signal(cand, bars, i, symbol, breadth)
+            if direction == 0:
+                if decision_ts > last_abs:
+                    self._abstain(cand["id"], symbol, "sem_evidencia")
+                    self._mark_abstention_cursor(cand["id"], symbol, decision_ts)
+                continue
+            if decision_ts > last_abs:
+                self._mark_abstention_cursor(cand["id"], symbol, decision_ts)
+            nxt = None
+            if i + 1 < len(bars) and bars[i + 1]["open_time_ms"] == a["open_time_ms"] + step:
+                nxt = bars[i + 1]
+            pid = f"{cand['id']}:{symbol}:{decision_ts}"
+            payout = PAYOUT.get(symbol)
+            try:
+                self._conn.execute(
+                    """INSERT INTO prediction_ledger (
+                        prediction_id, model_id, code_version, asset, domain, timeframe,
+                        decision_ts, direction, estimated_probability, price_at_decision,
+                        expiry, observed_payout, payout_label, params, state, outcome,
+                        abstention_reason, entry_reference_price, entry_reference_ts,
+                        theoretical_win, executable_win, tie, legacy, phase, written_at_ms
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        pid, cand["id"], CODE_VERSION, symbol, cand["domain"], interval,
+                        decision_ts, direction, None, a["close"], interval,
+                        payout, PAYOUT_LABEL if payout is not None else "UNKNOWN",
+                        cand["genome"], "PENDING", None, None,
+                        None if nxt is None else nxt["open"],
+                        None if nxt is None else nxt["open_time_ms"],
+                        None, None, None, 0, "FROZEN_PROSPECTIVE", now_ms,
+                    ),
+                )
+                added += 1
+            except sqlite3.IntegrityError:
+                if nxt is not None:
+                    self._conn.execute(
+                        """UPDATE prediction_ledger
+                           SET entry_reference_price=?, entry_reference_ts=?
+                           WHERE prediction_id=? AND entry_reference_price IS NULL AND state='PENDING'""",
+                        (nxt["open"], nxt["open_time_ms"], pid),
+                    )
+        return added
+
+    def _mark_abstention_cursor(self, model_id: str, symbol: str, decision_ts: int) -> None:
+        self._conn.execute(
+            """INSERT INTO abstention_cursor(model_id, asset, last_decision_ts) VALUES (?,?,?)
+               ON CONFLICT(model_id, asset) DO UPDATE SET last_decision_ts=excluded.last_decision_ts""",
+            (model_id, symbol, decision_ts),
+        )
+
+    def _abstain(self, model_id: str, symbol: str, reason: str) -> None:
+        self._conn.execute(
+            """INSERT INTO abstention_counts(model_id, asset, reason, n) VALUES (?,?,?,1)
+               ON CONFLICT(model_id, asset, reason) DO UPDATE SET n=n+1""",
+            (model_id, symbol, reason),
+        )
+
+    def settle_ledger(self, now_ms: int) -> int:
+        settled = 0
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM prediction_ledger WHERE state='PENDING' AND legacy=0"
+            ).fetchall()
+            for row in rows:
+                step = STEP_MS[row["timeframe"]]
+                decision_open = int(row["decision_ts"]) - step
+                nxt = self._conn.execute(
+                    """SELECT open_time_ms, open, close FROM discovery_candles
+                       WHERE symbol=? AND interval=? AND open_time_ms=?""",
+                    (row["asset"], row["timeframe"], decision_open + step),
+                ).fetchone()
+                if nxt is None:
+                    continue
+                if row["entry_reference_price"] is None:
+                    self._conn.execute(
+                        """UPDATE prediction_ledger SET entry_reference_price=?, entry_reference_ts=?
+                           WHERE prediction_id=? AND entry_reference_price IS NULL AND state='PENDING'""",
+                        (nxt["open"], nxt["open_time_ms"], row["prediction_id"]),
+                    )
+                    row = self._conn.execute(
+                        "SELECT * FROM prediction_ledger WHERE prediction_id=?",
+                        (row["prediction_id"],),
+                    ).fetchone()
+                if now_ms < int(nxt["open_time_ms"]) + step:
+                    continue
+                entry = row["entry_reference_price"]
+                if entry is None:
+                    continue
+                direction = int(row["direction"])
+                exec_move = float(nxt["close"]) - float(entry)
+                theo_move = float(nxt["close"]) - float(row["price_at_decision"])
+                tie = 1 if exec_move == 0 else 0
+                exec_win = 0 if tie else int((direction > 0 and exec_move > 0) or (direction < 0 and exec_move < 0))
+                theo_win = 0 if theo_move == 0 else int((direction > 0 and theo_move > 0) or (direction < 0 and theo_move < 0))
+                outcome = "TIE" if tie else ("WIN" if exec_win else "LOSS")
+                self._conn.execute(
+                    """UPDATE prediction_ledger
+                       SET state='SETTLED', outcome=?, theoretical_win=?, executable_win=?, tie=?, settled_at_ms=?
+                       WHERE prediction_id=? AND state='PENDING'""",
+                    (outcome, theo_win, exec_win, tie, now_ms, row["prediction_id"]),
+                )
+                settled += 1
+            self._conn.commit()
+        return settled
+
+    def ledger_summary(self) -> dict:
+        with self._lock:
+            self._migrate_methodology()
+            reg = self._conn.execute("SELECT COUNT(*) AS n FROM prediction_ledger").fetchone()["n"]
+            pending = self._conn.execute("SELECT COUNT(*) AS n FROM prediction_ledger WHERE state='PENDING'").fetchone()["n"]
+            ties = self._conn.execute("SELECT COUNT(*) AS n FROM prediction_ledger WHERE tie=1").fetchone()["n"]
+            settled = self._conn.execute("SELECT COUNT(*) AS n FROM prediction_ledger WHERE state='SETTLED'").fetchone()["n"]
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_trades)")}
+            legacy = 0
+            if "legacy" in cols:
+                legacy = self._conn.execute("SELECT COUNT(*) AS n FROM discovery_trades WHERE legacy=1").fetchone()["n"]
+            abst = self._conn.execute("SELECT COALESCE(SUM(n),0) AS n FROM abstention_counts").fetchone()["n"]
+            before = self._conn.execute(
+                """SELECT COUNT(*) AS n FROM prediction_ledger
+                   WHERE written_at_ms < decision_ts + CASE timeframe WHEN '5m' THEN 300000 WHEN '15m' THEN 900000 ELSE 1800000 END"""
+            ).fetchone()["n"]
+        return {
+            "registered": reg,
+            "pending": pending,
+            "settled": settled,
+            "ties": ties,
+            "legacy_discovery_trades": legacy,
+            "abstentions_aggregated": abst,
+            "written_before_outcome": before,
+            "tie_rule": "empate = perda na certificacao enquanto a regra da corretora for desconhecida",
+            "abstention_storage": "abstencoes agregadas por modelo, ativo e motivo",
+        }
+
+
+    def _ensure_abstention_cursor(self) -> None:
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS abstention_cursor (
+                model_id TEXT NOT NULL, asset TEXT NOT NULL, last_decision_ts INTEGER NOT NULL,
+                PRIMARY KEY (model_id, asset)
+            )"""
+        )
+
+    def _register_variant(self, model_id: str, created_at_ms: int) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO variant_registry(model_id, created_at_ms, retired) VALUES (?,?,0)",
+            (model_id, created_at_ms),
+        )
+
+    def certification(self) -> dict:
+        with self._lock:
+            self._migrate_methodology()
+            registry_n = self._conn.execute("SELECT COUNT(*) AS n FROM variant_registry").fetchone()["n"]
+            m = max(1, int(registry_n))
+            alpha_adj = ALPHA / m
+            variants = self._conn.execute(
+                "SELECT id, family, domain, interval, active FROM discovery_variants"
+            ).fetchall()
+            results = []
+            for cand in variants:
+                results.append(self._certify_one(cand, alpha_adj, m))
+        return {
+            "registry_size": m,
+            "alpha": ALPHA,
+            "alpha_adjusted": alpha_adj,
+            "multiple_testing": "bonferroni_sobre_registro_global_incluindo_retirados",
+            "checkpoints": list(CHECKPOINTS),
+            "required_sample": dict(REQUIRED_SAMPLE),
+            "screening_minimum": MIN_TRADES,
+            "bootstrap": "time_block_one_sided_lower_bound",
+            "bootstrap_n": BOOTSTRAP_N,
+            "learner_certifies": False,
+            "variants": results,
+        }
+
+    def _certify_one(self, cand, alpha_adj: float, registry_n: int) -> dict:
+        family = cand["family"]
+        domain = cand["domain"]
+        rows = self._conn.execute(
+            """SELECT decision_ts, executable_win, tie, observed_payout, asset
+               FROM prediction_ledger
+               WHERE model_id=? AND legacy=0 AND state='SETTLED' AND phase='FROZEN_PROSPECTIVE'
+               ORDER BY decision_ts, asset""",
+            (cand["id"],),
+        ).fetchall()
+        n = len(rows)
+        required = REQUIRED_SAMPLE.get(domain)
+        reached = [c for c in CHECKPOINTS if c <= n]
+        checkpoint = reached[-1] if reached else None
+        base = {
+            "id": cand["id"],
+            "family": family,
+            "domain": domain,
+            "settled": n,
+            "checkpoint": checkpoint,
+            "required_sample": required,
+            "certifying": family != "online_logit",
+        }
+        if family == "online_logit":
+            base["status"] = "NAO_CERTIFICA"
+            base["reason"] = "aprendiz online adaptativo pode ser acompanhado, mas nao certifica"
+            return base
+        if checkpoint is None or required is None or checkpoint < max(MIN_TRADES, required):
+            base["status"] = "INCONCLUSIVO"
+            base["reason"] = "amostra insuficiente ou fora de checkpoint predefinido"
+            return base
+        sample = rows[:checkpoint]
+        if any(r["observed_payout"] is None for r in sample):
+            base["status"] = "INCONCLUSIVO"
+            base["reason"] = "payout desconhecido: sem certificacao economica"
+            return base
+        wins = [0 if int(r["tie"] or 0) == 1 else int(r["executable_win"] or 0) for r in sample]
+        payouts = [float(r["observed_payout"]) for r in sample]
+        acc = sum(wins) / len(wins)
+        be = sum(1.0 / (1.0 + p) for p in payouts) / len(payouts)
+        net = sum((payouts[i] if wins[i] else -1.0) for i in range(len(wins)))
+        lb = _block_bootstrap_lower(sample, wins, alpha_adj)
+        base.update({
+            "evaluated_n": checkpoint,
+            "accuracy_executable": round(acc, 4),
+            "breakeven": round(be, 4),
+            "net_usd": round(net, 2),
+            "bootstrap_lower": None if lb is None else round(lb, 4),
+            "ties": sum(int(r["tie"] or 0) for r in sample),
+        })
+        if lb is not None and lb > be and net > 0:
+            base["status"] = "CERTIFICADO"
+            base["reason"] = "limite inferior do bootstrap por blocos acima do breakeven no checkpoint"
+        elif net <= 0:
+            base["status"] = "NAO_PASSOU"
+            base["reason"] = "resultado economico nao positivo; resultado negativo preservado"
+        else:
+            base["status"] = "INCONCLUSIVO"
+            base["reason"] = "limite inferior nao supera o breakeven"
+        return base
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             ever = self._conn.execute("SELECT COUNT(*) AS n FROM discovery_variants").fetchone()["n"]
@@ -707,7 +1117,7 @@ class MethodDiscovery:
                 if n < MIN_TRADES:
                     state = "COLETANDO"
                 elif lb is not None and be is not None and lb > be and net > 0 and stable:
-                    state = "ENCONTRADO"
+                    state = "DESENVOLVIMENTO_NAO_CERTIFICA"
                 else:
                     state = "NAO_PASSOU"
                 item = {
@@ -728,12 +1138,12 @@ class MethodDiscovery:
                     "net_usd": round(net, 2),
                     "stable_halves": stable,
                     "status": state,
-                    "proven": state == "ENCONTRADO",
-                    "label": "PROVADO" if state == "ENCONTRADO" else "NAO_PROVADO",
+                    "proven": False,
+                    "label": "NAO_PROVADO",
                     "payout_label": PAYOUT_LABEL,
                 }
                 out.append(item)
-                if state == "ENCONTRADO":
+                if False and state == "ENCONTRADO":
                     found.append(item["id"])
             leaders = sorted(
                 [c for c in out if c["trades"] > 0],
@@ -741,7 +1151,7 @@ class MethodDiscovery:
                 reverse=True,
             )[:5]
             for c in leaders:
-                c["label"] = "PROVADO" if c["proven"] else "NAO_PROVADO"
+                c["label"] = "NAO_PROVADO"
         return {
             "shadow_only": True,
             "DECISION": "AGUARDAR",
@@ -767,6 +1177,13 @@ class MethodDiscovery:
             "evolve_every_hours": EVOLVE_EVERY_MS / 3600_000,
             "last_poll_ms": self.last_poll_ms,
             "last_report": self.last_report,
+            "ledger": self.ledger_summary(),
+            "certification": self.certification(),
+            "phases": {
+                "development": "discovery_trades retrospectivos, inclusive legado; nao certificam",
+                "validation": "nao usada para certificar",
+                "frozen_prospective": "prediction_ledger gravado antes do resultado",
+            },
             "found": found,
             "found_count": len(found),
             "top_candidates": leaders,
