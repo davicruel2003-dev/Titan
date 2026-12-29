@@ -34,6 +34,11 @@ from typing import Any, Callable
 
 from .chart_exhaustion_shadow import ChartExhaustionShadowTracker
 from .online_loss_learner import OnlineLossLearner, extract_causal_fingerprint
+from .xglobal_rest_feed import (
+    POLL_INTERVAL_S,
+    poll_xglobal_rest_candles_sync,
+    xglobal_rest_feed_enabled,
+)
 from .safety import MARTINGALE, REAL_ORDERS
 from .shadow_optimizer import (
     DEFAULT_MAX_CANDIDATES,
@@ -494,6 +499,8 @@ class ShadowLearningEngine:
         self.main_store = main_store
         self.http_get = http_get
         self.fetch_enabled = public_fetch_enabled() if fetch_enabled is None else bool(fetch_enabled)
+        self.last_xglobal_rest_ms = None
+        self.xglobal_rest_report = None
         self._lock = threading.RLock()
         self._closed = False
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
@@ -1605,7 +1612,20 @@ class ShadowLearningEngine:
             "xglobal_only_mode": XGLOBAL_ONLY_MODE,
             "binance_enabled": BINANCE_ENABLED,
             "binance_active_feeds": 0,
-            "active_data_source": "XGLOBAL_BRIDGE_PRIMARY",
+            "active_data_source": (
+                "XGLOBAL_REST_READONLY"
+                if xglobal_rest_feed_enabled() and not self.fetch_enabled
+                else "XGLOBAL_BRIDGE_PRIMARY"
+            ),
+            "xglobal_rest_feed": {
+                "enabled": xglobal_rest_feed_enabled(),
+                "source": "XGLOBAL_REST_HISTORICAL",
+                "domain": "XGLOBAL_OTC",
+                "label": "Candles fechados X Global (REST somente leitura)",
+                "poll_interval_s": POLL_INTERVAL_S,
+                "last_poll_ms": self.last_xglobal_rest_ms,
+                "report": self.xglobal_rest_report,
+            },
             "public_fuel": {
                 "enabled": self.fetch_enabled,
                 "binance_enabled": BINANCE_ENABLED,
@@ -1641,6 +1661,18 @@ class ShadowLearningEngine:
                         self.last_fetch_ms is None or now * 1000 - self.last_fetch_ms >= FETCH_INTERVAL_S * 1000
                     ):
                         await asyncio.to_thread(self.fetch_fuel)
+                    if (
+                        self.main_store is not None
+                        and xglobal_rest_feed_enabled()
+                        and (
+                            self.last_xglobal_rest_ms is None
+                            or now * 1000 - self.last_xglobal_rest_ms >= POLL_INTERVAL_S * 1000
+                        )
+                    ):
+                        self.xglobal_rest_report = await asyncio.to_thread(
+                            poll_xglobal_rest_candles_sync, self.main_store
+                        )
+                        self.last_xglobal_rest_ms = int(now * 1000)
                     await asyncio.to_thread(self.run_cycle)
                     self.last_error = None
                 except asyncio.CancelledError:

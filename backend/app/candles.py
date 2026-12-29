@@ -184,6 +184,17 @@ def has_live_contiguous_tail(candles: list[Candle], interval: str, count: int) -
     return all(c.source == "LIVE_WS" for c in candles[-count:])
 
 
+def has_xglobal_observed_contiguous_tail(candles: list[Candle], interval: str, count: int) -> bool:
+    """Cauda contínua de candles reais da X Global: LIVE_WS ou REST_HISTORICAL fechado.
+
+    REST_HISTORICAL não é reclassificado como LIVE_WS. Fontes desconhecidas ou mistas
+    com origem não observada continuam recusadas.
+    """
+    if not has_contiguous_tail(candles, interval, count):
+        return False
+    return all(c.source in ("LIVE_WS", "REST_HISTORICAL") for c in candles[-count:])
+
+
 def aggregate(candles: list[Candle], target: str) -> list[Candle]:
     """Agrega M1 fechados e íntegros. Baldes incompletos são descartados."""
     if target not in INTERVAL_MS:

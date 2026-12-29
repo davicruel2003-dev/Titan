@@ -15,7 +15,8 @@ from .auto_paper import (
     UNCERTIFIED_LABEL,
 )
 from .chart_tools import usefulness
-from .candles import has_live_contiguous_tail
+from .candles import has_live_contiguous_tail, has_xglobal_observed_contiguous_tail
+from .xglobal_rest_feed import rest_feed_fresh
 from .decision_protocol import run_protocol
 from .desk import wilson_lower
 from .filter_monitor import record_filter_observation, settle_due_filter_observations
@@ -467,6 +468,10 @@ class Scanner:
             has_live_contiguous_tail(frames_by_tf.get(tf) or [], tf, 21)
             for tf in ("1m", "5m", "15m")
         )
+        rest_mtf_ok = all(
+            has_xglobal_observed_contiguous_tail(frames_by_tf.get(tf) or [], tf, 21)
+            for tf in ("1m", "5m", "15m")
+        )
         live_candle_ok = bool(
             latest_m1 is not None
             and latest_m1.source == "LIVE_WS"
@@ -476,11 +481,23 @@ class Scanner:
             and -5_000 <= candle_age_ms <= 120_000
             and live_mtf_ok
         )
-        fresh = (
+        rest_candle_ok = bool(
+            latest_m1 is not None
+            and latest_m1.source in ("LIVE_WS", "REST_HISTORICAL")
+            and latest_m1.complete
+            and latest_m1.integrity_ok
+            and candle_age_ms is not None
+            and -5_000 <= candle_age_ms <= 120_000
+            and rest_mtf_ok
+            and str(symbol).upper().endswith(".OTC")
+        )
+        ws_fresh = (
             symbol in hub.last_rx
             and int(now_ms) - int(hub.last_rx[symbol]) <= STALE_MS
             and live_candle_ok
         )
+        rest_fresh = rest_feed_fresh(symbol, int(now_ms)) and rest_candle_ok
+        fresh = ws_fresh or rest_fresh
         paused = pause_until(trades, symbol, int(now_ms), pause_losses=SNIPER_PAUSE_LOSSES if is_sniper else PAUSE_LOSSES)
         evo = getattr(hub, "evolution", None)
         row1 = next((item for item in (panels.get("1m") or {}).get("rows") or [] if item.get("symbol") == symbol), {})
