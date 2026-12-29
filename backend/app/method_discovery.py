@@ -544,6 +544,8 @@ class MethodDiscovery:
         self.settle_ledger(now_ms)
         self.fill_free_slots_with_new_families(now_ms)
         self.ensure_classic_cohort(now_ms)
+        from .combined_validation import run_cycle
+        run_cycle(self, now_ms)
         self.maybe_evolve(now_ms)
         self.last_poll_ms = now_ms
         self.last_report = report
@@ -584,7 +586,7 @@ class MethodDiscovery:
         if "cohort" not in cols:
             return self._active()
         return self._conn.execute(
-            "SELECT * FROM discovery_variants WHERE active=1 AND COALESCE(cohort, 'core') != 'classic_tools'"
+            "SELECT * FROM discovery_variants WHERE active=1 AND COALESCE(cohort, 'core') NOT IN ('classic_tools', 'frozen_combined')"
         ).fetchall()
 
     def score_new(self) -> int:
@@ -1473,6 +1475,8 @@ class MethodDiscovery:
             for cand in self._conn.execute(
                 "SELECT * FROM discovery_variants WHERE active=1 AND cohort='classic_tools'"
             ).fetchall():
+                if cand["family"] == "combined_tools":
+                    continue
                 st = self._stats(cand["id"])
                 if st["n"] >= MIN_TRADES and st["be"] is not None and st["acc"] is not None:
                     if st["net"] <= -15 or st["acc"] < st["be"] - 0.05:
@@ -2002,7 +2006,7 @@ class MethodDiscovery:
             return sum(1 for c in out if c["active"])
         classic = {
             r["id"]
-            for r in self._conn.execute("SELECT id FROM discovery_variants WHERE cohort='classic_tools'")
+            for r in self._conn.execute("SELECT id FROM discovery_variants WHERE cohort IN ('classic_tools', 'frozen_combined')")
         }
         return sum(1 for c in out if c["active"] and c["id"] not in classic)
 
