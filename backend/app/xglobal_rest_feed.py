@@ -16,7 +16,6 @@ from typing import Any
 import httpx
 
 from .safety import ASSETS
-from .xglobal import fetch_candles
 
 log = logging.getLogger("titan.xglobal_rest_feed")
 
@@ -57,13 +56,11 @@ async def poll_xglobal_rest_candles(store: Any, *, now_ms: int | None = None, lo
     headers = {"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}
     async with httpx.AsyncClient(headers=headers) as client:
         for symbol in ASSETS:
-            count, _tip = store.candle_tip(symbol, "1m")
-            window = lookback_ms if lookback_ms is not None else (
-                INITIAL_LOOKBACK_MS if int(count or 0) < 320 else REFRESH_LOOKBACK_MS
-            )
+            window = INITIAL_LOOKBACK_MS if lookback_ms is None else lookback_ms
             start_ms = now_ms - int(window)
             try:
-                candles = await fetch_candles(client, symbol, "1m", start_ms, now_ms)
+                from .service import fetch_candles_windowed
+                candles = await fetch_candles_windowed(client, symbol, "1m", start_ms, now_ms)
             except Exception as exc:
                 report["symbols"][symbol] = {"ok": False, "error": type(exc).__name__}
                 log.info("xglobal rest %s falhou: %s", symbol, type(exc).__name__)
