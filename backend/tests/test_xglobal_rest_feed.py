@@ -63,7 +63,8 @@ def test_poll_stores_closed_otc_and_marks_receipt(tmp_path, monkeypatch):
             for c in sample
         ]
 
-    monkeypatch.setattr(feed, "fetch_candles", fake_fetch)
+    import app.service as service
+    monkeypatch.setattr(service, "fetch_candles_windowed", fake_fetch)
     feed.LAST_REST_RX.clear()
     report = asyncio.run(feed.poll_xglobal_rest_candles(store, now_ms=now))
     assert report["domain"] == "XGLOBAL_OTC"
