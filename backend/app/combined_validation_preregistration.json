@@ -1,0 +1,25 @@
+{
+  "model_version": "combined-24-pr144",
+  "frozen": true,
+  "components": 24,
+  "cells": [
+    "XGLOBAL_OTC:5m",
+    "XGLOBAL_OTC:15m",
+    "XGLOBAL_OTC:30m",
+    "XGLOBAL_REAL:5m",
+    "XGLOBAL_REAL:15m",
+    "XGLOBAL_REAL:30m"
+  ],
+  "count_only_after_freeze": true,
+  "required_sample_resolved_signals": {
+    "XGLOBAL_OTC": 296,
+    "XGLOBAL_REAL": 3171
+  },
+  "sample_source": "mesmo minimo ja usado pela certificacao prospectiva do discovery, por dominio, aplicado separadamente a cada celula",
+  "multiple_testing": "bonferroni sobre as 6 celulas",
+  "alpha": 0.05,
+  "alpha_adjusted": 0.008333333333333333,
+  "inference": "dependencia temporal: agrupar sinais pelo horario de decisao, media dos clusters, intervalo normal 95%",
+  "decision_rule": "Nao declarar vantagem antes da amostra pre-registrada da propria celula. Nao juntar OTC com real, nem timeframes, nem usar um ativo para completar outro. Depois da amostra: expectativa liquida so com payout contemporaneo; sem esse payout a expectativa fica indisponivel e lucro nao e declarado. Comparar acerto com a taxa-base da direcao escolhida. Exigir estabilidade nas duas metades temporais.",
+  "no_edge_before_sample": true
+}

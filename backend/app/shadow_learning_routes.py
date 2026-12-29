@@ -54,6 +54,15 @@ def build_shadow_learning_router() -> APIRouter:
         )
 
 
+    @router.get("/api/shadow/validation")
+    async def shadow_validation(request: Request) -> dict[str, Any]:
+        """Relatorio somente leitura da validacao prospectiva do modelo combinado congelado."""
+        discovery = getattr(_engine(request), "method_discovery", None)
+        if discovery is None:
+            raise HTTPException(status_code=503, detail="METHOD_DISCOVERY_UNAVAILABLE")
+        from .combined_validation import report
+        return await asyncio.to_thread(report, discovery)
+
     @router.get("/api/shadow/method-discovery")
     async def shadow_method_discovery(request: Request) -> dict[str, Any]:
         """Status somente leitura da descoberta prospectiva de métodos em sombra."""
