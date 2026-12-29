@@ -34,6 +34,11 @@ from typing import Any, Callable
 
 from .chart_exhaustion_shadow import ChartExhaustionShadowTracker
 from .online_loss_learner import OnlineLossLearner, extract_causal_fingerprint
+
+# Desligado do runtime: 37 acertos / 54 erros ao vivo, sem acompanhamento contrafactual.
+ONLINE_LOSS_LEARNER_RUNTIME = False
+# Desligado do runtime: chart_exhaustion_1m e modos 1m com lucro simulado negativo.
+CHART_EXHAUSTION_RUNTIME = False
 from .method_discovery import (
     POLL_INTERVAL_S as DISCOVERY_POLL_S,
     MethodDiscovery,
@@ -966,18 +971,19 @@ class ShadowLearningEngine:
                     direction=str(p["prediction"]),
                     basis_idx=by_idx.get(b_ms),
                 )
-                self.online_loss_learner.record_closed_trade(
-                    source="shadow_prediction",
-                    symbol=symbol,
-                    domain=domain,
-                    interval=interval,
-                    direction=str(p["prediction"]),
-                    won=(hit == 1),
-                    basis_open_time_ms=b_ms,
-                    settled_at_ms=now_ms,
-                    fingerprint=fp,
-                    p_up_raw=float(p["score"]) if ("score" in p.keys() and p["score"] is not None) else None,
-                )
+                if ONLINE_LOSS_LEARNER_RUNTIME:
+                        self.online_loss_learner.record_closed_trade(
+                        source="shadow_prediction",
+                        symbol=symbol,
+                        domain=domain,
+                        interval=interval,
+                        direction=str(p["prediction"]),
+                        won=(hit == 1),
+                        basis_open_time_ms=b_ms,
+                        settled_at_ms=now_ms,
+                        fingerprint=fp,
+                        p_up_raw=float(p["score"]) if ("score" in p.keys() and p["score"] is not None) else None,
+                    )
         if operar:
             for d in self._conn.execute(
                 "SELECT * FROM operational_decisions WHERE symbol=? AND domain=? AND interval=? AND outcome IS NULL",
@@ -1107,14 +1113,15 @@ class ShadowLearningEngine:
                        basis_close, action, created_at_ms) VALUES (?,?,?,?,?,?,?,?)""",
                     (symbol, domain, interval, basis_t, target_t, float(last["close"]), action, now_ms),
                 )
-        self.chart_exhaustion.process_series(
-            symbol=symbol,
-            domain=domain,
-            interval=interval,
-            candles=candles,
-            now_ms=now_ms,
-            step_ms=step_ms,
-        )
+        if CHART_EXHAUSTION_RUNTIME:
+                self.chart_exhaustion.process_series(
+                symbol=symbol,
+                domain=domain,
+                interval=interval,
+                candles=candles,
+                now_ms=now_ms,
+                step_ms=step_ms,
+            )
         self._conn.commit()
 
     def _bump_operational(self, won: bool, pnl: float) -> None:
@@ -1541,13 +1548,24 @@ class ShadowLearningEngine:
 
     def chart_exhaustion_status(self, *, limit_recent: int = 25) -> dict[str, Any]:
         """Status detalhado do challenger causal de exaustão gráfica (1m e 15m, somente sombra)."""
-        return self.chart_exhaustion.status(limit_recent=limit_recent)
+        st = self.chart_exhaustion.status(limit_recent=limit_recent)
+        st["runtime_enabled"] = CHART_EXHAUSTION_RUNTIME
+        if not CHART_EXHAUSTION_RUNTIME:
+            st["runtime_status"] = "DISABLED"
+            st["disabled_reason"] = "modos 1m e chart_exhaustion_1m com lucro simulado negativo; historico preservado"
+        return st
 
     def online_loss_learner_status(self, *, limit_recent: int = 20) -> dict[str, Any]:
         """Status somente leitura do motor 24/7 de aprendizado automático de loss em sombra."""
         from .shadow_modes import get_shadow_scoreboard_epoch
         epoch_ms, _ = get_shadow_scoreboard_epoch(self.path)
-        return self.online_loss_learner.status(epoch_ms=epoch_ms, limit_recent=limit_recent)
+        st = self.online_loss_learner.status(epoch_ms=epoch_ms, limit_recent=limit_recent)
+        st["enabled"] = ONLINE_LOSS_LEARNER_RUNTIME
+        st["runtime_enabled"] = ONLINE_LOSS_LEARNER_RUNTIME
+        if not ONLINE_LOSS_LEARNER_RUNTIME:
+            st["runtime_status"] = "DISABLED"
+            st["disabled_reason"] = "resultado ao vivo negativo e sem acompanhamento contrafactual; historico preservado"
+        return st
 
     def status(self) -> dict[str, Any]:
         with self._lock:

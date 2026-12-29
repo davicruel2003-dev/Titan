@@ -72,14 +72,18 @@ def test_ledger_records_before_outcome_and_is_immutable(tmp_path):
     assert eng.settle_ledger(now) == 0
     # próximo candle fecha
     nxt_open = decision_ts
-    settled = eng.settle_ledger(nxt_open + step + 1)
+    # A entrada executável é a primeira abertura estritamente depois da gravação.
+    settled = eng.settle_ledger(decision_ts + 2 * step + 1)
     assert settled >= 1
     done = eng._conn.execute("SELECT * FROM prediction_ledger WHERE prediction_id=?", (row["prediction_id"],)).fetchone()
     assert done["state"] == "SETTLED"
     nxt = eng._conn.execute(
-        "SELECT open FROM discovery_candles WHERE symbol='BTCUSDT.OTC' AND interval='5m' AND open_time_ms=?",
-        (decision_ts,),
+        """SELECT open, open_time_ms FROM discovery_candles
+           WHERE symbol='BTCUSDT.OTC' AND interval='5m' AND open_time_ms > ?
+           ORDER BY open_time_ms LIMIT 1""",
+        (done["written_at_ms"],),
     ).fetchone()
+    assert done["entry_reference_ts"] > done["written_at_ms"]
     assert done["entry_reference_price"] == nxt["open"]
     with pytest.raises(sqlite3.IntegrityError):
         eng._conn.execute("UPDATE prediction_ledger SET outcome='WIN' WHERE prediction_id=?", (done["prediction_id"],))
@@ -125,8 +129,9 @@ def test_tie_is_recorded_and_counts_as_loss(tmp_path):
     decision_ts = decision_open + step
     eng.record_ledger(decision_ts + 1_000)
     # próximo candle plano: abre e fecha no mesmo preço
-    _insert_bars(eng, [_bar("SOLUSDT.OTC", "5m", decision_ts, 20.0, 20.0, 20.0, 20.0)])
-    eng.settle_ledger(decision_ts + step + 1)
+    # candle de entrada: primeira abertura depois da gravação, plano
+    _insert_bars(eng, [_bar("SOLUSDT.OTC", "5m", decision_ts + step, 20.0, 20.0, 20.0, 20.0)])
+    eng.settle_ledger(decision_ts + 2 * step + 1)
     row = eng._conn.execute(
         "SELECT * FROM prediction_ledger WHERE model_id='vt' AND asset='SOLUSDT.OTC'"
     ).fetchone()

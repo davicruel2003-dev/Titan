@@ -178,7 +178,8 @@ def test_fastapi_loss_learner_route(tmp_path, monkeypatch) -> None:
         resp = client.get("/api/shadow/loss-learner/status", auth=("titan", "titan-test-secret"))
         assert resp.status_code == 200
         body = resp.json()
-        assert body["enabled"] is True
+        assert body["enabled"] is False
+        assert body["runtime_status"] == "DISABLED"
         assert body["decision"] == "AGUARDAR"
         assert body["real_orders"] == 0
         assert body["cost_brl"] == 0.0

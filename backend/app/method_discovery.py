@@ -53,7 +53,9 @@ REQUIRED_SAMPLE = {
     "XGLOBAL_REAL": 3171,
 }
 CHECKPOINTS = (300, 600, 1200, 2400, 3171, 4800)
-BOOTSTRAP_N = 200
+BOOTSTRAP_N = 200  # piso; a certificação aumenta as reamostragens conforme o alpha ajustado
+BOOTSTRAP_TAIL_POINTS = 40
+BOOTSTRAP_CAP = 20000
 ALPHA = 0.05
 
 OTC_ASSETS = tuple(ASSETS)
@@ -288,6 +290,14 @@ def _all_genomes() -> list[dict]:
 
 
 
+
+def _bootstrap_resamples(alpha: float) -> int:
+    """Reamostragens suficientes para o quantil do alpha ajustado por Bonferroni."""
+    alpha = min(max(float(alpha), 1e-12), 0.5)
+    need = int(math.ceil(BOOTSTRAP_TAIL_POINTS / alpha))
+    return min(BOOTSTRAP_CAP, max(BOOTSTRAP_N, need))
+
+
 def _block_bootstrap_lower(rows, wins, alpha: float) -> float | None:
     """Limite inferior unilateral por bootstrap de blocos de tempo.
 
@@ -305,7 +315,8 @@ def _block_bootstrap_lower(rows, wins, alpha: float) -> float | None:
     rng = random.Random(199)
     stats = []
     bcount = len(keys)
-    for _ in range(BOOTSTRAP_N):
+    resamples = _bootstrap_resamples(alpha)
+    for _ in range(resamples):
         picked = [keys[rng.randrange(bcount)] for _ in range(bcount)]
         vals = [w for k in picked for w in blocks[k]]
         stats.append(sum(vals) / len(vals) if vals else 0.0)
@@ -433,6 +444,7 @@ class MethodDiscovery:
         self.score_new()
         self.record_ledger(now_ms)
         self.settle_ledger(now_ms)
+        self.fill_free_slots_with_new_families(now_ms)
         self.maybe_evolve(now_ms)
         self.last_poll_ms = now_ms
         self.last_report = report
@@ -887,6 +899,89 @@ class MethodDiscovery:
         be = (sum(1 / (1 + float(t["payout"])) for t in trades) / n) if n else None
         return {"trades": trades, "n": n, "wins": wins, "net": net, "acc": acc, "be": be}
 
+
+    def fill_free_slots_with_new_families(self, now_ms: int) -> int:
+        """Preenche vagas livres com as famílias novas, sem esperar o ciclo de 6h."""
+        new_families = (
+            "move_speed",
+            "move_acceleration",
+            "exhaustion",
+            "trend_vol_context",
+            "cross_asset_lead",
+        )
+        added = 0
+        with self._lock:
+            active = list(self._active())
+            slots = max(0, ACTIVE_CAP - len(active))
+            if slots <= 0:
+                return 0
+            present = set()
+            tried = set()
+            for row in self._conn.execute("SELECT family, genome, genome_json, active FROM discovery_variants"):
+                tried.add(row["genome_json"] or row["genome"])
+                if row["active"]:
+                    present.add(row["family"])
+            domains = ("XGLOBAL_OTC", "XGLOBAL_REAL")
+            candidates = []
+            for family in new_families:
+                if family in present:
+                    continue
+                param = PARAMS[family][0]
+                for domain in domains:
+                    g = {
+                        "tools": [{"family": family, "param": int(param)}],
+                        "vote": "all",
+                        "invert": 0,
+                        "domain": domain,
+                        "interval": "15m",
+                        "vol_filter": "any",
+                        "session": "any",
+                        "assets": "all",
+                    }
+                    if genome_key(g) in tried:
+                        continue
+                    candidates.append(g)
+            # Alterna domínio para não ocupar as vagas só com OTC.
+            candidates.sort(key=lambda g: (new_families.index(g["tools"][0]["family"]), 0 if g["domain"] == "XGLOBAL_OTC" else 1))
+            # Primeiro uma variante por família nova ainda ausente; depois completa as vagas
+            # com outras combinações simples das mesmas famílias.
+            used_family = set(present)
+            for g in candidates:
+                if added >= slots:
+                    break
+                fam = g["tools"][0]["family"]
+                if fam in used_family:
+                    continue
+                self._insert_variant(g, now_ms, None)
+                used_family.add(fam)
+                tried.add(genome_key(g))
+                added += 1
+            if added < slots:
+                for family in new_families:
+                    for domain in domains:
+                        for interval in INTERVALS:
+                            for param in PARAMS[family]:
+                                if added >= slots:
+                                    break
+                                g = {
+                                    "tools": [{"family": family, "param": int(param)}],
+                                    "vote": "all",
+                                    "invert": 0,
+                                    "domain": domain,
+                                    "interval": interval,
+                                    "vol_filter": "any",
+                                    "session": "any",
+                                    "assets": "all",
+                                }
+                                key = genome_key(g)
+                                if key in tried:
+                                    continue
+                                self._insert_variant(g, now_ms, None)
+                                tried.add(key)
+                                added += 1
+            self._conn.commit()
+        return added
+
     def maybe_evolve(self, now_ms: int) -> None:
         with self._lock:
             row = self._conn.execute("SELECT value FROM discovery_meta WHERE key='last_evolve_ms'").fetchone()
@@ -1191,8 +1286,10 @@ class MethodDiscovery:
             if decision_ts > last_abs:
                 self._mark_abstention_cursor(cand["id"], symbol, decision_ts)
             nxt = None
-            if i + 1 < len(bars) and bars[i + 1]["open_time_ms"] == a["open_time_ms"] + step:
-                nxt = bars[i + 1]
+            for later in bars[i + 1:]:
+                if int(later["open_time_ms"]) > now_ms:
+                    nxt = later
+                    break
             pid = f"{cand['id']}:{symbol}:{decision_ts}"
             payout = PAYOUT.get(symbol)
             try:
@@ -1250,8 +1347,9 @@ class MethodDiscovery:
                 decision_open = int(row["decision_ts"]) - step
                 nxt = self._conn.execute(
                     """SELECT open_time_ms, open, close FROM discovery_candles
-                       WHERE symbol=? AND interval=? AND open_time_ms=?""",
-                    (row["asset"], row["timeframe"], decision_open + step),
+                       WHERE symbol=? AND interval=? AND open_time_ms > ?
+                       ORDER BY open_time_ms LIMIT 1""",
+                    (row["asset"], row["timeframe"], int(row["written_at_ms"])),
                 ).fetchone()
                 if nxt is None:
                     continue
@@ -1363,6 +1461,7 @@ class MethodDiscovery:
             """SELECT decision_ts, executable_win, tie, observed_payout, asset
                FROM prediction_ledger
                WHERE model_id=? AND legacy=0 AND state='SETTLED' AND phase='FROZEN_PROSPECTIVE'
+                 AND entry_reference_ts IS NOT NULL AND entry_reference_ts > written_at_ms
                ORDER BY decision_ts, asset""",
             (cand["id"],),
         ).fetchall()
