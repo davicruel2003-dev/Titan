@@ -371,7 +371,8 @@ DYNAMIC_CHAMPION_MIN_OUTCOMES = 20
 DYNAMIC_CHAMPION_HYSTERESIS_LCB = 0.015
 DYNAMIC_CHAMPION_HYSTERESIS_EV = 0.020
 MULTI_ASSET_MIN = 1
-MULTI_ASSET_MAX = 20
+MULTI_ASSET_MAX = 10
+MULTI_ASSET_DEFAULT = 10
 
 _DYNAMIC_CHAMPION_LOCK = threading.RLock()
 _DYNAMIC_CHAMPION_STATES: dict[str, dict[str, Any]] = {}
@@ -387,11 +388,11 @@ def reset_dynamic_champion_state(state_key: str | None = None) -> None:
 
 
 def parse_max_active_assets(raw: Any) -> int | None:
-    """Valida o seletor flexível multi-ativo (1 a 20 ativos simultâneos)."""
+    """Valida o seletor flexível multi-ativo (1 a 10 ativos simultâneos, padrão Top 10)."""
     if raw is None or raw == "":
         return None
     if isinstance(raw, bool):
-        raise ValueError("max_active_assets must be an integer between 1 and 20")
+        raise ValueError("max_active_assets must be an integer between 1 and 10")
     if isinstance(raw, int):
         val = raw
     elif isinstance(raw, str):
@@ -400,7 +401,7 @@ def parse_max_active_assets(raw: Any) -> int | None:
             return None
         val = int(text)
     else:
-        raise ValueError("max_active_assets must be an integer between 1 and 20")
+        raise ValueError("max_active_assets must be an integer between 1 and 10")
     if val < MULTI_ASSET_MIN or val > MULTI_ASSET_MAX:
         raise ValueError(f"max_active_assets must be between {MULTI_ASSET_MIN} and {MULTI_ASSET_MAX}")
     return val
@@ -648,36 +649,85 @@ def select_multi_asset_ranking(
     max_active_assets: int | None = None,
     min_settled_outcomes: int = DYNAMIC_CHAMPION_MIN_OUTCOMES,
 ) -> dict[str, Any]:
-    """Seleção flexível multi-ativo O(N): suporta de 1 a 20 ativos qualificados simultâneos."""
+    """Seleção flexível multi-ativo O(N): trava rígida de 1 a 10 ativos X Global simultâneos (padrão Top 10)."""
     cap = parse_max_active_assets(max_active_assets)
     items = [dict(it) for it in opportunities if isinstance(it, dict)]
     ordered = sorted(items, key=lambda it: _champion_sort_key(it, min_settled_outcomes=min_settled_outcomes))
 
-    # O(N) single pass: melhor combinação (interval, direction) qualificada por ativo distinto
+    # O(N) single pass: melhor combinação qualificada por ativo + visão completa de todos os ativos escaneados
     best_per_symbol: dict[str, dict[str, Any]] = {}
+    all_scanned_best: dict[str, dict[str, Any]] = {}
     for it in ordered:
-        n = int(it.get("settled_outcomes") or 0)
-        if n < min_settled_outcomes or not bool(it.get("above_breakeven_85")) or _is_anti_loss_vetoed(it):
-            continue
         sym = str(it.get("symbol") or "")
-        if not sym or sym in best_per_symbol:
+        if not sym:
+            continue
+        n = int(it.get("settled_outcomes") or 0)
+        above_be = bool(it.get("above_breakeven_85"))
+        vetoed = _is_anti_loss_vetoed(it)
+        qualified = n >= min_settled_outcomes and above_be and not vetoed
+        if sym not in all_scanned_best:
+            hr = float(it.get("hit_rate") or 0.0)
+            wins = int(it.get("wins") or 0)
+            pnl_usd = round(wins * (REFERENCE_PAYOUT_PCT / 100.0) - max(0, n - wins) * 1.0, 4)
+            cut_reason = None
+            if n < min_settled_outcomes:
+                cut_reason = f"SAMPLE_BELOW_MIN({n}<{min_settled_outcomes})"
+            elif vetoed:
+                cut_reason = "ANTI_LOSS_VETOED"
+            elif not above_be:
+                cut_reason = "BELOW_BREAKEVEN_54.05PCT"
+            all_scanned_best[sym] = {
+                "symbol": sym,
+                "interval": it.get("interval"),
+                "direction": it.get("direction"),
+                "settled_outcomes": n,
+                "wins": wins,
+                "win_rate": round(hr, 6),
+                "simulated_pnl_usd": pnl_usd,
+                "qualified": qualified,
+                "cut_reason": cut_reason,
+            }
+        if not qualified or sym in best_per_symbol:
             continue
         summary = _champion_summary(it)
         summary["multi_asset_rank"] = len(best_per_symbol) + 1
         best_per_symbol[sym] = summary
 
     all_qualified = list(best_per_symbol.values())
-    effective_limit = MULTI_ASSET_MAX if cap is None else cap
+    effective_limit = MULTI_ASSET_DEFAULT if cap is None else cap
     active_assets = all_qualified[:effective_limit]
+    active_syms = {str(a.get("symbol") or "") for a in active_assets}
+
+    # Ranking ao vivo completo (maior taxa de acerto e lucro simulado primeiro)
+    live_ranking = sorted(
+        all_scanned_best.values(),
+        key=lambda x: (-float(x["win_rate"]), -float(x["simulated_pnl_usd"]), -int(x["settled_outcomes"]), str(x["symbol"])),
+    )
+    cut_assets: list[dict[str, Any]] = []
+    for idx, row in enumerate(live_ranking, start=1):
+        row["rank"] = idx
+        in_top = row["symbol"] in active_syms
+        row["selected_in_top_10"] = in_top
+        if not in_top:
+            if row["cut_reason"] is None:
+                row["cut_reason"] = f"RANK_OUTSIDE_TOP_{effective_limit}"
+            cut_assets.append(row)
+
     return {
         "min_active_assets": MULTI_ASSET_MIN,
         "max_active_assets_cap": MULTI_ASSET_MAX,
+        "default_active_assets": MULTI_ASSET_DEFAULT,
         "requested_max_active_assets": cap,
         "effective_limit": effective_limit,
+        "total_scanned_assets": len(live_ranking),
         "total_qualified_assets": len(all_qualified),
         "active_assets_count": len(active_assets),
         "active_assets": active_assets,
         "all_qualified_assets": all_qualified,
+        "live_asset_ranking": live_ranking,
+        "cut_underperforming_assets": cut_assets,
+        "xglobal_only_mode": True,
+        "binance_enabled": False,
         "complexity": "O(N)",
         "decision": "AGUARDAR",
         "real_orders": 0,
@@ -1156,95 +1206,9 @@ def rank_open_assets(
     reason: str | None = None if unique_qualified else "NO_QUALIFIED_OPEN_ASSET"
     total_scanned = len(open_assets)
 
-    if not unique_qualified and shadow_scan["qualified_count"] > 0:
-        reserve_opps: list[dict[str, Any]] = []
-        for opp in shadow_scan["qualified_opportunities"]:
-            opp_sym = str(opp.get("symbol") or "")
-            if opp_sym in bridge_symbols:
-                if opp_sym not in deduped_reserve_symbols:
-                    deduped_reserve_symbols.append(opp_sym)
-                continue
-            reserve_opps.append({
-                **opp,
-                "category": "CRYPTO",
-                "domain": "CRYPTO_SPOT",
-                "data_source": RESERVE_SOURCE,
-                "source_priority": 2,
-            })
-        if reserve_opps:
-            shadow_fallback_active = True
-            effective_qualified = reserve_opps
-            selection_status = "QUALIFIED_SHADOW_FALLBACK"
-            reason = None
-            total_scanned = max(len(open_assets), len(shadow_scan["symbols_scanned"]))
-    elif unique_qualified and shadow_scan["qualified_count"] > 0:
-        # Prioridade estrita: X Global (ponte) vence sempre; Binance/public spot entra APENAS como
-        # reserva para pares de cripto ausentes da ponte, com zero duplicação por símbolo canônico.
-        reserve_seen: set[str] = set()
-        reserve_added = 0
-        for opp in shadow_scan["qualified_opportunities"]:
-            opp_sym = str(opp.get("symbol") or "")
-            if not opp_sym:
-                continue
-            if opp_sym in bridge_symbols:
-                if opp_sym not in deduped_reserve_symbols:
-                    deduped_reserve_symbols.append(opp_sym)
-                continue
-            if opp_sym in reserve_seen:
-                continue
-            reserve_seen.add(opp_sym)
-            wl_opp = float(opp.get("wilson_lcb_95") or 0.0)
-            ev_opp = float(opp.get("ev_85") or 0.0)
-            score_opp = round(
-                0.55 * wl_opp
-                + 0.25 * max(0.0, min(1.0, (ev_opp + 1.0) / (1.0 + SHADOW_PAYOUT_85))),
-                6,
-            )
-            effective_qualified.append({
-                "symbol": opp_sym,
-                "category": "CRYPTO",
-                "domain": "CRYPTO_SPOT",
-                "data_source": RESERVE_SOURCE,
-                "source_priority": 2,
-                "live_observed_payout_pct": None,
-                "payout_source": "SHADOW_ESTIMATE_85",
-                "candles": int(opp.get("n") or 0),
-                "settled_outcomes": int(opp.get("n") or 0),
-                "wins": int(opp.get("hits") or 0),
-                "hit_rate": opp.get("hit_rate"),
-                "calibrated_assertiveness": opp.get("wilson_lcb_95"),
-                "advantage_ev": opp.get("ev_85"),
-                "effective_payout_pct": REFERENCE_PAYOUT_PCT,
-                "effective_payout_source": "REFERENCE_85_PCT",
-                "expected_profit_per_dollar": opp.get("ev_85"),
-                "simulated_profit_usd_1x": round(
-                    int(opp.get("wins") or 0) * REFERENCE_PAYOUT_PCT / 100.0
-                    - (int(opp.get("settled_outcomes") or 0) - int(opp.get("wins") or 0)) * 1.0,
-                    6,
-                ),
-                "profitable_ev_positive": bool((opp.get("ev_85") or 0.0) > 0.0),
-                "regime": None,
-                "regime_coherence": None,
-                "winning_engines": [],
-                "engine_alignment": 0.0,
-                "score": score_opp,
-                "qualified": True,
-                "disqualify_reasons": [],
-            })
-            reserve_added += 1
-        if reserve_added > 0:
-            effective_qualified.sort(
-                key=lambda it: (
-                    -(it["score"] or 0.0),
-                    -(it["calibrated_assertiveness"] or 0.0),
-                    -(it["advantage_ev"] or -9.0),
-                    int(it.get("source_priority", 2)),
-                    it["symbol"],
-                )
-            )
-            for idx, it in enumerate(effective_qualified, start=1):
-                it["rank"] = idx
-            total_scanned = len(open_assets) + reserve_added
+    # Modo X Global ONLY: Binance e reserva CRYPTO_SPOT desativados permanentemente.
+    # Apenas ativos reais da ponte X Global entram no ranking ativo (trava rígida 1..10).
+    shadow_fallback_active = False
 
     selected = effective_qualified if n_limit is None else effective_qualified[:n_limit]
     payload = {
@@ -1263,11 +1227,15 @@ def rank_open_assets(
         "selection_status": selection_status,
         "reason": reason,
         "shadow_fallback_active": shadow_fallback_active,
+        "xglobal_only_mode": True,
+        "binance_enabled": False,
         "source_policy": {
             "primary": PRIMARY_SOURCE,
-            "reserve_fallback": RESERVE_SOURCE,
-            "deduplication": "STRICT_BY_CANONICAL_SYMBOL_XGLOBAL_WINS",
-            "deduplicated_reserve_symbols": sorted(deduped_reserve_symbols),
+            "reserve_fallback": None,
+            "binance_enabled": False,
+            "xglobal_only_mode": True,
+            "deduplication": "STRICT_XGLOBAL_ONLY",
+            "deduplicated_reserve_symbols": [],
         },
         "shadow_opportunities": shadow_scan,
         "dynamic_champion": shadow_scan.get("dynamic_champion"),

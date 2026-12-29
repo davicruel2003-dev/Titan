@@ -1,6 +1,6 @@
 """Coletor sombra de microestrutura ao vivo (CVD + OBI + spread) — custo R$ 0.
 
-Somente leitura de APIs públicas gratuitas (Kraken -> Coinbase -> Binance), sem chaves.
+Somente leitura — Binance removida permanentemente; desligado por padrão em modo X Global ONLY.
 Todas as features são estritamente causais: nada com timestamp > captured_at_ms entra.
 A avaliação é prospectiva e somente sombra: DECISION=AGUARDAR, REAL_ORDERS=0,
 shadow_only=True, synthetic_data=False. Nunca envia ordens.
@@ -69,20 +69,18 @@ HttpGet = Callable[[str], Any]
 
 
 def collector_enabled() -> bool:
-    """Coletor público sombra (R$ 0) ligado por padrão em produção, inclusive com TITAN_CONNECT=0.
+    """Modo X Global ONLY: coletor público externo desligado por padrão (zero Binance).
 
-    TITAN_CONNECT controla apenas a execução em corretoras reais; os dados públicos de sombra
-    continuam sendo coletados 24/7. Desligado automaticamente durante pytest
-    (PYTEST_CURRENT_TEST ou pytest carregado) ou com TITAN_MICROSTRUCTURE_COLLECTOR=0.
+    Somente pode ser ligado explicitamente fora de pytest com TITAN_MICROSTRUCTURE_COLLECTOR=1.
     """
     import sys
 
-    flag = os.environ.get("TITAN_MICROSTRUCTURE_COLLECTOR", "").strip().lower()
-    if flag in {"0", "off", "false", "no"}:
-        return False
     if "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules:
         return False
-    return True
+    flag = os.environ.get("TITAN_MICROSTRUCTURE_COLLECTOR", "").strip().lower()
+    if flag in {"1", "on", "true", "yes"}:
+        return True
+    return False
 
 
 def resolve_microstructure_db_path(data_dir: str | Path) -> Path:
@@ -195,41 +193,19 @@ def parse_coinbase_trades(payload: Any) -> list[dict[str, Any]]:
     return out
 
 
-def parse_binance_depth(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict) or "bids" not in payload or "asks" not in payload:
-        raise ValueError("BINANCE_DEPTH_ERROR")
-    return {"bids": _levels(payload.get("bids"), None), "asks": _levels(payload.get("asks"), None), "source": "BINANCE_PUBLIC_DEPTH"}
-
-
-def parse_binance_trades(payload: Any) -> list[dict[str, Any]]:
-    if not isinstance(payload, list):
-        raise ValueError("BINANCE_TRADES_ERROR")
-    out = []
-    for r in payload:
-        if not isinstance(r, dict):
-            continue
-        p, q, t = _f(r.get("price")), _f(r.get("qty")), _f(r.get("time"))
-        if p is None or q is None or t is None or q < 0:
-            continue
-        buyer_maker = bool(r.get("isBuyerMaker"))
-        out.append({"price": p, "qty": q, "ts_ms": int(t), "aggressor": "sell" if buyer_maker else "buy"})
-    return out
-
-
 def _sources(symbol: str):
     kp, cp = _KRAKEN_PAIR[symbol], _COINBASE_PRODUCT[symbol]
+    # Binance removida permanentemente — operação estrita X Global ONLY.
     return (
         ("kraken", f"https://api.kraken.com/0/public/Depth?pair={kp}&count=10", parse_kraken_depth,
          f"https://api.kraken.com/0/public/Trades?pair={kp}", parse_kraken_trades),
         ("coinbase", f"https://api.exchange.coinbase.com/products/{cp}/book?level=2", parse_coinbase_book,
          f"https://api.exchange.coinbase.com/products/{cp}/trades?limit=1000", parse_coinbase_trades),
-        ("binance", f"https://data-api.binance.vision/api/v3/depth?symbol={symbol}&limit=10", parse_binance_depth,
-         f"https://data-api.binance.vision/api/v3/trades?symbol={symbol}&limit=1000", parse_binance_trades),
     )
 
 
 def fetch_public_microstructure(symbol: str, *, http_get: HttpGet | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], str, list[dict[str, str]]]:
-    """Livro + trades públicos reais com failover Kraken -> Coinbase -> Binance (mesma fonte para ambos)."""
+    """Livro + trades públicos reais sem Binance (desligado por padrão em modo X Global ONLY)."""
     if symbol not in SYMBOLS:
         raise ValueError("SYMBOL_NOT_IN_PUBLIC_SPOT_UNIVERSE")
     getter = http_get or _default_http_get
@@ -1297,6 +1273,9 @@ class MicrostructureShadowCollector:
                         filter_block_counts[code] = filter_block_counts.get(code, 0) + 1
         return {
             "module": "microstructure_shadow",
+            "xglobal_only_mode": True,
+            "binance_enabled": False,
+            "sources": ["kraken", "coinbase"] if self.enabled else [],
             "collector": {
                 "enabled": self.enabled,
                 "loop_running": self.loop_running,
@@ -1306,7 +1285,9 @@ class MicrostructureShadowCollector:
                 "last_cycle_duration_s": self.last_cycle_duration_s,
                 "last_error": self.last_error,
                 "interval_s": COLLECT_INTERVAL_S,
-                "sources": ["kraken", "coinbase", "binance"],
+                "sources": ["kraken", "coinbase"] if self.enabled else [],
+            "binance_enabled": False,
+            "xglobal_only_mode": True,
                 "source_errors": self.source_errors,
                 "db_path": str(self.path),
             },
@@ -1730,7 +1711,7 @@ class MicrostructureShadowCollector:
 
     def sniper_champion_engine(self, *, max_active_assets: int | None = None) -> dict[str, Any]:
         """Integra o Modo Sniper ao motor campeão (Exaustão Gráfica + Freio Anti-Loss Nível 1 +
-        htf_trend_aligned) e à rotação dinâmica do ativo campeão + seletor multi-ativo (1..20).
+        htf_trend_aligned) e à rotação dinâmica do ativo campeão + seletor multi-ativo (1..10).
         Consulta O(N) em passagem única no SQLite, sem impacto em latência.
         """
         from .all_assets_scanner import scan_shadow_opportunities

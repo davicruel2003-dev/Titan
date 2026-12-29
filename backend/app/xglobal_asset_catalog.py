@@ -6,9 +6,8 @@ Guardrails inegociáveis:
   reference_screenshot_payout_pct / reference_screenshot_payout_range_pct
   (reference_is_live=False) e NUNCA são usados como payout ao vivo.
 - Separação estrita de domínios: CRYPTO_SPOT, FX_SPOT, XGLOBAL_OTC, SYNTHETIC.
-- Prioridade de fonte: X Global via ponte somente leitura (XGLOBAL_BRIDGE_PRIMARY)
-  sempre prevalece; coleta pública de cripto (BINANCE_PUBLIC_RESERVE) atua apenas
-  como reserva para pares de cripto de mercado aberto sem dados da ponte.
+- Fonte exclusiva: X Global via ponte somente leitura (XGLOBAL_BRIDGE_PRIMARY).
+  Binance foi removida permanentemente (ZERO reserva externa).
 - DECISION=AGUARDAR | REAL_ORDERS=0 | MARTINGALE=1.0x_HARD_BLOCKED | custo R$ 0.
 """
 
@@ -67,7 +66,7 @@ CATEGORY_TO_DOMAIN: dict[str, str] = {
 DOMAIN_TO_CATEGORY: dict[str, str] = {v: k for k, v in CATEGORY_TO_DOMAIN.items()}
 
 PRIMARY_SOURCE = "XGLOBAL_BRIDGE_PRIMARY"
-RESERVE_SOURCE = "BINANCE_PUBLIC_RESERVE"
+RESERVE_SOURCE = "DISABLED_XGLOBAL_ONLY"
 BRIDGE_OBSERVED_SOURCE = "BRIDGE_OBSERVED"
 
 REFERENCE_SCREENSHOT_DATE = "2026-12-19"
@@ -109,7 +108,7 @@ def _entry(
     sym = normalize_catalog_symbol(display_name)
     assert sym is not None, f"Invalid catalog symbol: {display_name}"
     domain = CATEGORY_TO_DOMAIN[category]
-    reserve_allowed = domain == DOMAIN_CRYPTO_SPOT and public_feed_symbol is not None
+    reserve_allowed = False
     return {
         "display_name": display_name,
         "canonical_symbol": sym,
@@ -119,8 +118,8 @@ def _entry(
         "xglobal_listed": xglobal_listed,
         "primary_source": PRIMARY_SOURCE,
         "reserve_fallback_allowed": reserve_allowed,
-        "public_feed_symbol": public_feed_symbol,
-        "data_source_policy": "XGLOBAL_BRIDGE_PRIMARY_WITH_PUBLIC_RESERVE" if reserve_allowed else "BRIDGE_OBSERVED_ONLY",
+        "public_feed_symbol": None,
+        "data_source_policy": "XGLOBAL_BRIDGE_ONLY",
         "reference_screenshot_payout_pct": reference_screenshot_payout_pct,
         "reference_screenshot_payout_range_pct": list(reference_screenshot_payout_range_pct),
         "reference_screenshot_date": REFERENCE_SCREENSHOT_DATE,
@@ -604,10 +603,14 @@ def build_bridge_catalog_status(
             "reference_screenshot_payout_pct é apenas referência histórica das fotos de 19/12/2026 "
             "e NUNCA é usado como payout ao vivo; cálculos ao vivo exigem live_observed_payout_pct da ponte."
         ),
+        "xglobal_only_mode": True,
+        "binance_enabled": False,
         "source_priority": {
             "primary": PRIMARY_SOURCE,
             "reserve_fallback": RESERVE_SOURCE,
-            "deduplication": "STRICT_XGLOBAL_WINS_ZERO_DUPLICATES",
+            "binance_enabled": False,
+            "xglobal_only_mode": True,
+            "deduplication": "STRICT_XGLOBAL_ONLY",
         },
         "domain_isolation_enforced": True,
         "domains": list(VALID_DOMAINS),

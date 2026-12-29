@@ -56,6 +56,9 @@ DOMAIN_CRYPTO_SPOT = "CRYPTO_SPOT"
 DOMAIN_XGLOBAL_OTC = "XGLOBAL_OTC"
 DOMAIN_STORE = "TITAN_STORE"
 
+XGLOBAL_ONLY_MODE = True
+BINANCE_ENABLED = False
+
 PUBLIC_SPOT_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT", "BCHUSDT")
 _KRAKEN_PAIR = {"BTCUSDT": "XBTUSD", "ETHUSDT": "ETHUSD", "SOLUSDT": "SOLUSD", "XRPUSDT": "XRPUSD", "ADAUSDT": "ADAUSD", "BCHUSDT": "BCHUSD"}
 _COINBASE_PRODUCT = {"BTCUSDT": "BTC-USD", "ETHUSDT": "ETH-USD", "SOLUSDT": "SOL-USD", "XRPUSDT": "XRP-USD", "ADAUSDT": "ADA-USD", "BCHUSDT": "BCH-USD"}
@@ -103,13 +106,17 @@ def resolve_shadow_db_path(data_dir: str | Path) -> Path:
 
 
 def public_fetch_enabled() -> bool:
-    """Combustível público ligado por padrão; desligado em pytest e por TITAN_SHADOW_PUBLIC_FETCH=0."""
-    flag = os.environ.get("TITAN_SHADOW_PUBLIC_FETCH", "").strip().lower()
-    if flag in {"0", "off", "false", "no"}:
+    """Modo X Global ONLY: coleta pública externa (Binance/Kraken/Coinbase) desligada por padrão.
+
+    Somente pode ser habilitada explicitamente fora de pytest com TITAN_SHADOW_PUBLIC_FETCH=1.
+    Binance foi removida permanentemente das fontes públicas.
+    """
+    if "PYTEST_CURRENT_TEST" in os.environ:
         return False
+    flag = os.environ.get("TITAN_SHADOW_PUBLIC_FETCH", "").strip().lower()
     if flag in {"1", "on", "true", "yes"}:
         return True
-    return "PYTEST_CURRENT_TEST" not in os.environ
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -216,26 +223,13 @@ def parse_coinbase(symbol: str, payload: Any, now_ms: int, interval: str = INTER
     return _closed_only(out, now_ms, interval)
 
 
-def parse_binance(symbol: str, payload: Any, now_ms: int, interval: str = INTERVAL) -> list[dict[str, Any]]:
-    if not isinstance(payload, list):
-        raise ValueError("BINANCE_ERROR")
-    out = []
-    for r in payload:
-        if not isinstance(r, list) or len(r) < 6:
-            continue
-        item = _row(symbol, (_f(r[0]) or 0) / 1000.0, r[1], r[2], r[3], r[4], r[5], "BINANCE_PUBLIC_KLINES", interval)
-        if item:
-            out.append(item)
-    return _closed_only(out, now_ms, interval)
-
-
 def _public_sources(interval: str) -> tuple[tuple[str, Callable[[str], str], Callable[..., list[dict[str, Any]]]], ...]:
     kraken_iv = _KRAKEN_INTERVAL_MIN[interval]
     coinbase_g = _COINBASE_GRANULARITY[interval]
+    # Binance removida permanentemente — operação estrita X Global ONLY.
     return (
         ("kraken", lambda s: "https://api.kraken.com/0/public/OHLC?pair=" + _KRAKEN_PAIR[s] + "&interval=" + str(kraken_iv), parse_kraken),
         ("coinbase", lambda s: "https://api.exchange.coinbase.com/products/" + _COINBASE_PRODUCT[s] + "/candles?granularity=" + str(coinbase_g), parse_coinbase),
-        ("binance", lambda s: "https://api.binance.com/api/v3/klines?symbol=" + s + "&interval=" + interval + "&limit=200", parse_binance),
     )
 
 
@@ -249,7 +243,7 @@ def fetch_public_spot_candles(
     now_ms: int | None = None,
     interval: str = INTERVAL,
 ) -> tuple[list[dict[str, Any]], str | None, list[dict[str, str]]]:
-    """Busca candles fechados reais (1m/5m/15m) com failover Kraken -> Coinbase -> Binance.
+    """Busca candles fechados reais (1m/5m/15m) sem Binance (desligado por padrão em modo X Global ONLY).
 
     Descarta estritamente o candle ainda em formação. Cada timeframe é buscado e
     armazenado separadamente; nunca mistura intervalos nem domínios.
@@ -634,8 +628,10 @@ class ShadowLearningEngine:
             if self._closed:
                 return series, sorted(excluded)
             for r in self._conn.execute(
-                "SELECT symbol, domain, interval, open_time_ms, open, high, low, close, volume FROM shadow_candles ORDER BY symbol, domain, interval, open_time_ms"
+                "SELECT symbol, domain, interval, open_time_ms, open, high, low, close, volume, source FROM shadow_candles ORDER BY symbol, domain, interval, open_time_ms"
             ):
+                if "binance" in str(r["source"] or "").lower():
+                    continue
                 series.setdefault((r["symbol"], r["domain"], r["interval"]), []).append(dict(r))
         return series, sorted(excluded)
 
@@ -646,7 +642,11 @@ class ShadowLearningEngine:
             if self._closed:
                 return {"inserted": 0, "duplicates_ignored": 0, "rejected": len(rows)}
             for r in rows:
-                if r.get("domain") != DOMAIN_CRYPTO_SPOT or str(r.get("symbol", "")).upper().endswith(".OTC"):
+                if (
+                    r.get("domain") != DOMAIN_CRYPTO_SPOT
+                    or str(r.get("symbol", "")).upper().endswith(".OTC")
+                    or "binance" in str(r.get("source") or "").lower()
+                ):
                     rejected += 1
                     continue
                 cur = self._conn.execute(
@@ -1602,10 +1602,16 @@ class ShadowLearningEngine:
             "chart_exhaustion_shadow": self.chart_exhaustion.compact_summary(),
             "online_loss_learner": self.online_loss_learner.compact_summary(),
             "optimizer": opt_status,
+            "xglobal_only_mode": XGLOBAL_ONLY_MODE,
+            "binance_enabled": BINANCE_ENABLED,
+            "binance_active_feeds": 0,
+            "active_data_source": "XGLOBAL_BRIDGE_PRIMARY",
             "public_fuel": {
                 "enabled": self.fetch_enabled,
-                "domain": DOMAIN_CRYPTO_SPOT,
-                "sources": [s[0] for s in PUBLIC_SOURCES],
+                "binance_enabled": BINANCE_ENABLED,
+                "xglobal_only_mode": XGLOBAL_ONLY_MODE,
+                "domain": DOMAIN_XGLOBAL_OTC if not self.fetch_enabled else DOMAIN_CRYPTO_SPOT,
+                "sources": [s[0] for s in PUBLIC_SOURCES] if self.fetch_enabled else [],
                 "intervals": list(PUBLIC_SPOT_INTERVALS),
                 "timeframe_isolation": True,
                 "last_fetch_ms": self.last_fetch_ms,

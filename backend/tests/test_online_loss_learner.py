@@ -143,7 +143,7 @@ def test_shadow_engine_records_loss_autopsy_and_exposes_routes(tmp_path) -> None
                 "symbol": "BTCUSDT",
                 "domain": "CRYPTO_SPOT",
                 "interval": "1m",
-                "source": "binance_public",
+                "source": "xglobal_bridge",
                 **c,
             }
             for c in candles

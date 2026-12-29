@@ -505,8 +505,10 @@ def test_api_routes_expose_antiloss_scoreboards_and_shadow_scanner_fallback(tmp_
     monkeypatch.setenv("TITAN_CONNECT", "0")
     reset_lockouts()
 
+    from app.store import Store
+
     _seed_shadow_db(tmp_path / "shadow_learning.db")
-    app = build_app()
+    app = build_app(store=Store(tmp_path / "titan.db"))
     with TestClient(app) as client:
         # 1. /api/shadow/chart-exhaustion/status exposes separated scoreboards & Level 2 OFF
         r_ces = client.get("/api/shadow/chart-exhaustion/status", headers=_auth())
@@ -520,7 +522,7 @@ def test_api_routes_expose_antiloss_scoreboards_and_shadow_scanner_fallback(tmp_
         assert "htf_selective_scoreboard" in ces_body
         assert "anti_loss_veto_counts_by_reason" in ces_body
 
-        # 2. /api/scanner/top-ranked falls back cleanly to shadow_learning.db when OTC bridge has 0 assets
+        # 2. /api/scanner/top-ranked operates strictly X Global ONLY (zero Binance/CRYPTO_SPOT fallback when bridge is empty)
         r_rank = client.get("/api/scanner/top-ranked?limit=all", headers=_auth())
         assert r_rank.status_code == 200
         rank_body = r_rank.json()
@@ -528,18 +530,20 @@ def test_api_routes_expose_antiloss_scoreboards_and_shadow_scanner_fallback(tmp_
         assert rank_body["decision"] == "AGUARDAR"
         assert rank_body["real_orders"] == 0
         assert rank_body["martingale"] == "1.0x_HARD_BLOCKED"
-        assert rank_body["shadow_fallback_active"] is True
-        assert rank_body["selection_status"] == "QUALIFIED_SHADOW_FALLBACK"
-        assert rank_body["qualified_count"] == 2
-        assert rank_body["selected_asset"]["symbol"] == "SOLUSDT"
+        assert rank_body["xglobal_only_mode"] is True
+        assert rank_body["binance_enabled"] is False
+        assert rank_body["shadow_fallback_active"] is False
+        assert rank_body["selection_status"] == "NO_QUALIFIED_OPEN_ASSET"
+        assert rank_body["qualified_count"] == 0
+        assert rank_body["selected_asset"] is None
         assert rank_body["shadow_opportunities"]["qualified_count"] == 2
 
-        # 3. /api/scanner/top-one respects limit=1 on shadow fallback
+        # 3. /api/scanner/top-one preserves guardrails in X Global ONLY mode
         r_one = client.get("/api/scanner/top-one", headers=_auth())
         assert r_one.status_code == 200
         one_body = r_one.json()
         assert one_body["limit"] == 1
-        assert len(one_body["selected_assets"]) == 1
-        assert one_body["selected_asset"]["symbol"] == "SOLUSDT"
+        assert one_body["selected_assets"] == []
+        assert one_body["selected_asset"] is None
         assert one_body["decision"] == "AGUARDAR"
         assert one_body["real_orders"] == 0

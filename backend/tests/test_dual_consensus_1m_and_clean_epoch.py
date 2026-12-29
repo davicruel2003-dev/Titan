@@ -115,8 +115,8 @@ def test_tracker_migrates_persists_and_settles_dual_consensus(tmp_path: Path):
 
     candles = _make_oscillating_candles(340)
     r1 = tracker.process_series(
-        symbol="ADAUSDT",
-        domain="binance",
+        symbol="ADAUSDT.OTC",
+        domain="XGLOBAL_OTC",
         interval="1m",
         candles=candles[:-1],
         now_ms=candles[-2]["open_time_ms"] + 60_000,
@@ -125,8 +125,8 @@ def test_tracker_migrates_persists_and_settles_dual_consensus(tmp_path: Path):
     assert r1["inserted"] == 1
 
     r2 = tracker.process_series(
-        symbol="ADAUSDT",
-        domain="binance",
+        symbol="ADAUSDT.OTC",
+        domain="XGLOBAL_OTC",
         interval="1m",
         candles=candles,
         now_ms=candles[-1]["open_time_ms"] + 60_000,
