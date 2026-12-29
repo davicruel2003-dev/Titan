@@ -5,6 +5,16 @@ Somente rotulagem da camada sombra. Não altera promoção operacional nem remov
 
 from __future__ import annotations
 
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _legacy_runtime_on_for_legacy_tests(monkeypatch):
+    """Estes testes cobrem o preditor legado; em produção ele fica desligado."""
+    monkeypatch.setattr("app.shadow_learning.LEGACY_SHADOW_PREDICTOR_RUNTIME", True)
+    monkeypatch.setattr("app.shadow_learning.LEGACY_SHADOW_OPTIMIZER_RUNTIME", True)
+
 import math
 from pathlib import Path
 from fastapi.testclient import TestClient
