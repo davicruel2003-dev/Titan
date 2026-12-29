@@ -564,7 +564,7 @@ def build_app(
         except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail="parâmetro inválido: limit deve ser inteiro >= 0 ou 'all'; max_active_assets deve ser inteiro de 1 a 20",
+                detail="parâmetro inválido: limit deve ser inteiro >= 0 ou 'all'; max_active_assets deve ser inteiro de 1 a 10",
             )
 
     @app.get("/api/scanner/top-one")

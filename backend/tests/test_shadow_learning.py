@@ -289,7 +289,7 @@ def test_public_fuel_all_sources_fail_fabricates_nothing(tmp_path):
 
     eng = ShadowLearningEngine(tmp_path / "shadow_learning.db", None, http_get=http, fetch_enabled=True)
     rep = eng.fetch_fuel(NOW)
-    assert all(v["source"] is None and len(v["errors"]) == 3 for v in rep["symbols"].values())
+    assert all(v["source"] is None and len(v["errors"]) == 2 for v in rep["symbols"].values())
     eng.run_cycle(NOW)
     assert eng.status()["status"] == "WAITING_FOR_REAL_CANDLES"
     eng.close()

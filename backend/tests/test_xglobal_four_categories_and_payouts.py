@@ -332,23 +332,24 @@ def test_scanner_ranks_beyond_five_cryptos_and_prioritizes_champion_first(app_cl
     assert one["selected_asset"]["symbol"] == "BEARMARKET"
 
 
-def test_scanner_xglobal_primary_beats_binance_reserve_with_zero_duplicates(app_client):
+def test_scanner_xglobal_only_no_binance_reserve_fallback(app_client):
     app, client, tmp_path = app_client
     shadow_db = Path(app.state.shadow_learning.path)
 
-    # 1) Quando a ponte X Global está vazia, Binance/public spot atua como RESERVA (fallback)
-    _seed_shadow_predictions(shadow_db, "BTCUSDT", wins=24, losses=6)   # 80.0% na Binance reserva
-    _seed_shadow_predictions(shadow_db, "SOLUSDT", wins=22, losses=8)   # 73.3% na Binance reserva
+    # 1) Quando a ponte X Global está vazia, Binance/public spot NÃO entra mais como reserva
+    _seed_shadow_predictions(shadow_db, "BTCUSDT", wins=24, losses=6)
+    _seed_shadow_predictions(shadow_db, "SOLUSDT", wins=22, losses=8)
 
-    r_fallback = client.get("/api/scanner/top-ranked?limit=all", headers=_auth())
-    assert r_fallback.status_code == 200
-    fb = r_fallback.json()
-    assert fb["shadow_fallback_active"] is True
-    assert fb["selection_status"] == "QUALIFIED_SHADOW_FALLBACK"
-    assert {a["symbol"] for a in fb["selected_assets"]} == {"BTCUSDT", "SOLUSDT"}
-    assert all(a["data_source"] == RESERVE_SOURCE for a in fb["selected_assets"])
+    r_empty = client.get("/api/scanner/top-ranked?limit=all", headers=_auth())
+    assert r_empty.status_code == 200
+    fb = r_empty.json()
+    assert fb["xglobal_only_mode"] is True
+    assert fb["binance_enabled"] is False
+    assert fb["shadow_fallback_active"] is False
+    assert fb["selection_status"] == "NO_QUALIFIED_OPEN_ASSET"
+    assert fb["selected_assets"] == []
 
-    # 2) Agora chega BTC/USDT real pela ponte X Global (primária) — MESMO ativo que já existe na Binance!
+    # 2) Quando chega BTC/USDT real pela ponte X Global (única fonte ativa), apenas X Global aparece
     r_bridge = client.post(
         "/api/bridge/candles",
         headers=_auth(),
@@ -361,32 +362,26 @@ def test_scanner_xglobal_primary_beats_binance_reserve_with_zero_duplicates(app_
         },
     )
     assert r_bridge.status_code == 200
-    _seed_learning_outcomes(app.state.hub.store, "BTCUSDT", wins=23, losses=12)  # 65.7% na ponte X Global
+    _seed_learning_outcomes(app.state.hub.store, "BTCUSDT", wins=23, losses=12)
 
     r_merged = client.get("/api/scanner/top-ranked?limit=all", headers=_auth())
     assert r_merged.status_code == 200
     merged = r_merged.json()
     assert merged["decision"] == "AGUARDAR"
     assert merged["real_orders"] == 0
+    assert merged["xglobal_only_mode"] is True
+    assert merged["binance_enabled"] is False
 
     syms = [a["symbol"] for a in merged["selected_assets"]]
-    # Zero duplicação! BTCUSDT aparece UMA única vez
-    assert syms.count("BTCUSDT") == 1
-    assert syms.count("SOLUSDT") == 1
-    assert len(syms) == len(set(syms))
+    assert syms == ["BTCUSDT"]
 
     by_sym = {a["symbol"]: a for a in merged["selected_assets"]}
-    # X Global prevalece sobre Binance para BTCUSDT
     assert by_sym["BTCUSDT"]["data_source"] == PRIMARY_SOURCE
     assert by_sym["BTCUSDT"]["source_priority"] == 1
     assert by_sym["BTCUSDT"]["live_observed_payout_pct"] == 81.0
-    assert by_sym["BTCUSDT"]["settled_outcomes"] == 35  # registro da ponte X Global, NÃO o de 30 da Binance
+    assert by_sym["BTCUSDT"]["settled_outcomes"] == 35
 
-    # SOLUSDT (ausente da ponte X Global) continua entrando como RESERVA da Binance
-    assert by_sym["SOLUSDT"]["data_source"] == RESERVE_SOURCE
-    assert by_sym["SOLUSDT"]["source_priority"] == 2
-
-    # Política de deduplicação explícita no payload
-    assert "BTCUSDT" in merged["source_policy"]["deduplicated_reserve_symbols"]
     assert merged["source_policy"]["primary"] == PRIMARY_SOURCE
-    assert merged["source_policy"]["reserve_fallback"] == RESERVE_SOURCE
+    assert merged["source_policy"]["reserve_fallback"] is None
+    assert merged["source_policy"]["binance_enabled"] is False
+    assert merged["source_policy"]["xglobal_only_mode"] is True

@@ -21,9 +21,9 @@ from typing import Any, Sequence
 
 ONLINE_LOSS_LEARNER_VERSION = "online-loss-learner-v1.0"
 
-# Strictly bounded, regularized online learning hyperparameters
-# Validated walk-forward OOS on real Binance Spot 1m dev candles:
-# Baseline 57.46% (LCB 52.87%, +$28.70) -> OnlineLossLearner 59.67% (LCB 54.08%, +$31.70, 4/5 assets, Q1..Q4 all >55%)
+# Strictly bounded, regularized cross-asset online learning hyperparameters
+# Updates BOTH shared global directional/feature weights across all Top 10 active X Global assets
+# AND per-asset Beta-Binomial calibration on every closed loss (strictly causal, R$ 0).
 DEFAULT_LR = 0.02
 DEFAULT_L2_DECAY = 0.015
 DEFAULT_W_MAX = 0.35
@@ -570,6 +570,12 @@ class OnlineLossLearner:
         return {
             "enabled": True,
             "version": ONLINE_LOSS_LEARNER_VERSION,
+            "cross_asset_learning": True,
+            "shared_global_weights": True,
+            "per_asset_calibration": True,
+            "active_asset_cap": 10,
+            "xglobal_only_mode": True,
+            "binance_enabled": False,
             "mode": "SHADOW_ONLY_24_7",
             "decision": "AGUARDAR",
             "real_orders": 0,
@@ -577,6 +583,12 @@ class OnlineLossLearner:
             "martingale": "1.0x_HARD_BLOCKED",
             "strictly_causal": True,
             "epoch_ms": epoch_ms,
+            "cross_asset_learning": True,
+            "shared_global_weights": True,
+            "per_asset_calibration": True,
+            "active_asset_cap": 10,
+            "xglobal_only_mode": True,
+            "binance_enabled": False,
             "losses_analyzed_total": autopsy_total,
             "losses_analyzed_epoch": autopsy_epoch,
             "losses_learned_total": losses_n,

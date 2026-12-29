@@ -121,19 +121,19 @@ def test_dynamic_champion_switches_immediately_on_antiloss_level1_veto():
     assert s2["champion_switches_count"] == 1
 
 
-def test_multi_asset_flexible_ranking_1_to_20_and_on_performance():
+def test_multi_asset_flexible_ranking_1_to_10_and_on_performance():
     assert parse_max_active_assets(None) is None
     assert parse_max_active_assets(1) == 1
     assert parse_max_active_assets("10") == 10
-    assert parse_max_active_assets(20) == 20
-    for bad in (0, -1, 21, "0", "21", "abc", True):
+    assert parse_max_active_assets(10) == 10
+    for bad in (0, -1, 11, 20, 21, "0", "11", "21", "abc", True):
         with pytest.raises(ValueError):
             parse_max_active_assets(bad)
 
-    # 25 ativos distintos x 6 combinações = 150 combinações -> O(N) rápido
+    # 25 ativos distintos x 6 combinações = 150 combinações -> O(N) rápido, trava rígida Top 10
     opps = []
     for i in range(25):
-        sym = f"ASSET{i:02d}USDT"
+        sym = f"ASSET{i:02d}.OTC"
         for iv in ("1m", "5m", "15m"):
             for d in ("CALL", "PUT"):
                 lcb = round(0.45 + (25 - i) * 0.008 + (0.004 if d == "PUT" else 0.0), 6)
@@ -144,18 +144,25 @@ def test_multi_asset_flexible_ranking_1_to_20_and_on_performance():
     t0 = time.perf_counter()
     r1 = select_multi_asset_ranking(opps, max_active_assets=1)
     r5 = select_multi_asset_ranking(opps, max_active_assets=5)
-    r20 = select_multi_asset_ranking(opps, max_active_assets=20)
+    r10 = select_multi_asset_ranking(opps, max_active_assets=10)
+    r_def = select_multi_asset_ranking(opps, max_active_assets=None)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     assert r1["min_active_assets"] == MULTI_ASSET_MIN == 1
-    assert r1["max_active_assets_cap"] == MULTI_ASSET_MAX == 20
+    assert r1["max_active_assets_cap"] == MULTI_ASSET_MAX == 10
     assert r1["active_assets_count"] == 1
     assert r5["active_assets_count"] == 5
-    assert r20["active_assets_count"] == 20
-    assert r20["total_qualified_assets"] >= 20
-    assert len({a["symbol"] for a in r20["active_assets"]}) == 20
-    assert r20["active_assets"][0]["symbol"] == "ASSET00USDT"
-    assert r20["complexity"] == "O(N)"
+    assert r10["active_assets_count"] == 10
+    assert r_def["active_assets_count"] == 10
+    assert r10["total_qualified_assets"] >= 10
+    assert len({a["symbol"] for a in r10["active_assets"]}) == 10
+    assert r10["active_assets"][0]["symbol"] == "ASSET00.OTC"
+    assert len(r10["live_asset_ranking"]) == 25
+    assert sum(1 for x in r10["live_asset_ranking"] if x["selected_in_top_10"]) == 10
+    assert len(r10["cut_underperforming_assets"]) == 15
+    assert r10["xglobal_only_mode"] is True
+    assert r10["binance_enabled"] is False
+    assert r10["complexity"] == "O(N)"
     assert elapsed_ms < 100.0, f"O(N) multi-asset ranking lento demais: {elapsed_ms:.2f}ms"
 
 
@@ -282,6 +289,7 @@ def test_http_endpoints_expose_dynamic_champion_and_multi_asset_1_to_20(tmp_path
         assert d_ok["real_orders"] == 0
 
         assert client.get("/api/scanner/top-ranked?max_active_assets=0", auth=auth).status_code == 400
+        assert client.get("/api/scanner/top-ranked?max_active_assets=11", auth=auth).status_code == 400
         assert client.get("/api/scanner/top-ranked?max_active_assets=21", auth=auth).status_code == 400
 
         # /api/scanner/top-one preserva compatibilidade OTC e expõe dynamic_champion
@@ -301,4 +309,5 @@ def test_http_endpoints_expose_dynamic_champion_and_multi_asset_1_to_20(tmp_path
         assert "sniper_champion_engine" in d_ms["sniper_mode"]
         assert d_ms["sniper_mode"]["qualified_multi_asset_ranking"]["requested_max_active_assets"] == 10
         assert client.get("/api/shadow/microstructure/status?max_active_assets=0", auth=auth).status_code == 422
+        assert client.get("/api/shadow/microstructure/status?max_active_assets=11", auth=auth).status_code == 422
         assert client.get("/api/shadow/microstructure/status?max_active_assets=21", auth=auth).status_code == 422

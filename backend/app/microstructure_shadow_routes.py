@@ -20,7 +20,7 @@ def build_microstructure_shadow_router() -> APIRouter:
     @router.get("/api/shadow/microstructure/status")
     async def microstructure_status(
         request: Request,
-        max_active_assets: int | None = Query(default=None, ge=1, le=20),
+        max_active_assets: int | None = Query(default=None, ge=1, le=10),
     ) -> dict[str, Any]:
         return await asyncio.to_thread(_collector(request).status, max_active_assets=max_active_assets)
 

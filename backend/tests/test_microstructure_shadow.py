@@ -246,11 +246,13 @@ def test_collector_disabled_offline_in_tests_and_with_titan_connect_0(monkeypatc
     assert collector_enabled() is False
     monkeypatch.setenv("TITAN_MICROSTRUCTURE_COLLECTOR", "1")
     assert collector_enabled() is False
-    # modo produção (sem pytest): TITAN_CONNECT=0 NÃO desliga o coletor público sombra
+    # modo produção X Global ONLY (sem pytest): coletor externo desligado por padrão (zero Binance)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delitem(sys.modules, "pytest", raising=False)
     monkeypatch.delenv("TITAN_MICROSTRUCTURE_COLLECTOR", raising=False)
     monkeypatch.setenv("TITAN_CONNECT", "0")
+    assert collector_enabled() is False
+    monkeypatch.setenv("TITAN_MICROSTRUCTURE_COLLECTOR", "1")
     assert collector_enabled() is True
     monkeypatch.setenv("TITAN_MICROSTRUCTURE_COLLECTOR", "0")
     assert collector_enabled() is False
