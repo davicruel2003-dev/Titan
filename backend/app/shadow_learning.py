@@ -1718,16 +1718,18 @@ class ShadowLearningEngine:
                         )
                         self.last_xglobal_rest_ms = int(now * 1000)
                     discovery = getattr(self, "method_discovery", None)
-                    if (
-                        discovery is not None
-                        and discovery_enabled()
-                        and (
-                            self.last_discovery_ms is None
-                            or now * 1000 - self.last_discovery_ms >= DISCOVERY_POLL_S * 1000
-                        )
-                    ):
-                        await asyncio.to_thread(poll_and_score_sync, discovery)
-                        self.last_discovery_ms = int(now * 1000)
+                    if discovery is not None and discovery_enabled():
+                        from .combined_validation_v2 import schedule
+                        plan = await asyncio.to_thread(schedule, discovery, int(now * 1000))
+                        if plan["action"] == "run":
+                            calc_started = int(time.time() * 1000)
+                            await asyncio.to_thread(poll_and_score_sync, discovery)
+                            from .combined_validation_v2 import after_poll
+                            await asyncio.to_thread(after_poll, discovery, plan["boundary_ms"], calc_started)
+                            self.last_discovery_ms = int(now * 1000)
+                        elif discovery is not None:
+                            from .combined_validation_v2 import settle_v2, now_ms as v2_now
+                            await asyncio.to_thread(settle_v2, discovery, v2_now())
                     await asyncio.to_thread(self.run_cycle)
                     self.last_error = None
                 except asyncio.CancelledError:
