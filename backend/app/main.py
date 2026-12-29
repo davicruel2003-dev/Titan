@@ -98,6 +98,11 @@ def build_app(
     neon_config: NeonPersistenceConfig | None = None,
 ) -> FastAPI:
     owns_store = store is None
+    storage_recovery: dict = {"status": "not_owned"}
+    if owns_store:
+        from .audit_storage import compact_conflict_audit, recover_interrupted
+
+        recover_interrupted(DATA)
     neon_lifecycle = NeonPersistenceLifecycle(config=neon_config, connector=neon_connector)
     if owns_store:
         # Restauração opcional e não-bloqueante antes de abrir o Store local em WAL.
@@ -106,6 +111,20 @@ def build_app(
         neon_lifecycle.bootstrap_restore(DATA)
     else:
         neon_lifecycle.startup_status = "external_store_injected"
+    if owns_store:
+        from .audit_storage import compact_conflict_audit
+
+        try:
+            storage_recovery = compact_conflict_audit(DATA)
+        except Exception as exc:
+            from .audit_storage import _paths
+
+            # Se uma troca de arquivos ficou incompleta, nao abre um banco parcial.
+            if _paths(DATA)["marker"].exists():
+                raise
+            storage_recovery = {"status": "failed", "error": type(exc).__name__ + ": " + str(exc)[:200]}
+        import logging
+        logging.getLogger("uvicorn.error").warning("titan storage recovery: %s", storage_recovery)
     db = store or Store(DATA)
     ops_tracker = OpsDiagnosticsTracker(db.path)
 
@@ -210,6 +229,21 @@ def build_app(
     @app.get("/api/version")
     def version():
         return {"commit": app_commit()}
+
+    @app.get("/api/diagnostics/storage")
+    def diagnostics_storage():
+        import shutil
+
+        files = []
+        for entry in sorted(db.path.parent.iterdir()):
+            if entry.is_file():
+                files.append({"name": entry.name, "bytes": entry.stat().st_size})
+        usage = shutil.disk_usage(db.path.parent)
+        return {
+            "recovery": storage_recovery,
+            "volume": {"total": usage.total, "used": usage.used, "free": usage.free},
+            "files": files,
+        }
 
     @app.get("/sw.js")
     def service_worker():

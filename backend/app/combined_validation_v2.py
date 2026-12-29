@@ -178,6 +178,7 @@ def schedule(engine: Any, at_ms: int) -> dict[str, Any]:
     start_evaluation(engine, at_ms)
     settlement_fix_start(engine)
     boundary = boundary_at(at_ms)
+    record_missed_boundaries(engine, boundary, at_ms)
     if at_ms < boundary + DELAY_MS:
         return {"action": "wait", "boundary_ms": boundary}
     row = engine._conn.execute(
@@ -210,6 +211,40 @@ def schedule(engine: Any, at_ms: int) -> dict[str, Any]:
         )
     engine._conn.commit()
     return {"action": "run", "boundary_ms": boundary}
+
+
+def record_missed_boundaries(engine: Any, current_boundary: int, at_ms: int) -> int:
+    """Registra somente lacunas entre o ultimo ciclo e o atual. Nao cria previsoes."""
+    row = engine._conn.execute(
+        """SELECT boundary_ms, status FROM combined_validation_v2_boundaries
+           WHERE boundary_ms < ? ORDER BY boundary_ms DESC LIMIT 1""",
+        (current_boundary,),
+    ).fetchone()
+    if row is None:
+        return 0
+    last = int(row["boundary_ms"])
+    count = 0
+    if row["status"] == "pending":
+        engine._conn.execute(
+            """UPDATE combined_validation_v2_boundaries
+               SET status='gap', closed_at_ms=?, reason='coleta_interrompida_sem_reconstrucao'
+               WHERE boundary_ms=? AND status='pending'""",
+            (at_ms, last),
+        )
+        count += 1
+    b = last + BOUNDARY_MS
+    while b < current_boundary:
+        engine._conn.execute(
+            """INSERT OR IGNORE INTO combined_validation_v2_boundaries
+               (boundary_ms, status, attempts, first_attempt_ms, closed_at_ms, reason)
+               VALUES (?, 'gap', 0, ?, ?, 'coleta_interrompida_sem_reconstrucao')""",
+            (b, at_ms, at_ms),
+        )
+        count += 1
+        b += BOUNDARY_MS
+    if count:
+        engine._conn.commit()
+    return count
 
 
 def mark_boundary(engine: Any, boundary: int, status: str, at_ms: int, reason: str) -> None:
@@ -376,6 +411,18 @@ def settle_v2(engine: Any, at_ms: int) -> int:
             nxt = _next_open(engine, row["asset"], row["timeframe"], threshold)
             limit = int(row["theoretical_entry_at"]) + step
             collection_deadline = limit + step + SETTLEMENT_GRACE_MS
+            # Depois do prazo ja existente, nao atribui entrada retroativa a uma previsao
+            # que ainda nao tinha entrada. Preserva a linha e a marca como nao executavel.
+            if at_ms > collection_deadline:
+                engine._conn.execute(
+                    "UPDATE combined_validation_v2_records SET state='NON_EXECUTABLE' WHERE record_id=? AND actual_simulated_entry_at IS NULL",
+                    (row["record_id"],),
+                )
+                _violation(
+                    engine, row["record_id"], "entry_collection_deadline_expired",
+                    "sem entrada retroativa; prazo de coleta esgotado", at_ms,
+                )
+                continue
             if nxt is None:
                 if at_ms > collection_deadline:
                     engine._conn.execute(
