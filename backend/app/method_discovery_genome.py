@@ -18,6 +18,18 @@ FAMILIES = (
     "exhaustion",
     "trend_vol_context",
     "cross_asset_lead",
+    "pullback",
+    "sr_breakout",
+    "sr_bounce",
+    "engulfing",
+    "rsi",
+    "ma_cross",
+    "bollinger",
+    "htf_confirm",
+    "frozen_logit",
+    "combined_tools",
+    "swing_structure",
+    "double_reversal",
 )
 PARAM_RANGE = {
     "sign_entropy": (6, 36),
@@ -33,6 +45,18 @@ PARAM_RANGE = {
     "exhaustion": (3, 10),
     "trend_vol_context": (1, 4),
     "cross_asset_lead": (1, 2),
+    "pullback": (5, 8),
+    "sr_breakout": (10, 20),
+    "sr_bounce": (10, 20),
+    "engulfing": (1, 1),
+    "rsi": (7, 14),
+    "ma_cross": (5, 8),
+    "bollinger": (1, 2),
+    "htf_confirm": (1, 1),
+    "frozen_logit": (1, 1),
+    "combined_tools": (1, 1),
+    "swing_structure": (2, 2),
+    "double_reversal": (1, 1),
 }
 INTERVALS = ("5m", "15m", "30m")
 DOMAINS = ("XGLOBAL_OTC", "XGLOBAL_REAL")
