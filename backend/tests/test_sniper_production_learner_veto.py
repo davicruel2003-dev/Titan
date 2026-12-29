@@ -190,10 +190,10 @@ def test_production_scanner_wires_learner_and_floor(tmp_path, monkeypatch):
     assert passed["sniper_decision"] == "ENTER"
 
     blocked = _finalize(tmp_path / "veto", veto=True, wr=0.72)
+    # Learner desligado: o veto antigo não bloqueia o Sniper.
     assert blocked["online_loss_consult"]["consulted"] is True
-    assert blocked["online_loss_consult"]["vetoed"] is True
-    assert blocked["sniper_decision"] == "VETO"
-    assert "OnlineLossLearner" in blocked["reason"]
+    assert blocked["online_loss_consult"]["vetoed"] is False
+    assert blocked["sniper_decision"] == "ENTER"
 
     low = _finalize(tmp_path / "low", veto=False, wr=0.55)
     assert low["sniper_decision"] == "VETO"
@@ -204,6 +204,7 @@ def test_production_scanner_wires_learner_and_floor(tmp_path, monkeypatch):
     assert "BELOW_59_PCT_FLOOR" in low_veto["reason"]
 
     missing = _finalize(tmp_path / "missing", veto=False, wr=0.72, seed=False)
-    assert missing["online_loss_consult"]["consulted"] is False
-    assert missing["sniper_decision"] == "VETO"
-    assert "indisponível" in missing["reason"]
+    # Desligado não é tratado como indisponível.
+    assert missing["online_loss_consult"]["consulted"] is True
+    assert missing["online_loss_consult"]["vetoed"] is False
+    assert missing["sniper_decision"] == "ENTER"

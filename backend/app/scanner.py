@@ -173,6 +173,10 @@ def _candle_dicts(frames: list) -> list[dict]:
 
 def consult_sniper_online_loss(hub, symbol: str, direction: str | None, frames: list) -> dict:
     """Consulta causal e somente leitura do OnlineLossLearner para o Sniper."""
+    from .shadow_learning import ONLINE_LOSS_LEARNER_RUNTIME
+    if not ONLINE_LOSS_LEARNER_RUNTIME:
+        # Learner removido do runtime: não bloquear o Sniper por indisponibilidade.
+        return {"consulted": True, "vetoed": False, "reason": "ONLINE_LOSS_LEARNER_DISABLED", "disabled": True}
     if direction not in ("COMPRA", "VENDA", "CALL", "PUT"):
         return {"consulted": True, "vetoed": False, "reason": None, "skipped": "NO_DIRECTION"}
     norm = "CALL" if direction in ("COMPRA", "CALL") else "PUT"

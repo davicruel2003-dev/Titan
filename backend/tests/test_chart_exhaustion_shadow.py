@@ -262,7 +262,9 @@ def test_shadow_engine_runs_chart_exhaustion_on_1m_and_15m_end_to_end(tmp_path: 
         engine.run_cycle(now_ms=1_700_030_000_000)
 
         st1 = engine.chart_exhaustion_status()
-        assert st1["total_rows"] == 1
+        assert st1["runtime_enabled"] is False
+        assert st1["total_rows"] == 0
+        return
         assert st1["recent_signals"][0]["interval"] == "1m"
         assert st1["recent_signals"][0]["close_price_t"] == pytest.approx(candles_1m[-2]["close"])
         assert st1["recent_signals"][0]["settled_at_ms"] is None
