@@ -38,6 +38,8 @@ from .xglobal_asset_catalog import (
 MIN_CANDLES = 30
 MIN_OUTCOMES = 30
 MIN_HIT_RATE = 0.5
+MIN_CHAMPION_ACCURACY = 0.59  # piso mínimo de 59% para campeão/ativo ativo
+BELOW_59_PCT_FLOOR = "BELOW_59_PCT_FLOOR"
 DEFAULT_PAYOUT = 0.80  # payout hipotético usado só para estimar vantagem quando não há payout real
 REFERENCE_PAYOUT_PCT = 85.0  # referência explícita de payout quando a ponte não observou payout ao vivo
 MAX_ASSETS_PER_REQUEST = 500
@@ -468,11 +470,31 @@ def _champion_summary(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+
+def _hit_rate_of(item: dict[str, Any]) -> float | None:
+    raw = item.get("hit_rate")
+    if raw is None:
+        n = int(item.get("settled_outcomes") or 0)
+        if n <= 0:
+            return None
+        return int(item.get("wins") or 0) / n
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def meets_champion_accuracy_floor(item: dict[str, Any]) -> bool:
+    """True somente se a taxa de acerto for >= 59,0% (0.59)."""
+    hr = _hit_rate_of(item)
+    return hr is not None and hr + 1e-12 >= MIN_CHAMPION_ACCURACY
+
+
 def _champion_sort_key(item: dict[str, Any], *, min_settled_outcomes: int) -> tuple[Any, ...]:
     n = int(item.get("settled_outcomes") or 0)
     above_be = bool(item.get("above_breakeven_85"))
     vetoed = _is_anti_loss_vetoed(item)
-    eligible = (n >= min_settled_outcomes) and above_be and (not vetoed)
+    eligible = (n >= min_settled_outcomes) and above_be and (not vetoed) and meets_champion_accuracy_floor(item)
     lcb = float(item.get("wilson_lcb_95") or 0.0)
     ev85 = float(item.get("ev_85") or -9.0)
     stability = _recent_stability_score(item)
@@ -517,7 +539,12 @@ def select_dynamic_champion_asset(
         k = _opp_key(it)
         by_key[k] = it
         n = int(it.get("settled_outcomes") or 0)
-        if n >= min_settled_outcomes and bool(it.get("above_breakeven_85")) and (not _is_anti_loss_vetoed(it)):
+        if (
+            n >= min_settled_outcomes
+            and bool(it.get("above_breakeven_85"))
+            and (not _is_anti_loss_vetoed(it))
+            and meets_champion_accuracy_floor(it)
+        ):
             eligible.append(it)
 
     prior_switches: list[dict[str, Any]] = []
@@ -563,6 +590,7 @@ def select_dynamic_champion_asset(
             and int(incumbent_now.get("settled_outcomes") or 0) >= min_settled_outcomes
             and bool(incumbent_now.get("above_breakeven_85"))
             and (not _is_anti_loss_vetoed(incumbent_now))
+            and meets_champion_accuracy_floor(incumbent_now)
         )
         if top_key == prior_key and incumbent_eligible:
             selected = _champion_summary(incumbent_now)
@@ -664,7 +692,7 @@ def select_multi_asset_ranking(
         n = int(it.get("settled_outcomes") or 0)
         above_be = bool(it.get("above_breakeven_85"))
         vetoed = _is_anti_loss_vetoed(it)
-        qualified = n >= min_settled_outcomes and above_be and not vetoed
+        qualified = n >= min_settled_outcomes and above_be and not vetoed and meets_champion_accuracy_floor(it)
         if sym not in all_scanned_best:
             hr = float(it.get("hit_rate") or 0.0)
             wins = int(it.get("wins") or 0)
@@ -676,6 +704,8 @@ def select_multi_asset_ranking(
                 cut_reason = "ANTI_LOSS_VETOED"
             elif not above_be:
                 cut_reason = "BELOW_BREAKEVEN_54.05PCT"
+            elif not meets_champion_accuracy_floor(it):
+                cut_reason = BELOW_59_PCT_FLOOR
             all_scanned_best[sym] = {
                 "symbol": sym,
                 "interval": it.get("interval"),
@@ -1247,6 +1277,7 @@ def rank_open_assets(
             "min_candles": MIN_CANDLES,
             "min_settled_outcomes": MIN_OUTCOMES,
             "min_hit_rate": MIN_HIT_RATE,
+            "min_champion_accuracy": MIN_CHAMPION_ACCURACY,
             "shadow_breakeven_85": round(SHADOW_BREAKEVEN_85, 6),
             "shadow_target_hit_rate": SHADOW_TARGET_HIT_RATE,
             "shadow_target_wilson_lcb_95": SHADOW_TARGET_LCB_95,

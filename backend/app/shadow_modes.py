@@ -224,6 +224,8 @@ def summarize(items: Iterable[tuple[str, int, int]], payouts: dict[str, float]) 
 
 
 DISCARD_REASON_NEGATIVE = "NEGATIVE_SIMULATED_PROFIT"
+MIN_CHAMPION_ACCURACY = 0.59
+BELOW_59_PCT_FLOOR = "BELOW_59_PCT_FLOOR"
 DISCARDED_SELECT_DETAIL = "Modo descartado por prejuízo simulado negativo"
 DAILY_DISCARD_MIN_N = 5
 
@@ -245,6 +247,11 @@ def mode_discard_state(daily: dict[str, Any], all_time: dict[str, Any]) -> tuple
         return False, "DISCARDED_NEGATIVE_PROFIT", DISCARD_REASON_NEGATIVE
     if all_n == 0:
         return True, "AWAITING_SAMPLE", None
+    hr = all_time.get("hit_rate")
+    if hr is None and all_n > 0:
+        hr = int(all_time.get("wins") or 0) / all_n
+    if hr is not None and float(hr) + 1e-12 < MIN_CHAMPION_ACCURACY:
+        return False, "DISCARDED_BELOW_59_PCT_FLOOR", BELOW_59_PCT_FLOOR
     return True, "ACTIVE_PROFITABLE", None
 
 

@@ -17,6 +17,7 @@ import math
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Any, Sequence
 
 ONLINE_LOSS_LEARNER_VERSION = "online-loss-learner-v1.0"
@@ -625,3 +626,84 @@ class OnlineLossLearner:
             "active_veto_patterns_count": st["active_veto_patterns_count"],
             "top_active_avoidance_patterns": st["top_active_avoidance_patterns"][:5],
         }
+
+
+def consult_online_loss_veto_readonly(
+    db_path: str | Path,
+    fingerprint: dict[str, Any],
+    *,
+    scope_key: str = "global_1m",
+) -> dict[str, Any]:
+    """Consulta somente leitura do veto do OnlineLossLearner. Não grava nada.
+
+    consulted=False significa que o learner não pôde ser lido; isso NÃO é aprovação.
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        return {"consulted": False, "vetoed": None, "reason": "ONLINE_LOSS_LEARNER_UNAVAILABLE"}
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return {"consulted": False, "vetoed": None, "reason": "ONLINE_LOSS_LEARNER_UNAVAILABLE"}
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "shadow_loss_pattern_stats" not in tables or "shadow_loss_learner_weights" not in tables:
+            return {"consulted": False, "vetoed": None, "reason": "ONLINE_LOSS_LEARNER_UNAVAILABLE"}
+        z_meta = [float(x) for x in fingerprint.get("z_meta", [0.0] * len(META_FEATURE_NAMES))]
+        if len(z_meta) != len(META_FEATURE_NAMES):
+            z_meta = [0.0] * len(META_FEATURE_NAMES)
+        pkeys = list(fingerprint.get("pattern_keys", []))
+        row = conn.execute(
+            "SELECT bias, weights_json, losses_learned, wins_learned FROM shadow_loss_learner_weights WHERE scope_key=?",
+            (scope_key,),
+        ).fetchone()
+        if row is None:
+            bias, weights, losses_n, wins_n = 0.0, [0.0] * len(META_FEATURE_NAMES), 0, 0
+        else:
+            bias = float(row["bias"])
+            try:
+                weights = [float(x) for x in json.loads(row["weights_json"])]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                weights = [0.0] * len(META_FEATURE_NAMES)
+            if len(weights) != len(META_FEATURE_NAMES):
+                weights = [0.0] * len(META_FEATURE_NAMES)
+            losses_n = int(row["losses_learned"] or 0)
+            wins_n = int(row["wins_learned"] or 0)
+        p_meta = _sigmoid(bias + sum(wi * zi for wi, zi in zip(weights, z_meta)))
+        worst_post = 1.0
+        worst_key = None
+        for k in pkeys:
+            prow = conn.execute(
+                "SELECT posterior_wr, n_eff FROM shadow_loss_pattern_stats WHERE pattern_key=?",
+                (k,),
+            ).fetchone()
+            if prow is None:
+                continue
+            post = float(prow["posterior_wr"])
+            neff = float(prow["n_eff"])
+            if neff >= DEFAULT_PATTERN_MIN_NEFF and post < DEFAULT_PATTERN_VETO_POST and post < worst_post:
+                worst_post = post
+                worst_key = k
+        vetoed = False
+        reason = None
+        if worst_key is not None:
+            vetoed = True
+            reason = f"PATTERN_LOSS_VETO:{worst_key}({worst_post * 100.0:.1f}%)"
+        elif (losses_n + wins_n) >= DEFAULT_MIN_UPDATES_FOR_META and p_meta < DEFAULT_META_VETO_FLOOR:
+            vetoed = True
+            reason = f"META_RELIABILITY_VETO({p_meta * 100.0:.1f}%)"
+        return {
+            "consulted": True,
+            "vetoed": vetoed,
+            "reason": reason,
+            "meta_reliability": round(p_meta, 6),
+            "pattern_keys": pkeys,
+        }
+    except sqlite3.Error:
+        return {"consulted": False, "vetoed": None, "reason": "ONLINE_LOSS_LEARNER_UNAVAILABLE"}
+    finally:
+        conn.close()
