@@ -1,4 +1,4 @@
-from app.method_discovery import ACTIVE_CAP, FAMILIES, MethodDiscovery, discovery_enabled, wilson_lower
+from app.method_discovery import ACTIVE_CAP, CORE_FAMILIES, FAMILIES, MethodDiscovery, discovery_enabled, wilson_lower
 
 
 def test_seed_is_evolutionary_and_covers_new_families(tmp_path):
@@ -12,7 +12,8 @@ def test_seed_is_evolutionary_and_covers_new_families(tmp_path):
     assert status["active_count"] <= ACTIVE_CAP
     assert status["variants_ever_tried"] == status["active_count"]
     families = {c["family"] for c in status["candidates"]}
-    assert set(FAMILIES) <= families
+    assert set(CORE_FAMILIES) <= families
+    assert set(CORE_FAMILIES) < set(FAMILIES)
     assert all(c["label"] == "NAO_PROVADO" for c in status["candidates"])
     assert status["found"] == []
 

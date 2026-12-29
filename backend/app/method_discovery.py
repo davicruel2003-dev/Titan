@@ -39,6 +39,7 @@ log = logging.getLogger("titan.method_discovery")
 POLL_INTERVAL_S = 300.0
 EVOLVE_EVERY_MS = 6 * 3600_000
 ACTIVE_CAP = 20
+CLASSIC_COHORT_CAP = 13
 MAX_STORED_VARIANTS = 80
 PRESCREEN_CHILDREN = 8
 ADMIT_BEST = 3
@@ -88,7 +89,25 @@ FAMILIES = (
     "exhaustion",
     "trend_vol_context",
     "cross_asset_lead",
+    "pullback",
+    "sr_breakout",
+    "sr_bounce",
+    "engulfing",
+    "rsi",
+    "ma_cross",
+    "bollinger",
+    "htf_confirm",
+    "frozen_logit",
+    "combined_tools",
+    "swing_structure",
+    "double_reversal",
 )
+CLASSIC_FAMILIES = (
+    "pullback", "sr_breakout", "sr_bounce", "engulfing", "rsi",
+    "ma_cross", "bollinger", "htf_confirm", "frozen_logit", "combined_tools",
+    "swing_structure", "double_reversal",
+)
+CORE_FAMILIES = tuple(f for f in FAMILIES if f not in CLASSIC_FAMILIES)
 DOMAINS = ("XGLOBAL_OTC", "XGLOBAL_REAL")
 PARAMS = {
     "sign_entropy": (8, 16, 24),
@@ -104,6 +123,18 @@ PARAMS = {
     "exhaustion": (4, 8),
     "trend_vol_context": (1, 2),
     "cross_asset_lead": (1, 2),
+    "pullback": (5, 8),
+    "sr_breakout": (10, 20),
+    "sr_bounce": (10, 20),
+    "engulfing": (1, 1),
+    "rsi": (7, 14),
+    "ma_cross": (5, 8),
+    "bollinger": (1, 2),
+    "htf_confirm": (1, 1),
+    "frozen_logit": (1, 1),
+    "combined_tools": (1, 1),
+    "swing_structure": (2, 2),
+    "double_reversal": (1, 1),
 }
 
 _SCHEMA = """
@@ -281,7 +312,7 @@ def _genome_key(g: dict) -> str:
 
 def _all_genomes() -> list[dict]:
     out = []
-    for family in FAMILIES:
+    for family in CORE_FAMILIES:
         for domain in DOMAINS:
             for interval in INTERVALS:
                 for param in PARAMS[family]:
@@ -361,6 +392,39 @@ def _block_bootstrap_lower(rows, wins, alpha: float) -> float | None:
     return stats[idx]
 
 
+
+FROZEN_LOGIT = {
+    "XGLOBAL_OTC": [-0.000527, -0.005013, -0.000319, -0.002523, -0.001492, -0.011632],
+    "XGLOBAL_REAL": [-0.023579, -0.008323, -0.012593, -0.005762, -0.00606, -0.036915],
+}
+COMBINED_FEATURES = [
+    "sign_entropy", "autocorr_regime", "pattern_match", "round_number", "candle_flow",
+    "change_point", "move_speed", "move_acceleration", "exhaustion", "trend_vol_context",
+    "pullback", "sr_breakout", "sr_bounce", "engulfing", "rsi", "ma_cross", "bollinger",
+    "htf_confirm", "market_breadth", "online_logit", "cross_asset_lead", "frozen_logit",
+    "swing_structure", "double_reversal",
+]
+COMBINED_PARAM = {
+    "sign_entropy": 16, "autocorr_regime": 10, "pattern_match": 4, "round_number": 10,
+    "candle_flow": 1, "change_point": 25, "move_speed": 3, "move_acceleration": 2,
+    "exhaustion": 4, "trend_vol_context": 1, "pullback": 8, "sr_breakout": 20,
+    "sr_bounce": 20, "engulfing": 1, "rsi": 14, "ma_cross": 5, "bollinger": 1, "htf_confirm": 1,
+}
+COMBINED_MODEL = {
+    "XGLOBAL_OTC": {
+        "features": COMBINED_FEATURES,
+        "weights": [-0.0012, 0.006009, 0.010212, -0.016707, -0.001993, -0.013608, -0.000372, 0.003824, -0.008802, -0.019131, -0.00589, -0.0177, -0.00345, 0.008594, -0.011416, 0.003201, -0.00377, 0.00419, -0.021585, 0.001562, 0.008501, 0.005067, 0.0, -0.002037, 0.0016],
+        "calibration": [0.997828, 0.0079],
+        "threshold": 0.0,
+    },
+    "XGLOBAL_REAL": {
+        "features": COMBINED_FEATURES,
+        "weights": [-0.041645, -0.001473, -0.002999, 0.014099, 0.015669, -0.062585, -0.000689, -0.036996, -0.005455, -0.01014, 0.021049, -0.020041, -0.027622, 0.00965, 0.006757, 0.023664, -0.001058, 0.024216, -0.011081, -0.006573, 0.006653, -0.009173, 0.030284, -0.01286, -0.011498],
+        "calibration": [0.996571, -0.0547],
+        "threshold": 0.08,
+    },
+}
+
 class MethodDiscovery:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -414,7 +478,7 @@ class MethodDiscovery:
             rng = random.Random(197)
             chosen = []
             # uma semente por família, depois completa até SEED_COUNT
-            for family in FAMILIES:
+            for family in CORE_FAMILIES:
                 opts = [g for g in genomes if g["family"] == family]
                 chosen.append(rng.choice(opts))
             rest = [g for g in genomes if _genome_key(g) not in {_genome_key(c) for c in chosen}]
@@ -479,6 +543,7 @@ class MethodDiscovery:
         self.record_ledger(now_ms)
         self.settle_ledger(now_ms)
         self.fill_free_slots_with_new_families(now_ms)
+        self.ensure_classic_cohort(now_ms)
         self.maybe_evolve(now_ms)
         self.last_poll_ms = now_ms
         self.last_report = report
@@ -513,6 +578,14 @@ class MethodDiscovery:
 
     def _active(self) -> list[sqlite3.Row]:
         return self._conn.execute("SELECT * FROM discovery_variants WHERE active=1").fetchall()
+
+    def _core_active(self) -> list[sqlite3.Row]:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_variants)")}
+        if "cohort" not in cols:
+            return self._active()
+        return self._conn.execute(
+            "SELECT * FROM discovery_variants WHERE active=1 AND COALESCE(cohort, 'core') != 'classic_tools'"
+        ).fetchall()
 
     def score_new(self) -> int:
         added = 0
@@ -875,6 +948,117 @@ class MethodDiscovery:
             if int(param) == 2:
                 direction = -direction
             return direction
+
+        if family == "pullback":
+            look = max(5, int(param))
+            if i < look + 1:
+                return 0
+            trend = _sign(bars[i - 1]["close"] - bars[i - look]["close"])
+            last = _sign(bars[i]["close"] - bars[i - 1]["close"])
+            if trend != 0 and last == -trend:
+                return trend
+            return 0
+        if family == "sr_breakout":
+            look = max(10, int(param))
+            if i < look + 1:
+                return 0
+            hi = max(b["high"] for b in bars[i - look:i])
+            lo = min(b["low"] for b in bars[i - look:i])
+            if bars[i]["close"] > hi:
+                return 1
+            if bars[i]["close"] < lo:
+                return -1
+            return 0
+        if family == "sr_bounce":
+            look = max(10, int(param))
+            if i < look + 1:
+                return 0
+            hi = max(b["high"] for b in bars[i - look:i])
+            lo = min(b["low"] for b in bars[i - look:i])
+            if bars[i]["low"] <= lo and bars[i]["close"] > bars[i]["open"]:
+                return 1
+            if bars[i]["high"] >= hi and bars[i]["close"] < bars[i]["open"]:
+                return -1
+            return 0
+        if family == "engulfing":
+            if i < 1:
+                return 0
+            a, b = bars[i - 1], bars[i]
+            if a["close"] < a["open"] and b["close"] > b["open"] and b["close"] >= a["open"] and b["open"] <= a["close"]:
+                return 1
+            if a["close"] > a["open"] and b["close"] < b["open"] and b["close"] <= a["open"] and b["open"] >= a["close"]:
+                return -1
+            return 0
+        if family == "rsi":
+            n = max(7, int(param))
+            if i < n:
+                return 0
+            gains = losses = 0.0
+            for j in range(i - n + 1, i + 1):
+                d = bars[j]["close"] - bars[j - 1]["close"]
+                if d > 0:
+                    gains += d
+                else:
+                    losses -= d
+            if gains + losses == 0:
+                return 0
+            rs = gains / losses if losses else 999.0
+            value = 100.0 - 100.0 / (1.0 + rs)
+            if value <= 30:
+                return 1
+            if value >= 70:
+                return -1
+            return 0
+        if family == "ma_cross":
+            fast, slow = (8, 21) if int(param) == 8 else (5, 20)
+            if i < slow + 1:
+                return 0
+            f = sum(bars[j]["close"] for j in range(i - fast + 1, i + 1)) / fast
+            s = sum(bars[j]["close"] for j in range(i - slow + 1, i + 1)) / slow
+            fp = sum(bars[j]["close"] for j in range(i - fast, i)) / fast
+            sp = sum(bars[j]["close"] for j in range(i - slow, i)) / slow
+            if fp <= sp and f > s:
+                return 1
+            if fp >= sp and f < s:
+                return -1
+            return 0
+        if family == "bollinger":
+            n = 20
+            if i < n:
+                return 0
+            closes = [bars[j]["close"] for j in range(i - n + 1, i + 1)]
+            m = sum(closes) / n
+            sd = math.sqrt(sum((x - m) ** 2 for x in closes) / n)
+            if sd <= 0:
+                return 0
+            z = (bars[i]["close"] - m) / sd
+            fade = int(param) != 2
+            if z >= 2:
+                return -1 if fade else 1
+            if z <= -2:
+                return 1 if fade else -1
+            return 0
+        if family == "htf_confirm":
+            base = _sign(bars[i]["close"] - bars[i - 1]["close"]) if i >= 1 else 0
+            htf = self._htf_direction(symbol, cand["interval"], bars[i]["open_time_ms"] + STEP_MS[cand["interval"]])
+            if base != 0 and base == htf:
+                return base
+            return 0
+        if family == "frozen_logit":
+            if i < 20 or bars[i]["close"] == 0:
+                return 0
+            p = self._frozen_logit_prob(cand["domain"], bars, i)
+            if p >= 0.52:
+                return 1
+            if p <= 0.48:
+                return -1
+            return 0
+        if family == "swing_structure":
+            return self._swing_structure(bars, i)
+        if family == "double_reversal":
+            return self._double_reversal(bars, i)
+        if family == "combined_tools":
+            return self._combined_direction(cand, bars, i, symbol, breadth)
         return 0
 
 
@@ -934,6 +1118,242 @@ class MethodDiscovery:
         return {"trades": trades, "n": n, "wins": wins, "net": net, "acc": acc, "be": be}
 
 
+
+    def _htf_direction(self, symbol: str, interval: str, decision_ts: int) -> int:
+        htf = "30m" if interval != "30m" else "30m"
+        step = STEP_MS[htf]
+        row = self._conn.execute(
+            """SELECT open, close FROM discovery_candles
+               WHERE symbol=? AND interval=? AND open_time_ms + ? <= ?
+               ORDER BY open_time_ms DESC LIMIT 1""",
+            (symbol, htf, step, decision_ts),
+        ).fetchone()
+        if row is None:
+            return 0
+        return _sign(float(row["close"]) - float(row["open"]))
+
+    def _frozen_logit_prob(self, domain: str, bars, i) -> float:
+        weights = FROZEN_LOGIT.get(domain) or FROZEN_LOGIT["XGLOBAL_OTC"]
+        c = bars[i]["close"]
+        r1 = (bars[i]["close"] - bars[i - 1]["close"]) / c * 100
+        r3 = (bars[i]["close"] - bars[i - 3]["close"]) / c * 100
+        r8 = (bars[i]["close"] - bars[i - 8]["close"]) / c * 100
+        gains = losses = 0.0
+        for j in range(i - 13, i + 1):
+            d = bars[j]["close"] - bars[j - 1]["close"]
+            if d > 0:
+                gains += d
+            else:
+                losses -= d
+        rs = gains / losses if losses else 999.0
+        rv = (100.0 - 100.0 / (1.0 + rs) - 50.0) / 50.0
+        closes = [bars[j]["close"] for j in range(i - 19, i + 1)]
+        m = sum(closes) / 20
+        sd = math.sqrt(sum((x - m) ** 2 for x in closes) / 20)
+        z = 0.0 if sd == 0 else (c - m) / sd
+        x = (r1, r3, r8, rv, z)
+        score = weights[0] + sum(w * v for w, v in zip(weights[1:], x))
+        return 1 / (1 + math.exp(-max(-20, min(20, score))))
+
+    def _causal_online_logit(self, symbol: str, interval: str, bars, i: int) -> int:
+        """Sinal do online_logit reconstruído só com candles já fechados até i."""
+        cache = getattr(self, "_online_cache", None)
+        if cache is None:
+            cache = {}
+            self._online_cache = cache
+        key = (symbol, interval, len(bars), bars[-1]["open_time_ms"] if bars else 0)
+        series = cache.get(key)
+        if series is None:
+            series = self._replay_online_logit(bars, STEP_MS[interval])
+            if len(cache) > 64:
+                cache.clear()
+            cache[key] = series
+        if i < 0 or i >= len(series):
+            return 0
+        return int(series[i])
+
+    def _replay_online_logit(self, bars, step: int) -> list[int]:
+        w = [0.0] * 6
+        updates = 0
+        out = [0] * len(bars)
+        for i in range(1, len(bars)):
+            j = i - 1
+            if j >= 3 and bars[i]["open_time_ms"] - bars[j]["open_time_ms"] == step:
+                outcome = _sign(bars[i]["close"] - bars[j]["close"])
+                if outcome != 0:
+                    x = (1.0,) + self._features(bars, j)
+                    z = sum(wj * xj for wj, xj in zip(w, x))
+                    p = 1 / (1 + math.exp(-max(-20, min(20, z))))
+                    y = 1.0 if outcome > 0 else 0.0
+                    direction = 0
+                    if updates >= 20:
+                        if p >= 0.54:
+                            direction = 1
+                        elif p <= 0.46:
+                            direction = -1
+                    lost = direction != 0 and not (
+                        (direction > 0 and outcome > 0) or (direction < 0 and outcome < 0)
+                    )
+                    lr = 0.05 * (3.0 if lost else 1.0)
+                    for k in range(6):
+                        w[k] += lr * (y - p) * x[k]
+                    updates += 1
+            if updates < 20 or i < 3:
+                continue
+            x = (1.0,) + self._features(bars, i)
+            z = sum(wj * xj for wj, xj in zip(w, x))
+            p = 1 / (1 + math.exp(-max(-20, min(20, z))))
+            if p >= 0.54:
+                out[i] = 1
+            elif p <= 0.46:
+                out[i] = -1
+        return out
+
+
+    def _confirmed_pivots(self, bars, i: int, wing: int = 2):
+        highs, lows = [], []
+        last = i - wing
+        for k in range(wing, last + 1):
+            hk = bars[k]["high"]
+            lk = bars[k]["low"]
+            is_high = all(hk > bars[k - d]["high"] and hk > bars[k + d]["high"] for d in range(1, wing + 1))
+            is_low = all(lk < bars[k - d]["low"] and lk < bars[k + d]["low"] for d in range(1, wing + 1))
+            if is_high:
+                highs.append((k, hk))
+            if is_low:
+                lows.append((k, lk))
+        return highs, lows
+
+    def _swing_structure(self, bars, i: int) -> int:
+        """Topos e fundos confirmados: HH+HL sobe, LH+LL desce. Pivô só vale depois das barras de confirmação."""
+        if i < 8:
+            return 0
+        highs, lows = self._confirmed_pivots(bars, i)
+        if len(highs) < 2 or len(lows) < 2:
+            return 0
+        h1, h2 = highs[-2][1], highs[-1][1]
+        l1, l2 = lows[-2][1], lows[-1][1]
+        if h2 > h1 and l2 > l1:
+            return 1
+        if h2 < h1 and l2 < l1:
+            return -1
+        return 0
+
+    def _double_reversal(self, bars, i: int) -> int:
+        """Topo duplo rompe o fundo entre os topos: baixa. Fundo duplo rompe o topo entre os fundos: alta."""
+        if i < 8 or bars[i]["close"] <= 0:
+            return 0
+        highs, lows = self._confirmed_pivots(bars, i)
+        price = bars[i]["close"]
+        prev = bars[i - 1]["close"]
+        tol = 0.0015
+        down = up = False
+        if len(highs) >= 2 and lows:
+            (ka, ha), (kb, hb) = highs[-2], highs[-1]
+            between = [lv for k, lv in lows if ka < k < kb]
+            if between and abs(ha - hb) / price <= tol and prev >= min(between) and price < min(between):
+                down = True
+        if len(lows) >= 2 and highs:
+            (ka, la), (kb, lb) = lows[-2], lows[-1]
+            between = [hv for k, hv in highs if ka < k < kb]
+            if between and abs(la - lb) / price <= tol and prev <= max(between) and price > max(between):
+                up = True
+        if down and not up:
+            return -1
+        if up and not down:
+            return 1
+        return 0
+
+
+    def _combined_direction(self, cand, bars, i, symbol, breadth) -> int:
+        domain = cand["domain"]
+        spec = COMBINED_MODEL.get(domain) or COMBINED_MODEL["XGLOBAL_OTC"]
+        xs = []
+        for family in spec["features"]:
+            if family == "market_breadth":
+                xs.append(self._tool_signal("market_breadth", 70, cand, bars, i, symbol, breadth))
+            elif family == "online_logit":
+                xs.append(self._causal_online_logit(symbol, cand["interval"], bars, i))
+            elif family == "cross_asset_lead":
+                xs.append(self._tool_signal("cross_asset_lead", 1, cand, bars, i, symbol, breadth))
+            elif family == "frozen_logit":
+                if i < 20 or bars[i]["close"] == 0:
+                    xs.append(0)
+                else:
+                    p_frozen = self._frozen_logit_prob(cand["domain"], bars, i)
+                    xs.append(1 if p_frozen >= 0.52 else -1 if p_frozen <= 0.48 else 0)
+            else:
+                xs.append(self._tool_signal(family, COMBINED_PARAM.get(family, 1), cand, bars, i, symbol, breadth))
+        w = spec["weights"]
+        z = w[0] + sum(wj * xj for wj, xj in zip(w[1:], xs))
+        p = 1 / (1 + math.exp(-max(-20, min(20, z))))
+        a, b = spec["calibration"]
+        logit = math.log(min(1 - 1e-6, max(1e-6, p)) / (1 - min(1 - 1e-6, max(1e-6, p))))
+        pc = 1 / (1 + math.exp(-max(-20, min(20, a * logit + b))))
+        thr = spec["threshold"]
+        if pc >= 0.5 + thr:
+            return 1
+        if pc <= 0.5 - thr:
+            return -1
+        return 0
+
+    def ensure_classic_cohort(self, now_ms: int) -> int:
+        """Vagas próprias para as ferramentas clássicas e o modelo combinado. Não mexe nas 20 atuais."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_variants)")}
+        if "cohort" not in cols:
+            self._conn.execute("ALTER TABLE discovery_variants ADD COLUMN cohort TEXT NOT NULL DEFAULT 'core'")
+        families = (
+            "pullback", "sr_breakout", "sr_bounce", "engulfing", "rsi",
+            "ma_cross", "bollinger", "htf_confirm", "frozen_logit", "combined_tools",
+            "swing_structure", "double_reversal",
+        )
+        added = 0
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM discovery_variants WHERE cohort='classic_tools'"
+            ).fetchone()["n"]
+            if existing >= CLASSIC_COHORT_CAP:
+                return 0
+            present = {
+                r["family"]
+                for r in self._conn.execute(
+                    "SELECT family FROM discovery_variants WHERE cohort='classic_tools'"
+                )
+            }
+            plan = []
+            for idx, family in enumerate(families):
+                if family == "combined_tools":
+                    plan.append((family, "XGLOBAL_OTC"))
+                    plan.append((family, "XGLOBAL_REAL"))
+                else:
+                    plan.append((family, "XGLOBAL_OTC" if idx % 2 == 0 else "XGLOBAL_REAL"))
+            present_pairs = {
+                (r["family"], r["domain"])
+                for r in self._conn.execute(
+                    "SELECT family, domain FROM discovery_variants WHERE cohort='classic_tools'"
+                )
+            }
+            for family, domain in plan:
+                if existing + added >= CLASSIC_COHORT_CAP:
+                    break
+                if (family, domain) in present_pairs:
+                    continue
+                g = {
+                    "tools": [{"family": family, "param": int(PARAMS[family][0])}],
+                    "vote": "all",
+                    "invert": 0,
+                    "domain": domain,
+                    "interval": "15m",
+                    "vol_filter": "any",
+                    "session": "any",
+                    "assets": "all",
+                }
+                vid = self._insert_variant(g, now_ms, None)
+                self._conn.execute("UPDATE discovery_variants SET cohort='classic_tools' WHERE id=?", (vid,))
+                added += 1
+            self._conn.commit()
+        return added
+
     def fill_free_slots_with_new_families(self, now_ms: int) -> int:
         """Preenche vagas livres com as famílias novas, sem esperar o ciclo de 6h."""
         new_families = (
@@ -945,7 +1365,7 @@ class MethodDiscovery:
         )
         added = 0
         with self._lock:
-            active = list(self._active())
+            active = list(self._core_active())
             slots = max(0, ACTIVE_CAP - len(active))
             if slots <= 0:
                 return 0
@@ -1030,7 +1450,7 @@ class MethodDiscovery:
             self._conn.commit()
 
     def _evolve(self, now_ms: int) -> None:
-        active = list(self._active())
+        active = list(self._core_active())
         scored = []
         for cand in active:
             st = self._stats(cand["id"])
@@ -1048,7 +1468,23 @@ class MethodDiscovery:
                         "UPDATE variant_registry SET retired=1 WHERE model_id=?",
                         (cand["id"],),
                     )
-        active = list(self._active())
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_variants)")}
+        if "cohort" in cols:
+            for cand in self._conn.execute(
+                "SELECT * FROM discovery_variants WHERE active=1 AND cohort='classic_tools'"
+            ).fetchall():
+                st = self._stats(cand["id"])
+                if st["n"] >= MIN_TRADES and st["be"] is not None and st["acc"] is not None:
+                    if st["net"] <= -15 or st["acc"] < st["be"] - 0.05:
+                        self._conn.execute(
+                            "UPDATE discovery_variants SET active=0, retired_at_ms=?, retire_reason=? WHERE id=?",
+                            (now_ms, "perdedor_claro", cand["id"]),
+                        )
+                        self._conn.execute(
+                            "UPDATE variant_registry SET retired=1 WHERE model_id=?",
+                            (cand["id"],),
+                        )
+        active = list(self._core_active())
         ranked = []
         for cand in active:
             ranked.append((self._executable_expectancy(cand["id"]), cand))
@@ -1560,6 +1996,25 @@ class MethodDiscovery:
             out[f"{row['domain']}:{row['interval']}"] = {"candles": row["n"], "symbols": row["symbols"], "last_open_ms": row["last_open"]}
         return out
 
+    def _core_active_count(self, out: list[dict]) -> int:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_variants)")}
+        if "cohort" not in cols:
+            return sum(1 for c in out if c["active"])
+        classic = {
+            r["id"]
+            for r in self._conn.execute("SELECT id FROM discovery_variants WHERE cohort='classic_tools'")
+        }
+        return sum(1 for c in out if c["active"] and c["id"] not in classic)
+
+    def _classic_active_count(self) -> int:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(discovery_variants)")}
+        if "cohort" not in cols:
+            return 0
+        return int(self._conn.execute(
+            "SELECT COUNT(*) AS n FROM discovery_variants WHERE active=1 AND cohort='classic_tools'"
+        ).fetchone()["n"])
+
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             ever = self._conn.execute("SELECT COUNT(*) AS n FROM discovery_variants").fetchone()["n"]
@@ -1652,7 +2107,9 @@ class MethodDiscovery:
             "prospective_only": True,
             "min_trades": MIN_TRADES,
             "active_cap": ACTIVE_CAP,
-            "active_count": sum(1 for c in out if c["active"]),
+            "active_count": self._core_active_count(out),
+            "classic_cohort_cap": CLASSIC_COHORT_CAP,
+            "classic_cohort_active": self._classic_active_count(),
             "variants_ever_tried": ever,
             "families": list(FAMILIES),
             "multiple_testing": {
