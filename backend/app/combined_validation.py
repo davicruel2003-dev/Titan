@@ -175,7 +175,8 @@ def ensure_slots(engine: Any, now_ms: int) -> int:
             if interval == "15m":
                 engine._conn.execute(
                     """UPDATE discovery_variants SET cohort='frozen_combined'
-                       WHERE family='combined_tools' AND domain=? AND interval='15m' AND active=1""",
+                       WHERE family='combined_tools' AND domain=? AND interval='15m' AND active=1
+                         AND cohort='classic_tools'""",
                     (domain,),
                 )
             continue
@@ -226,6 +227,10 @@ def deactivate_duplicate_slots(engine: Any, now_ms: int) -> int:
     if retired:
         engine._conn.commit()
     return retired
+
+
+def _has_cohort(engine: Any) -> bool:
+    return "cohort" in {r[1] for r in engine._conn.execute("PRAGMA table_info(discovery_variants)")}
 
 
 def _slots(engine: Any) -> list:
@@ -360,8 +365,12 @@ def settle(engine: Any, now_ms: int) -> int:
 
 def run_cycle(engine: Any, now_ms: int) -> dict[str, int]:
     ensure_schema(engine)
+    from app.combined_validation_audit import register_slots
+    deactivate_duplicate_slots(engine, now_ms) if _has_cohort(engine) else 0
     added_slots = ensure_slots(engine, now_ms)
     deactivate_duplicate_slots(engine, now_ms)
+    freeze_timestamp(engine, now_ms)
+    register_slots(engine, now_ms)
     written = record(engine, now_ms)
     settled = settle(engine, now_ms)
     return {"slots_added": added_slots, "written": written, "settled": settled}
@@ -412,37 +421,8 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
         resolved = [r for r in signals if r["state"] == "SETTLED"]
         wins = sum(int(r["executable_win"] or 0) for r in resolved)
         acc = wins / len(resolved) if resolved else None
-        evaluated_resolved = [r for r in rows if r["outcome"] is not None]
-        up = 0
-        down = 0
-        for r in evaluated_resolved:
-            if r["outcome"] in ("UP", "WIN", "LOSS", "TIE"):
-                # reconstruct direction of market from outcome only when stored as UP/DOWN
-                pass
-        # Base rate from evaluated candles with known market direction.
-        market = []
-        for r in evaluated_resolved:
-            if r["outcome"] == "UP":
-                market.append(1)
-            elif r["outcome"] == "DOWN":
-                market.append(-1)
-            elif r["state"] == "SETTLED" and r["outcome"] == "TIE":
-                market.append(0)
-            elif r["state"] == "SETTLED":
-                direction = int(r["direction"])
-                win = int(r["executable_win"] or 0)
-                if r["outcome"] == "TIE" or int(r["tie"] or 0) == 1:
-                    market.append(0)
-                elif win:
-                    market.append(direction)
-                else:
-                    market.append(-direction)
-        up_rate = (sum(1 for m in market if m > 0) / len(market)) if market else None
-        base_vals = []
-        if up_rate is not None:
-            for r in resolved:
-                base_vals.append(up_rate if int(r["direction"]) > 0 else 1 - up_rate)
-        base = _mean(base_vals)
+        from app.combined_validation_audit import base_rate_audit
+        base, base_audit = base_rate_audit(rows, resolved, freeze)
         diff = None if acc is None or base is None else acc - base
         mu, lo, hi = _cluster_ci(resolved, lambda r: int(r["executable_win"] or 0))
         required = REQUIRED_SAMPLE[domain]
@@ -492,7 +472,8 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
             "pending_signals": pending,
             "accuracy": None if acc is None else round(acc, 4),
             "base_rate": None if base is None else round(base, 4),
-            "base_rate_method": "frequencia_de_alta_nos_candles_resolvidos_da_celula_ponderada_pelas_direcoes_dos_sinais",
+            "base_rate_method": "frequencia_de_alta_ou_baixa_por_ativo_no_mesmo_periodo_dos_sinais",
+            "base_rate_audit": base_audit,
             "difference": None if diff is None else round(diff, 4),
             "ci95": None if lo is None else [round(lo, 4), round(hi, 4)],
             "ci_method": "media_por_horario_de_decisao_agrupando_ativos",
@@ -637,7 +618,10 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
                     "asset": symbol_row["asset"],
                     "missing_decisions": missing,
                 })
+    from app.combined_validation_audit import audit
+    extra = audit(engine, now_ms, freeze, digest)
     return {
+        **extra,
         "shadow_only": True,
         "DECISION": "AGUARDAR",
         "REAL_ORDERS": 0,

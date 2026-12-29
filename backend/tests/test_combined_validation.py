@@ -126,6 +126,8 @@ def test_repeated_poll_cycles_keep_six_frozen_slots_and_retire_duplicates(tmp_pa
     ]
     assert records_before
 
+    # Simula duplicatas criadas antes da existência da proteção.
+    eng._conn.execute("DROP TRIGGER IF EXISTS combined_validation_one_active_slot_cohort")
     duplicates = []
     for domain in ("XGLOBAL_OTC", "XGLOBAL_REAL"):
         src = eng._conn.execute(
@@ -183,3 +185,57 @@ def test_repeated_poll_cycles_keep_six_frozen_slots_and_retire_duplicates(tmp_pa
     assert rep["integrity"]["deactivated_duplicate_slots"] == 2
     assert set(rep["new_tool_registration_counts"]) >= {"pullback", "combined_tools", "swing_structure"}
     assert rep["new_tool_registration_counts"]["pullback"]["combined_component_recorded"] > 0
+
+    eng._conn.commit()
+    restarted = MethodDiscovery(path)
+    asyncio.run(restarted.poll_and_score(now + 5 * step))
+    rep2 = report(restarted, now + 5 * step)
+    assert rep2["integrity"]["active_combined_slots"] == 6
+    assert len(rep2["slot_registry"]) == 6
+    assert rep2["slot_events"]["counts"] == {"CREATE": 8, "CLOSE": 2}
+    assert rep2["freeze_ms"] == freeze
+    assert rep2["model_hash"] == digest
+    assert len(rep2["component_audit"]["summary"]) == 24
+    example = rep2["component_audit"]["recent_examples"][0]
+    assert len(example["components"]) == 24
+    assert all(c["parent_prediction_id"] == example["parent_prediction_id"] for c in example["components"])
+    assert set(rep2["isolated_new_tools"]) == set(md.CLASSIC_FAMILIES) - {"combined_tools"}
+    assert {
+        "unresolved_predictions", "orphan_outcomes", "missing_id", "wrong_asset",
+        "wrong_timeframe", "resolved_before_expiry", "out_of_order", "mismatched_hashes",
+    } <= set(rep2["integrity_checks"])
+
+    # A proteção do banco impede criar outra vaga ativa para a mesma célula.
+    src = restarted._conn.execute(
+        "SELECT genome_json FROM discovery_variants WHERE family='combined_tools' LIMIT 1"
+    ).fetchone()
+    vid = restarted._insert_variant(json.loads(src["genome_json"]), now + 5 * step, None)
+    try:
+        restarted._conn.execute(
+            "UPDATE discovery_variants SET cohort='frozen_combined' WHERE id=?", (vid,)
+        )
+        raise AssertionError("duplicate slot should be blocked")
+    except sqlite3.IntegrityError:
+        restarted._conn.rollback()
+
+
+def test_base_rate_audit_matches_assets_and_period_and_treats_ties_as_loss():
+    from app.combined_validation_audit import base_rate_audit
+
+    def row(asset, ts, direction, outcome):
+        return {
+            "asset": asset, "decision_ts": ts, "direction": direction, "outcome": outcome,
+            "tie": int(outcome == "TIE"), "state": "SETTLED",
+            "domain": "XGLOBAL_OTC", "timeframe": "5m",
+        }
+
+    s1 = row("BTCUSDT.OTC", 10, 1, "WIN")
+    s2 = row("BTCUSDT.OTC", 20, -1, "TIE")
+    other = row("ETHUSDT.OTC", 15, 0, "DOWN")
+    later = row("BTCUSDT.OTC", 30, 0, "DOWN")
+    base, meta = base_rate_audit([s1, s2, other, later], [s1, s2], 1)
+    assert meta["n"] == 2
+    assert meta["assets"] == ["BTCUSDT.OTC"]
+    assert meta["period"]["start_ms"] == 10 and meta["period"]["end_ms"] == 20
+    assert meta["market_moves"] == {"UP": 1, "DOWN": 0, "TIE": 1}
+    assert base == 0.25
