@@ -63,6 +63,20 @@ def build_shadow_learning_router() -> APIRouter:
         from .combined_validation import report
         return await asyncio.to_thread(report, discovery)
 
+    @router.get("/api/shadow/validation/records")
+    async def shadow_validation_records(
+        request: Request,
+        evaluation: str = Query(default="v2"),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        """Exportacao paginada e autenticada dos registros individuais da validacao."""
+        discovery = getattr(_engine(request), "method_discovery", None)
+        if discovery is None:
+            raise HTTPException(status_code=503, detail="METHOD_DISCOVERY_UNAVAILABLE")
+        from .combined_validation_v2 import export_records
+        return await asyncio.to_thread(export_records, discovery, evaluation, limit, offset)
+
     @router.get("/api/shadow/method-discovery")
     async def shadow_method_discovery(request: Request) -> dict[str, Any]:
         """Status somente leitura da descoberta prospectiva de métodos em sombra."""

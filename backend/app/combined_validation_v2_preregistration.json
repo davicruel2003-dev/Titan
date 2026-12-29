@@ -1,0 +1,381 @@
+{
+  "evaluation": "v2",
+  "registered_before_results": true,
+  "primary_reference": "random_50_50",
+  "primary_reason": "independente da composicao de ativos e de resultados posteriores",
+  "references": {
+    "always_call": "sempre CALL",
+    "always_put": "sempre PUT",
+    "random_50_50": "CALL ou PUT com probabilidade 1/2, esperanca analitica",
+    "historical_majority": "direcao majoritaria por ativo e timeframe em dados anteriores a 2026-12-11 17:37 BRT"
+  },
+  "historical_cutoff_ms": 1797021420000,
+  "historical_majority": {
+    "XGLOBAL_OTC:5m": {
+      "ADAUSDT.OTC": {
+        "up": 4334,
+        "down": 4232,
+        "tie": 148,
+        "direction": "CALL"
+      },
+      "BTCUSDT.OTC": {
+        "up": 4325,
+        "down": 4389,
+        "tie": 0,
+        "direction": "PUT"
+      },
+      "ETHUSDT.OTC": {
+        "up": 4383,
+        "down": 4323,
+        "tie": 8,
+        "direction": "CALL"
+      },
+      "SOLUSDT.OTC": {
+        "up": 4327,
+        "down": 4302,
+        "tie": 85,
+        "direction": "CALL"
+      },
+      "XRPUSDT.OTC": {
+        "up": 4327,
+        "down": 4347,
+        "tie": 40,
+        "direction": "PUT"
+      },
+      "EURUSD.OTC": {
+        "up": 4290,
+        "down": 4328,
+        "tie": 96,
+        "direction": "PUT"
+      },
+      "GBPUSD.OTC": {
+        "up": 4343,
+        "down": 4273,
+        "tie": 98,
+        "direction": "CALL"
+      },
+      "EURGBP.OTC": {
+        "up": 4260,
+        "down": 4353,
+        "tie": 101,
+        "direction": "PUT"
+      },
+      "USDJPY.OTC": {
+        "up": 4359,
+        "down": 4355,
+        "tie": 0,
+        "direction": "CALL"
+      },
+      "GOOGLUSDT.OTC": {
+        "up": 4343,
+        "down": 4313,
+        "tie": 58,
+        "direction": "CALL"
+      }
+    },
+    "XGLOBAL_OTC:15m": {
+      "ADAUSDT.OTC": {
+        "up": 1444,
+        "down": 1418,
+        "tie": 40,
+        "direction": "CALL"
+      },
+      "BTCUSDT.OTC": {
+        "up": 1437,
+        "down": 1465,
+        "tie": 0,
+        "direction": "PUT"
+      },
+      "ETHUSDT.OTC": {
+        "up": 1449,
+        "down": 1452,
+        "tie": 1,
+        "direction": "PUT"
+      },
+      "SOLUSDT.OTC": {
+        "up": 1435,
+        "down": 1446,
+        "tie": 21,
+        "direction": "PUT"
+      },
+      "XRPUSDT.OTC": {
+        "up": 1444,
+        "down": 1449,
+        "tie": 9,
+        "direction": "PUT"
+      },
+      "EURUSD.OTC": {
+        "up": 1442,
+        "down": 1440,
+        "tie": 20,
+        "direction": "CALL"
+      },
+      "GBPUSD.OTC": {
+        "up": 1470,
+        "down": 1408,
+        "tie": 24,
+        "direction": "CALL"
+      },
+      "EURGBP.OTC": {
+        "up": 1451,
+        "down": 1429,
+        "tie": 22,
+        "direction": "CALL"
+      },
+      "USDJPY.OTC": {
+        "up": 1445,
+        "down": 1457,
+        "tie": 0,
+        "direction": "PUT"
+      },
+      "GOOGLUSDT.OTC": {
+        "up": 1435,
+        "down": 1459,
+        "tie": 8,
+        "direction": "PUT"
+      }
+    },
+    "XGLOBAL_OTC:30m": {
+      "ADAUSDT.OTC": {
+        "up": 712,
+        "down": 729,
+        "tie": 9,
+        "direction": "PUT"
+      },
+      "BTCUSDT.OTC": {
+        "up": 712,
+        "down": 738,
+        "tie": 0,
+        "direction": "PUT"
+      },
+      "ETHUSDT.OTC": {
+        "up": 755,
+        "down": 695,
+        "tie": 0,
+        "direction": "CALL"
+      },
+      "SOLUSDT.OTC": {
+        "up": 741,
+        "down": 699,
+        "tie": 10,
+        "direction": "CALL"
+      },
+      "XRPUSDT.OTC": {
+        "up": 733,
+        "down": 716,
+        "tie": 1,
+        "direction": "CALL"
+      },
+      "EURUSD.OTC": {
+        "up": 727,
+        "down": 716,
+        "tie": 7,
+        "direction": "CALL"
+      },
+      "GBPUSD.OTC": {
+        "up": 731,
+        "down": 714,
+        "tie": 5,
+        "direction": "CALL"
+      },
+      "EURGBP.OTC": {
+        "up": 723,
+        "down": 723,
+        "tie": 4,
+        "direction": "TIE"
+      },
+      "USDJPY.OTC": {
+        "up": 703,
+        "down": 747,
+        "tie": 0,
+        "direction": "PUT"
+      },
+      "GOOGLUSDT.OTC": {
+        "up": 736,
+        "down": 711,
+        "tie": 3,
+        "direction": "CALL"
+      }
+    },
+    "XGLOBAL_REAL:5m": {
+      "BTCUSDT": {
+        "up": 3126,
+        "down": 3311,
+        "tie": 2,
+        "direction": "PUT"
+      },
+      "ETHUSDT": {
+        "up": 3146,
+        "down": 3285,
+        "tie": 8,
+        "direction": "PUT"
+      },
+      "SOLUSDT": {
+        "up": 2974,
+        "down": 3244,
+        "tie": 221,
+        "direction": "PUT"
+      },
+      "XRPUSDT": {
+        "up": 2997,
+        "down": 3297,
+        "tie": 145,
+        "direction": "PUT"
+      },
+      "AUDUSD": {
+        "up": 2222,
+        "down": 2330,
+        "tie": 1865,
+        "direction": "PUT"
+      },
+      "EURUSD": {
+        "up": 2213,
+        "down": 2338,
+        "tie": 1866,
+        "direction": "PUT"
+      },
+      "EURGBP": {
+        "up": 2165,
+        "down": 2202,
+        "tie": 2050,
+        "direction": "PUT"
+      },
+      "USDJPY": {
+        "up": 2338,
+        "down": 2260,
+        "tie": 1819,
+        "direction": "CALL"
+      },
+      "USDCHF": {
+        "up": 0,
+        "down": 0,
+        "tie": 0,
+        "direction": "TIE"
+      }
+    },
+    "XGLOBAL_REAL:15m": {
+      "BTCUSDT": {
+        "up": 1044,
+        "down": 1148,
+        "tie": 2,
+        "direction": "PUT"
+      },
+      "ETHUSDT": {
+        "up": 1050,
+        "down": 1142,
+        "tie": 2,
+        "direction": "PUT"
+      },
+      "SOLUSDT": {
+        "up": 1035,
+        "down": 1117,
+        "tie": 42,
+        "direction": "PUT"
+      },
+      "XRPUSDT": {
+        "up": 1016,
+        "down": 1149,
+        "tie": 29,
+        "direction": "PUT"
+      },
+      "AUDUSD": {
+        "up": 778,
+        "down": 823,
+        "tie": 593,
+        "direction": "PUT"
+      },
+      "EURUSD": {
+        "up": 766,
+        "down": 825,
+        "tie": 603,
+        "direction": "PUT"
+      },
+      "EURGBP": {
+        "up": 799,
+        "down": 761,
+        "tie": 634,
+        "direction": "CALL"
+      },
+      "USDJPY": {
+        "up": 840,
+        "down": 773,
+        "tie": 581,
+        "direction": "CALL"
+      },
+      "USDCHF": {
+        "up": 823,
+        "down": 758,
+        "tie": 613,
+        "direction": "CALL"
+      }
+    },
+    "XGLOBAL_REAL:30m": {
+      "BTCUSDT": {
+        "up": 509,
+        "down": 588,
+        "tie": 0,
+        "direction": "PUT"
+      },
+      "ETHUSDT": {
+        "up": 505,
+        "down": 590,
+        "tie": 2,
+        "direction": "PUT"
+      },
+      "SOLUSDT": {
+        "up": 515,
+        "down": 566,
+        "tie": 16,
+        "direction": "PUT"
+      },
+      "XRPUSDT": {
+        "up": 496,
+        "down": 583,
+        "tie": 18,
+        "direction": "PUT"
+      },
+      "AUDUSD": {
+        "up": 383,
+        "down": 418,
+        "tie": 296,
+        "direction": "PUT"
+      },
+      "EURUSD": {
+        "up": 387,
+        "down": 420,
+        "tie": 290,
+        "direction": "PUT"
+      },
+      "EURGBP": {
+        "up": 405,
+        "down": 382,
+        "tie": 310,
+        "direction": "CALL"
+      },
+      "USDJPY": {
+        "up": 422,
+        "down": 391,
+        "tie": 284,
+        "direction": "CALL"
+      },
+      "USDCHF": {
+        "up": 418,
+        "down": 381,
+        "tie": 298,
+        "direction": "CALL"
+      }
+    }
+  },
+  "same_statistical_criteria": {
+    "required_sample_resolved_signals": {
+      "XGLOBAL_OTC": 296,
+      "XGLOBAL_REAL": 3171
+    },
+    "multiple_testing": "bonferroni sobre as 6 celulas",
+    "alpha": 0.05,
+    "alpha_adjusted": 0.008333333333333333,
+    "inference": "agrupar sinais pelo horario de decisao"
+  },
+  "per_asset_base_rate": "nao usada na v2",
+  "v1": "preservada e rotulada nao confirmatoria"
+}

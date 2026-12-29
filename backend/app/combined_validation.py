@@ -620,8 +620,12 @@ def report(engine: Any, now_ms: int | None = None) -> dict[str, Any]:
                 })
     from app.combined_validation_audit import audit
     extra = audit(engine, now_ms, freeze, digest)
+    from app.combined_validation_v2 import report_v2
+    v2 = report_v2(engine)
     return {
         **extra,
+        "v1_label": "nao_confirmatoria",
+        "v2": v2,
         "shadow_only": True,
         "DECISION": "AGUARDAR",
         "REAL_ORDERS": 0,
