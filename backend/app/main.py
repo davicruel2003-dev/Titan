@@ -50,6 +50,7 @@ from .ultron_ai import UltronOrchestrator
 from .ultron_routes import build_ultron_router
 from .companion_bridge import CompanionBridge
 from .companion_routes import build_companion_router
+from .method_discovery import MethodDiscovery, resolve_discovery_db_path
 from .shadow_learning import ShadowLearningEngine, resolve_shadow_db_path
 from .shadow_learning_routes import build_shadow_learning_router
 from .microstructure_shadow import MicrostructureShadowCollector, resolve_microstructure_db_path
@@ -158,6 +159,7 @@ def build_app(
     app.state.ultron = UltronOrchestrator(data_dir=db.path.parent, repo_root=ROOT)
     app.state.companion = CompanionBridge(db_path=db.path.parent / "companion_bridge.db")
     shadow_engine = ShadowLearningEngine(resolve_shadow_db_path(db.path.parent), main_store=db)
+    shadow_engine.method_discovery = MethodDiscovery(resolve_discovery_db_path(shadow_engine.path))
     app.state.shadow_learning = shadow_engine
     microstructure_collector = MicrostructureShadowCollector(resolve_microstructure_db_path(db.path.parent))
     app.state.microstructure_shadow = microstructure_collector

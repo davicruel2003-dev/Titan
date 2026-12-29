@@ -34,6 +34,13 @@ from typing import Any, Callable
 
 from .chart_exhaustion_shadow import ChartExhaustionShadowTracker
 from .online_loss_learner import OnlineLossLearner, extract_causal_fingerprint
+from .method_discovery import (
+    POLL_INTERVAL_S as DISCOVERY_POLL_S,
+    MethodDiscovery,
+    discovery_enabled,
+    poll_and_score_sync,
+    resolve_discovery_db_path,
+)
 from .xglobal_rest_feed import (
     POLL_INTERVAL_S,
     poll_xglobal_rest_candles_sync,
@@ -500,6 +507,8 @@ class ShadowLearningEngine:
         self.http_get = http_get
         self.fetch_enabled = public_fetch_enabled() if fetch_enabled is None else bool(fetch_enabled)
         self.last_xglobal_rest_ms = None
+        self.last_discovery_ms = None
+        self.method_discovery = None
         self.xglobal_rest_report = None
         self._lock = threading.RLock()
         self._closed = False
@@ -1673,6 +1682,17 @@ class ShadowLearningEngine:
                             poll_xglobal_rest_candles_sync, self.main_store
                         )
                         self.last_xglobal_rest_ms = int(now * 1000)
+                    discovery = getattr(self, "method_discovery", None)
+                    if (
+                        discovery is not None
+                        and discovery_enabled()
+                        and (
+                            self.last_discovery_ms is None
+                            or now * 1000 - self.last_discovery_ms >= DISCOVERY_POLL_S * 1000
+                        )
+                    ):
+                        await asyncio.to_thread(poll_and_score_sync, discovery)
+                        self.last_discovery_ms = int(now * 1000)
                     await asyncio.to_thread(self.run_cycle)
                     self.last_error = None
                 except asyncio.CancelledError:

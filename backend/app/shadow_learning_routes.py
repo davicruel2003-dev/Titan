@@ -53,6 +53,15 @@ def build_shadow_learning_router() -> APIRouter:
             force=payload.force,
         )
 
+
+    @router.get("/api/shadow/method-discovery")
+    async def shadow_method_discovery(request: Request) -> dict[str, Any]:
+        """Status somente leitura da descoberta prospectiva de métodos em sombra."""
+        discovery = getattr(_engine(request), "method_discovery", None)
+        if discovery is None:
+            raise HTTPException(status_code=503, detail="METHOD_DISCOVERY_UNAVAILABLE")
+        return await asyncio.to_thread(discovery.status)
+
     @router.get("/api/shadow/status")
     async def shadow_status(request: Request) -> dict[str, Any]:
         """Status somente leitura da sombra 24/7, padrões anti-perda repetida e auto-otimizador."""
