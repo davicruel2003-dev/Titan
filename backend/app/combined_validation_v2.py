@@ -14,6 +14,8 @@ RETRY_WINDOW_MS = 120_000
 SAFETY_MARGIN_MS = 2_000
 CLOCK_SOURCE = "relogio_do_sistema_utc"
 CLOCK_UNCERTAINTY = "nao_medida_sem_fonte_ntp_externa"
+# O candle de entrada so e armazenado depois de fechar. Aguarda dois ciclos e a janela de tentativas.
+SETTLEMENT_GRACE_MS = 2 * BOUNDARY_MS + RETRY_WINDOW_MS
 STEP_MS = {"5m": 300_000, "15m": 900_000, "30m": 1_800_000}
 
 SCHEMA = """
@@ -152,6 +154,20 @@ def start_evaluation(engine: Any, at_ms: int) -> int:
     return int(at_ms)
 
 
+def settlement_fix_start(engine: Any) -> int:
+    # Marca persistente da correcao; registros anteriores ficam fora da amostra.
+    existing = _meta(engine, "settlement_fix_start_ms")
+    if existing is not None:
+        return int(existing)
+    previous = engine._conn.execute(
+        "SELECT COUNT(*) AS n FROM combined_validation_v2_records"
+    ).fetchone()["n"]
+    at = now_ms() if int(previous) else int(_meta(engine, "v2_start_ms") or now_ms())
+    _set_meta(engine, "settlement_fix_start_ms", str(at))
+    engine._conn.commit()
+    return at
+
+
 def boundary_at(at_ms: int) -> int:
     return (int(at_ms) // BOUNDARY_MS) * BOUNDARY_MS
 
@@ -160,6 +176,7 @@ def schedule(engine: Any, at_ms: int) -> dict[str, Any]:
     """Decide se o ciclo alinhado deve rodar. Nao preenche fronteiras perdidas."""
     ensure_schema(engine)
     start_evaluation(engine, at_ms)
+    settlement_fix_start(engine)
     boundary = boundary_at(at_ms)
     if at_ms < boundary + DELAY_MS:
         return {"action": "wait", "boundary_ms": boundary}
@@ -224,6 +241,7 @@ def record_boundary(engine: Any, boundary: int, calc_started: int) -> dict[str, 
 
     ensure_schema(engine)
     start = int(_meta(engine, "v2_start_ms") or calc_started)
+    settlement_fix_start(engine)
     digest = model_hash(md)
     breadth = engine._breadth_maps()
     pending = []
@@ -340,6 +358,7 @@ def _next_open(engine: Any, asset: str, interval: str, after_ms: int):
 
 def settle_v2(engine: Any, at_ms: int) -> int:
     ensure_schema(engine)
+    fix_start = settlement_fix_start(engine)
     settled = 0
     rows = engine._conn.execute(
         """SELECT * FROM combined_validation_v2_records
@@ -347,14 +366,18 @@ def settle_v2(engine: Any, at_ms: int) -> int:
     ).fetchall()
     for row in rows:
         step = STEP_MS[row["timeframe"]]
+        # Preserva sem alteracao os registros anteriores a correcao, excluidos da amostra confirmatoria.
+        if int(row["persistence_started_at"]) <= fix_start:
+            continue
         if row["prediction_available_at"] is None:
             continue
         if row["actual_simulated_entry_at"] is None and row["state"] != "NON_EXECUTABLE":
             threshold = int(row["prediction_available_at"]) + SAFETY_MARGIN_MS
             nxt = _next_open(engine, row["asset"], row["timeframe"], threshold)
             limit = int(row["theoretical_entry_at"]) + step
+            collection_deadline = limit + step + SETTLEMENT_GRACE_MS
             if nxt is None:
-                if at_ms > limit + step:
+                if at_ms > collection_deadline:
                     engine._conn.execute(
                         "UPDATE combined_validation_v2_records SET state='NON_EXECUTABLE' WHERE record_id=? AND actual_simulated_entry_at IS NULL",
                         (row["record_id"],),
@@ -369,10 +392,11 @@ def settle_v2(engine: Any, at_ms: int) -> int:
                 )
                 continue
             if entry_at > limit:
-                engine._conn.execute(
-                    "UPDATE combined_validation_v2_records SET state='NON_EXECUTABLE' WHERE record_id=? AND actual_simulated_entry_at IS NULL",
-                    (row["record_id"],),
-                )
+                if at_ms > collection_deadline:
+                    engine._conn.execute(
+                        "UPDATE combined_validation_v2_records SET state='NON_EXECUTABLE' WHERE record_id=? AND actual_simulated_entry_at IS NULL",
+                        (row["record_id"],),
+                    )
                 continue
             if row["prediction_persisted_at"] is not None and int(row["prediction_persisted_at"]) >= entry_at:
                 _violation(engine, row["record_id"], "persisted_after_entry", str(entry_at), at_ms)
@@ -457,10 +481,81 @@ def _majority() -> dict:
     return json.loads(path.read_text())
 
 
+def _cells(rows: list, prereg: dict) -> list:
+    from app import combined_validation as cv
+
+    out = []
+    history = prereg["historical_majority"]
+    for domain, interval in cv.CELLS:
+        cell = [r for r in rows if r["domain"] == domain and r["timeframe"] == interval]
+        signals = [r for r in cell if int(r["signal"]) == 1]
+        resolved = [r for r in signals if r["state"] == "SETTLED" and int(r["valid"]) == 1]
+        n = len(resolved)
+        wins = sum(int(r["executable_win"] or 0) for r in resolved)
+        up = down = ties = hist = hist_n = 0
+        assets = history.get(f"{domain}:{interval}", {})
+        for r in resolved:
+            outcome = r["outcome"]
+            direction = int(r["direction"])
+            move = 0 if outcome == "TIE" or int(r["tie"] or 0) else direction if outcome == "WIN" else -direction
+            if move > 0:
+                up += 1
+            elif move < 0:
+                down += 1
+            else:
+                ties += 1
+            h = assets.get(r["asset"], {}).get("direction")
+            hd = 1 if h == "CALL" else -1 if h == "PUT" else 0
+            if hd:
+                hist_n += 1
+                hist += int(move == hd)
+        def rate(x, total=n):
+            return round(x / total, 4) if total else None
+        clustered = [
+            {"decision_ts": r["candle_close_ts"], "win": int(r["executable_win"] or 0)}
+            for r in resolved
+        ]
+        _, lo, hi = cv._cluster_ci(clustered, lambda r: r["win"])
+        required = cv.REQUIRED_SAMPLE[domain]
+        out.append({
+            "domain": domain,
+            "timeframe": interval,
+            "evaluated": len(cell),
+            "signals": len(signals),
+            "resolved": n,
+            "wins": wins,
+            "pending": sum(r["state"] in ("PENDING", "ENTERED") for r in signals),
+            "non_executable": sum(r["state"] == "NON_EXECUTABLE" for r in signals),
+            "accuracy": rate(wins),
+            "ci95": None if lo is None else [round(lo, 4), round(hi, 4)],
+            "primary_reference": prereg["primary_reference"],
+            "references": {
+                "always_call": rate(up),
+                "always_put": rate(down),
+                "random_50_50": rate((up + down) / 2),
+                "historical_majority": {
+                    "n": hist_n,
+                    "accuracy": rate(hist, hist_n),
+                    "without_historical_majority": n - hist_n,
+                },
+                "ties": ties,
+            },
+            "required_sample": required,
+            "sample_reached": n >= required,
+            "edge_declared": False,
+        })
+    return out
+
+
 def report_v2(engine: Any) -> dict[str, Any]:
     ensure_schema(engine)
     start = _meta(engine, "v2_start_ms")
-    rows = engine._conn.execute("SELECT * FROM combined_validation_v2_records").fetchall()
+    all_rows = engine._conn.execute("SELECT * FROM combined_validation_v2_records").fetchall()
+    fix = _meta(engine, "settlement_fix_start_ms")
+    fix_ms = None if fix is None else int(fix)
+    rows = [r for r in all_rows if fix_ms is not None and int(r["persistence_started_at"]) > fix_ms]
+    excluded = [r for r in all_rows if fix_ms is None or int(r["persistence_started_at"]) <= fix_ms]
+    prereg_data = _majority()
     lags = []
     for row in rows:
         if row["prediction_available_at"] is not None:
@@ -481,13 +576,24 @@ def report_v2(engine: Any) -> dict[str, Any]:
     violations = [dict(r) for r in engine._conn.execute(
         "SELECT record_id, kind, detail, at_ms FROM combined_validation_v2_violations ORDER BY id DESC LIMIT 20"
     )]
-    prereg = _majority()
+    prereg = prereg_data
     return {
         "evaluation": "v2",
         "label": "avaliacao_confirmatoria_separada",
         "v1_label": "nao_confirmatoria",
         "v2_start_ms": None if start is None else int(start),
         "v2_start_utc": utc_iso(None if start is None else int(start)),
+        "confirmatory_start_ms": fix_ms,
+        "confirmatory_start_utc": utc_iso(fix_ms),
+        "excluded_before_settlement_fix": {
+            "records": len(excluded),
+            "signals": sum(int(r["signal"]) for r in excluded),
+            "non_executable": sum(r["state"] == "NON_EXECUTABLE" for r in excluded),
+            "reason": "excluidos_da_amostra_confirmatoria_por_erro_na_liquidacao_v2_anterior",
+            "records_unchanged": True,
+        },
+        "settlement_grace_ms": SETTLEMENT_GRACE_MS,
+        "cells": _cells(rows, prereg_data),
         "clock_source": CLOCK_SOURCE,
         "clock_uncertainty": CLOCK_UNCERTAINTY,
         "entry_rule": {
@@ -532,8 +638,12 @@ def export_records(engine: Any, evaluation: str, limit: int, offset: int) -> dic
             (limit, offset),
         ).fetchall()
         items = []
+        fix = _meta(engine, "settlement_fix_start_ms")
         for row in rows:
             item = dict(row)
+            included = fix is not None and int(row["persistence_started_at"]) > int(fix)
+            item["confirmatory_sample"] = included
+            item["exclusion_reason"] = None if included else "excluidos_da_amostra_confirmatoria_por_erro_na_liquidacao_v2_anterior"
             for key, value in list(item.items()):
                 if key.endswith("_at") or key.endswith("_ts") or key in ("boundary_ms",):
                     item[key + "_utc"] = utc_iso(value if isinstance(value, int) else None)
