@@ -679,6 +679,16 @@ class ShadowLearningEngine:
         with self._lock:
             if self._closed:
                 return {"inserted": 0, "duplicates_ignored": 0, "rejected": len(rows)}
+            try:
+                return self._store_public_candles_tx(rows, now_ms)
+            except Exception:
+                # Falha (inclusive na proveniência) desfaz candles e proveniência deste banco.
+                self._conn.rollback()
+                raise
+
+    def _store_public_candles_tx(self, rows: list[dict[str, Any]], now_ms: int) -> dict[str, int]:
+        inserted = duplicates = rejected = 0
+        if True:
             for r in rows:
                 if (
                     r.get("domain") != DOMAIN_CRYPTO_SPOT

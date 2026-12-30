@@ -162,6 +162,12 @@ def _is_market_host(url: str) -> bool:
     return host in MARKET_DATA_HOSTS or host.endswith(".mybrokerdev.com")
 
 
+CLIENT_ACTIVE = "ACTIVE"
+CLIENT_CLOSING = "CLOSING"
+CLIENT_CLOSED = "CLOSED"
+CLIENT_FAILED = "FAILED"
+
+
 class CollectionGate:
     """Ponto único de autorização fail-closed, controle de época e barreira de revogação."""
 
@@ -171,7 +177,12 @@ class CollectionGate:
         self._audit: deque[GateDecision] = deque(maxlen=audit_maxlen)
         self._bridge_audit: deque[dict[str, Any]] = deque(maxlen=audit_maxlen)
         self._tasks: dict[str, tuple[asyncio.Task[Any], int, SourceCategory]] = {}
-        self._clients: list[tuple[Any, int, SourceCategory]] = []
+        # Registro de clientes: (cliente, época, categoria, estado). Estados: ACTIVE, CLOSING, CLOSED, FAILED.
+        # Um cliente só sai do registro depois de fechamento CONFIRMADO.
+        self._clients: list[list[Any]] = []
+        self._revoke_lock: asyncio.Lock | None = None
+        self._revoke_lock_loop: Any = None
+        self._revocation_in_progress = False
         self._revocation_events: list[asyncio.Event] = []
         # Autorizações temporárias somente para testes isolados (nunca ativas por padrão)
         self._test_authorizations: dict[SourceCategory, tuple[int, set[str] | None]] = {}
@@ -595,12 +606,72 @@ class CollectionGate:
             self._revocation_events = [e for e in self._revocation_events if e is not ev]
 
     def register_client(self, client: Any, epoch: int, category: SourceCategory) -> None:
+        """Registra conexão aberta. Recusa época vencida ou revogação em andamento (fail-closed)."""
         with self._lock:
-            self._clients.append((client, epoch, category))
+            if int(epoch) != self._epoch or self._revocation_in_progress:
+                decision = GateDecision(
+                    allowed=False,
+                    authorization_id=f"gate-{uuid.uuid4().hex[:16]}",
+                    epoch=self._epoch,
+                    category=category,
+                    source="client_registry",
+                    operation="register_client",
+                    caller="collection_gate",
+                    reason="STALE_EPOCH_OR_REVOCATION_IN_PROGRESS",
+                    timestamp_ms=int(time.time() * 1000),
+                    url="",
+                )
+                reject = True
+            else:
+                reject = False
+                for entry in self._clients:
+                    if entry[0] is client and entry[3] != CLIENT_CLOSED:
+                        return
+                self._clients.append([client, int(epoch), category, CLIENT_ACTIVE])
+        if reject:
+            self._record(decision)
+            raise CollectionBlockedError(decision)
 
     def unregister_client(self, client: Any) -> None:
+        """Remove do registro SOMENTE se o fechamento já foi confirmado (estado CLOSED)."""
         with self._lock:
-            self._clients = [(c, ep, cat) for (c, ep, cat) in self._clients if c is not client]
+            self._clients = [
+                e for e in self._clients if not (e[0] is client and e[3] == CLIENT_CLOSED)
+            ]
+
+    def client_state(self, client: Any) -> str | None:
+        with self._lock:
+            for e in self._clients:
+                if e[0] is client:
+                    return str(e[3])
+        return None
+
+    def client_registry_snapshot(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {"client": type(e[0]).__name__, "epoch": e[1], "category": e[2].value, "state": e[3]}
+                for e in self._clients
+            ]
+
+    def _set_client_state(self, client: Any, state: str) -> None:
+        with self._lock:
+            for e in self._clients:
+                if e[0] is client:
+                    e[3] = state
+
+    def confirm_client_closed(self, client: Any) -> None:
+        """Marca CLOSED e remove. Único caminho normal de saída do registro."""
+        with self._lock:
+            for e in self._clients:
+                if e[0] is client:
+                    e[3] = CLIENT_CLOSED
+            self._clients = [e for e in self._clients if not (e[0] is client and e[3] == CLIENT_CLOSED)]
+
+    def mark_client_close_failed(self, client: Any) -> None:
+        with self._lock:
+            for e in self._clients:
+                if e[0] is client:
+                    e[3] = CLIENT_FAILED
 
     def start_named_task(
         self,
@@ -649,10 +720,26 @@ class CollectionGate:
             return out
 
     def active_clients_count(self, category: SourceCategory | None = None) -> int:
+        """Clientes ainda rastreados sem fechamento confirmado (ACTIVE, CLOSING ou FAILED)."""
         with self._lock:
-            return sum(1 for _c, _ep, cat in self._clients if category is None or cat == category)
+            return sum(
+                1
+                for _c, _ep, cat, state in self._clients
+                if state != CLIENT_CLOSED and (category is None or cat == category)
+            )
 
     async def revoke(
+        self,
+        *,
+        category: SourceCategory | None = None,
+        timeout_s: float = 5.0,
+        reason: str = "REVOKED",
+    ) -> RevocationResult:
+        """Serializa revogações concorrentes: a segunda só começa depois que a primeira termina."""
+        async with self._get_revoke_lock():
+            return await self._revoke_locked(category=category, timeout_s=timeout_s, reason=reason)
+
+    async def _revoke_locked(
         self,
         *,
         category: SourceCategory | None = None,
@@ -679,41 +766,62 @@ class CollectionGate:
                         self._tasks.pop(name, None)
 
             clients_to_close: list[Any] = []
-            remaining_clients: list[tuple[Any, int, SourceCategory]] = []
-            for client, ep, cat in self._clients:
-                if category is None or cat == category:
-                    clients_to_close.append(client)
-                else:
-                    remaining_clients.append((client, ep, cat))
-            self._clients = remaining_clients
+            for entry in self._clients:
+                if category is None or entry[2] == category:
+                    clients_to_close.append(entry[0])
+            # Registro NÃO é limpo aqui: clientes permanecem rastreados até fechamento confirmado.
+            self._revocation_in_progress = True
 
             events = list(self._revocation_events)
 
-        for ev in events:
-            try:
-                ev.set()
-            except Exception:
-                pass
+        try:
+            for ev in events:
+                try:
+                    ev.set()
+                except Exception:
+                    log.warning("titan_gate revocation_event_set_failed")
 
-        closed_count = 0
-        residual_clients = 0
-        for client in clients_to_close:
-            try:
-                stop_fn = getattr(client, "stop", None)
-                if callable(stop_fn):
-                    stop_fn()
-                aclose_fn = getattr(client, "aclose", None)
-                close_fn = getattr(client, "close", None)
-                if callable(aclose_fn):
-                    await asyncio.wait_for(aclose_fn(), timeout=timeout_s)
-                    closed_count += 1
-                elif callable(close_fn):
-                    close_fn()
+            closed_count = 0
+            residual_clients = 0
+            for client in clients_to_close:
+                self._set_client_state(client, CLIENT_CLOSING)
+                confirmed = False
+                failure = ""
+                try:
+                    stop_fn = getattr(client, "stop", None)
+                    if callable(stop_fn):
+                        stop_fn()
+                    aclose_fn = getattr(client, "aclose", None)
+                    close_fn = getattr(client, "close", None)
+                    if callable(aclose_fn):
+                        await asyncio.wait_for(aclose_fn(), timeout=timeout_s)
+                    elif callable(close_fn):
+                        close_fn()
+                    else:
+                        failure = "NO_CLOSE_METHOD"
+                    if not failure:
+                        confirmed = self._close_confirmed(client)
+                        if not confirmed:
+                            failure = "CLOSE_NOT_CONFIRMED"
+                except asyncio.TimeoutError:
+                    failure = "CLOSE_TIMEOUT"
+                except Exception as exc:
+                    failure = f"CLOSE_ERROR:{type(exc).__name__}"
+                if confirmed:
+                    self.confirm_client_closed(client)
                     closed_count += 1
                 else:
-                    closed_count += 1
-            except Exception:
-                residual_clients += 1
+                    self.mark_client_close_failed(client)
+                    residual_clients += 1
+                    log.warning(
+                        "titan_gate revoke_close_failed client=%s failure=%s epoch=%s",
+                        type(client).__name__,
+                        failure,
+                        new_epoch,
+                    )
+        finally:
+            with self._lock:
+                self._revocation_in_progress = False
 
         residual_tasks: list[str] = []
         if to_cancel:
@@ -761,6 +869,25 @@ class CollectionGate:
         )
         return result
 
+    @staticmethod
+    def _close_confirmed(client: Any) -> bool:
+        """Fechamento confirmado: o cliente declara explicitamente closed=True quando expõe esse estado."""
+        marker = getattr(client, "close_confirmed", None)
+        if marker is None:
+            # Cliente sem confirmação explícita: só é confirmado se não expuser estado contraditório.
+            return True
+        try:
+            return bool(marker() if callable(marker) else marker)
+        except Exception:
+            return False
+
+    def _get_revoke_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._revoke_lock is None or self._revoke_lock_loop is not loop:
+            self._revoke_lock = asyncio.Lock()
+            self._revoke_lock_loop = loop
+        return self._revoke_lock
+
     def revoke_sync(self, *, category: SourceCategory | None = None, reason: str = "REVOKED_SYNC") -> int:
         with self._lock:
             self._epoch += 1
@@ -772,7 +899,7 @@ class CollectionGate:
             for _name, (task, _ep, cat) in list(self._tasks.items()):
                 if (category is None or cat == category) and not task.done():
                     task.cancel()
-            for client, _ep, cat in list(self._clients):
+            for client, _ep, cat, _state in list(self._clients):
                 if category is None or cat == category:
                     stop_fn = getattr(client, "stop", None)
                     if callable(stop_fn):
@@ -900,9 +1027,18 @@ class GatedAsyncHttpClient:
         return await self._client.request(method, url, **kwargs)
 
     async def aclose(self) -> None:
+        self._gate._set_client_state(self, CLIENT_CLOSING)
+        try:
+            await self._client.aclose()
+        except Exception:
+            self._gate.mark_client_close_failed(self)
+            log.warning("titan_gate http_client_close_failed")
+            raise
         self._closed = True
-        self._gate.unregister_client(self)
-        await self._client.aclose()
+        self._gate.confirm_client_closed(self)
+
+    def close_confirmed(self) -> bool:
+        return bool(self._closed)
 
     async def __aenter__(self) -> "GatedAsyncHttpClient":
         self._check("http_client_enter", self._url)
@@ -1035,21 +1171,35 @@ class GatedWebSocketContext:
         self._gate.register_client(self, self._epoch, self._category)
         return self._ws
 
+    def close_confirmed(self) -> bool:
+        return bool(getattr(self, "_close_confirmed", False))
+
     async def aclose(self) -> None:
-        self._gate.unregister_client(self)
-        if self._ws is not None:
-            try:
+        """Fecha o WebSocket. Falha ou estado não confirmado mantém o cliente registrado como FAILED."""
+        if getattr(self, "_close_confirmed", False):
+            self._gate.confirm_client_closed(self)
+            return
+        self._gate._set_client_state(self, CLIENT_CLOSING)
+        try:
+            if self._ws is not None:
                 await self._ws.close()
-            except Exception:
-                pass
-            self._ws = None
+                closed_flag = getattr(self._ws, "closed", None)
+                if closed_flag is False:
+                    raise RuntimeError("WS_CLOSE_NOT_CONFIRMED")
+            if self._cm is not None:
+                await self._cm.__aexit__(None, None, None)
+        except Exception:
+            self._close_confirmed = False
+            self._gate.mark_client_close_failed(self)
+            log.warning("titan_gate ws_close_failed url_tracked=1")
+            raise
+        self._close_confirmed = True
+        self._cm = None
+        self._ws = None
+        self._gate.confirm_client_closed(self)
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        self._gate.unregister_client(self)
-        if self._cm is not None:
-            await self._cm.__aexit__(exc_type, exc, tb)
-            self._cm = None
-            self._ws = None
+        await self.aclose()
 
 
 def connect_websocket(

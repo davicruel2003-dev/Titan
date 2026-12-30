@@ -582,6 +582,7 @@ class MethodDiscovery:
         domain = _domain(symbol)
         inserted = 0
         with self._lock:
+          try:
             for c in candles:
                 if not c.complete or not c.integrity_ok or c.source != "REST_HISTORICAL":
                     continue
@@ -609,6 +610,10 @@ class MethodDiscovery:
             cutoff = int(time.time() * 1000) - 8 * 86400_000
             self._conn.execute("DELETE FROM discovery_candles WHERE open_time_ms < ?", (cutoff,))
             self._conn.commit()
+          except Exception:
+            # Falha (inclusive na proveniência) desfaz candles e proveniência deste banco.
+            self._conn.rollback()
+            raise
         return inserted
 
     def _bars(self, symbol: str, interval: str) -> list[dict]:
