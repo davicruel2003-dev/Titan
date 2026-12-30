@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import time
 
-import httpx
+from typing import Any
+from .collection_gate import SourceCategory, create_async_http_client, get_gate
 
 SOURCES = {
     "fear_greed": {
@@ -30,11 +31,16 @@ KRAKEN_PAIRS = {
 }
 
 
-async def fetch_context(client: httpx.AsyncClient | None = None) -> dict:
-    """Busca séries atrasáveis. Falha de um fonte não inventa número."""
+async def fetch_context(client: Any | None = None) -> dict:
+    """Busca séries atrasáveis somente quando autorizado pelo gate central."""
     own = client is None
     if own:
-        client = httpx.AsyncClient(timeout=20)
+        client = create_async_http_client(
+            category=SourceCategory.EXTERNAL_AUXILIARY,
+            source="context_sources",
+            caller="context_sources.fetch_context",
+            timeout=20,
+        )
     assert client is not None
     out = {"fetched_at_ms": int(time.time() * 1000), "sources": {}, "errors": {}}
     try:
@@ -59,7 +65,17 @@ async def fetch_context(client: httpx.AsyncClient | None = None) -> dict:
         except Exception as exc:
             out["errors"]["ecb"] = type(exc).__name__
         spots = {}
+        kraken_allowed = get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "kraken_context",
+            "fetch_context_kraken",
+            "context_sources.fetch_context",
+            url=SOURCES["kraken_spot"]["url"],
+        ).allowed
         for symbol, pair in KRAKEN_PAIRS.items():
+            if not kraken_allowed:
+                out["errors"][f"kraken:{symbol}"] = "CollectionBlockedError"
+                continue
             try:
                 response = await client.get(SOURCES["kraken_spot"]["url"], params={"pair": pair, "interval": 60})
                 response.raise_for_status()

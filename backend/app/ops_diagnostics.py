@@ -46,6 +46,17 @@ SECURITY_HEADERS: dict[str, str] = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "connect-src 'self'; "
+        "script-src 'self'; "
+        "worker-src 'self'; "
+        "frame-src 'none'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:"
+    ),
 }
 
 

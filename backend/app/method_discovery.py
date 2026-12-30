@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import httpx
+from .collection_gate import IngestionType, SourceCategory, create_async_http_client, ensure_provenance_table, get_candle_provenance, get_gate, record_provenance_in_tx
 
 from .safety import ASSETS
 from .method_discovery_genome import (
@@ -259,8 +259,15 @@ CREATE TABLE IF NOT EXISTS discovery_weakness (
 def discovery_enabled() -> bool:
     if "PYTEST_CURRENT_TEST" in os.environ:
         return False
-    flag = os.environ.get("TITAN_METHOD_DISCOVERY", "1").strip().lower()
-    return flag not in {"0", "off", "false", "no"}
+    if not get_gate().authorize(
+        SourceCategory.MARKET_DATA,
+        "xglobal_method_discovery",
+        "check_enabled",
+        "method_discovery.discovery_enabled",
+    ).allowed:
+        return False
+    flag = os.environ.get("TITAN_METHOD_DISCOVERY", "0").strip().lower()
+    return flag in {"1", "on", "true", "yes"}
 
 
 def resolve_discovery_db_path(shadow_db: str | Path) -> Path:
@@ -434,6 +441,7 @@ class MethodDiscovery:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
+        ensure_provenance_table(self._conn)
         self._migrate()
         self.last_poll_ms: int | None = None
         self.last_report: dict[str, Any] | None = None
@@ -525,8 +533,25 @@ class MethodDiscovery:
     async def poll_and_score(self, now_ms: int | None = None) -> dict[str, Any]:
         now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
         report: dict[str, Any] = {"fetched": 0, "inserted": 0, "errors": [], "requests": 0}
+        decision = get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "xglobal_method_discovery",
+            "poll_and_score",
+            "method_discovery.MethodDiscovery.poll_and_score",
+        )
+        if not decision.allowed:
+            report["blocked"] = True
+            report["reason"] = decision.reason
+            report["authorization_id"] = decision.authorization_id
+            return report
         headers = {"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}
-        async with httpx.AsyncClient(headers=headers, timeout=20) as client:
+        async with create_async_http_client(
+            category=SourceCategory.MARKET_DATA,
+            source="xglobal_method_discovery",
+            caller="method_discovery.MethodDiscovery.poll_and_score",
+            headers=headers,
+            timeout=20,
+        ) as client:
             jobs = [(s, "otc", iv) for s in OTC_ASSETS for iv in INTERVALS]
             jobs += [(s, REAL_MARKET[s], iv) for s in REAL_ASSETS for iv in INTERVALS]
             for symbol, market, interval in jobs:
@@ -564,7 +589,21 @@ class MethodDiscovery:
                        VALUES (?,?,?,?,?,?,?,?)""",
                     (symbol, domain, interval, c.open_time_ms, c.open, c.high, c.low, c.close),
                 )
-                inserted += int(cur.rowcount == 1)
+                if cur.rowcount == 1:
+                    record_provenance_in_tx(
+                        self._conn,
+                        candle_table="discovery_candles",
+                        symbol=symbol,
+                        domain=domain,
+                        interval=interval,
+                        open_time_ms=c.open_time_ms,
+                        source=c.source,
+                        received_at_ms=int(getattr(c, "received_at_ms", int(time.time() * 1000))),
+                        authorization_id="INTERNAL_LOCAL",
+                        ingest_path="method_discovery._store",
+                        ingestion_type=IngestionType.TITAN_COLLECTION,
+                    )
+                    inserted += 1
             cutoff = int(time.time() * 1000) - 8 * 86400_000
             self._conn.execute("DELETE FROM discovery_candles WHERE open_time_ms < ?", (cutoff,))
             self._conn.commit()
@@ -2159,6 +2198,13 @@ async def _fetch(client, symbol: str, market: str, interval: str, start_ms: int,
     if market not in {"otc", "crypto", "forex"}:
         raise ValueError("mercado inválido")
     guard_rest(CANDLES_URL)
+    get_gate().require_operation(
+        SourceCategory.MARKET_DATA,
+        "xglobal_method_discovery",
+        "fetch_candles",
+        "method_discovery._fetch",
+        url=CANDLES_URL,
+    )
     params = {
         "symbol": symbol,
         "slot": SLOT,

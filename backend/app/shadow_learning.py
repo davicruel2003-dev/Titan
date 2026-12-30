@@ -28,7 +28,7 @@ import os
 import sqlite3
 import threading
 import time
-import urllib.request
+from .collection_gate import IngestionType, SourceCategory, ensure_provenance_table, gated_urllib_get_bytes, get_candle_provenance, get_gate, record_provenance_in_tx
 from pathlib import Path
 from typing import Any, Callable
 
@@ -133,6 +133,13 @@ def public_fetch_enabled() -> bool:
     """
     if "PYTEST_CURRENT_TEST" in os.environ:
         return False
+    if not get_gate().authorize(
+        SourceCategory.MARKET_DATA,
+        "public_spot",
+        "check_enabled",
+        "shadow_learning.public_fetch_enabled",
+    ).allowed:
+        return False
     flag = os.environ.get("TITAN_SHADOW_PUBLIC_FETCH", "").strip().lower()
     if flag in {"1", "on", "true", "yes"}:
         return True
@@ -147,9 +154,15 @@ HttpGet = Callable[[str], Any]
 
 
 def _default_http_get(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "TITAN-shadow-learning/1.0", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    raw = gated_urllib_get_bytes(
+        url,
+        category=SourceCategory.MARKET_DATA,
+        source="public_spot",
+        caller="shadow_learning._default_http_get",
+        headers={"User-Agent": "TITAN-shadow-learning/1.0", "Accept": "application/json"},
+        timeout=HTTP_TIMEOUT_S,
+    )
+    return json.loads(raw.decode("utf-8"))
 
 
 def _f(value: Any) -> float | None:
@@ -526,6 +539,7 @@ class ShadowLearningEngine:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(_SCHEMA)
+        ensure_provenance_table(self._conn)
         self._migrate_schema()
         self._conn.commit()
         self.optimizer = ShadowAutoOptimizer(self._conn, self._lock)
@@ -680,6 +694,19 @@ class ShadowLearningEngine:
                     (r["symbol"], DOMAIN_CRYPTO_SPOT, r["interval"], r["open_time_ms"], r["open"], r["high"], r["low"], r["close"], r["volume"], r["source"], now_ms),
                 )
                 if cur.rowcount == 1:
+                    record_provenance_in_tx(
+                        self._conn,
+                        candle_table="shadow_candles",
+                        symbol=r["symbol"],
+                        domain=DOMAIN_CRYPTO_SPOT,
+                        interval=r["interval"],
+                        open_time_ms=r["open_time_ms"],
+                        source=str(r.get("source") or "public_spot"),
+                        received_at_ms=now_ms,
+                        authorization_id=str(r.get("authorization_id") or "INTERNAL_LOCAL"),
+                        ingest_path="shadow_learning.ingest_public_candles",
+                        ingestion_type=IngestionType.TITAN_COLLECTION,
+                    )
                     inserted += 1
                 else:
                     duplicates += 1

@@ -14,6 +14,7 @@ from numbers import Integral
 from pathlib import Path
 
 from .candles import Candle
+from .collection_gate import IngestionType, ensure_provenance_table, get_candle_provenance, record_provenance_in_tx
 from .safety import ASSETS, SafetyError, assert_candle_source
 
 
@@ -297,6 +298,7 @@ class Store:
               ON filter_observations (symbol, timeframe, bucket_ms, stage);
             """
         )
+        ensure_provenance_table(self._conn)
         self._conn.commit()
         self._session_columns()
 
@@ -378,10 +380,18 @@ class Store:
             except FileNotFoundError:
                 pass
 
-    def insert_candle(self, candle: Candle) -> bool:
+    def insert_candle(
+        self,
+        candle: Candle,
+        *,
+        authorization_id: str = "INTERNAL_LOCAL",
+        ingest_path: str = "store.insert_candle",
+        ingestion_type: IngestionType | str = IngestionType.TITAN_COLLECTION,
+    ) -> bool:
         assert_candle_source(candle.source)
         if not candle.integrity_ok or not candle.complete:
             return False
+        sha = candle.content_sha256()
         with self._lock:
             try:
                 self._conn.execute(
@@ -399,8 +409,21 @@ class Store:
                         candle.received_at_ms,
                         1,
                         1,
-                        candle.content_sha256(),
+                        sha,
                     ),
+                )
+                record_provenance_in_tx(
+                    self._conn,
+                    candle_table="candles",
+                    symbol=candle.symbol,
+                    interval=candle.interval,
+                    open_time_ms=candle.open_time_ms,
+                    content_sha256=sha,
+                    source=candle.source,
+                    received_at_ms=candle.received_at_ms,
+                    authorization_id=authorization_id,
+                    ingest_path=ingest_path,
+                    ingestion_type=ingestion_type,
                 )
                 self._conn.commit()
                 return True
@@ -471,6 +494,19 @@ class Store:
                 # Encerra a transacao aberta pela tentativa de inserir uma vela duplicada.
                 self._conn.rollback()
                 return False
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def candle_provenance(self, symbol: str, interval: str, open_time_ms: int) -> dict:
+        with self._lock:
+            return get_candle_provenance(
+                self._conn,
+                candle_table="candles",
+                symbol=symbol,
+                interval=interval,
+                open_time_ms=open_time_ms,
+            )
 
     def candle_tip(self, symbol: str, interval: str = "1m") -> tuple[int, int]:
         with self._lock:

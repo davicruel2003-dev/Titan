@@ -125,7 +125,7 @@ def _asset_blocks(body: Any) -> list[dict]:
     return [body]
 
 
-def ingest_bridge_candles(store, body: Any, *, now_ms: int | None = None) -> dict[str, Any]:
+def ingest_bridge_candles(store, body: Any, *, now_ms: int | None = None, authorization_id: str = "BRIDGE_LOCAL", ingest_path: str = "bridge_post_candles", ingestion_type: Any = "EXTERNAL_RECEIPT") -> dict[str, Any]:
     """Grava candles somente leitura enviados pela ponte, para qualquer ativo OTC válido."""
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     blocks = _asset_blocks(body)
@@ -206,7 +206,7 @@ def ingest_bridge_candles(store, body: Any, *, now_ms: int | None = None) -> dic
                 rejected_candles += 1
                 continue
             existing_hash = _existing_market_hash(store, candle)
-            ok = store.insert_candle(candle)
+            ok = store.insert_candle(candle, authorization_id=authorization_id, ingest_path=ingest_path, ingestion_type=ingestion_type)
             if ok:
                 stat["inserted"] += 1
                 inserted += 1

@@ -16,7 +16,7 @@ import os
 import sqlite3
 import threading
 import time
-import urllib.request
+from .collection_gate import SourceCategory, gated_urllib_get_bytes, get_gate
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -97,9 +97,15 @@ def resolve_microstructure_db_path(data_dir: str | Path) -> Path:
 
 
 def _default_http_get(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "TITAN-microstructure-shadow/1.0", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    raw = gated_urllib_get_bytes(
+        url,
+        category=SourceCategory.MARKET_DATA,
+        source="microstructure_shadow",
+        caller="microstructure_shadow._default_http_get",
+        headers={"User-Agent": "TITAN-microstructure-shadow/1.0", "Accept": "application/json"},
+        timeout=HTTP_TIMEOUT_S,
+    )
+    return json.loads(raw.decode("utf-8"))
 
 
 def _f(value: Any) -> float | None:
