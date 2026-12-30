@@ -635,6 +635,8 @@ class CollectionGate:
     def unregister_client(self, client: Any) -> None:
         """Remove do registro SOMENTE se o fechamento já foi confirmado (estado CLOSED)."""
         with self._lock:
+            if self._close_confirmed(client) is not True:
+                return
             self._clients = [
                 e for e in self._clients if not (e[0] is client and e[3] == CLIENT_CLOSED)
             ]
@@ -660,8 +662,15 @@ class CollectionGate:
                     e[3] = state
 
     def confirm_client_closed(self, client: Any) -> None:
-        """Marca CLOSED e remove. Único caminho normal de saída do registro."""
+        """Marca CLOSED e remove somente com confirmação explícita. Único caminho normal de saída do registro."""
         with self._lock:
+            if not any(e[0] is client for e in self._clients):
+                return
+            if self._close_confirmed(client) is not True:
+                for e in self._clients:
+                    if e[0] is client:
+                        e[3] = CLIENT_FAILED
+                return
             for e in self._clients:
                 if e[0] is client:
                     e[3] = CLIENT_CLOSED
@@ -807,8 +816,12 @@ class CollectionGate:
                     failure = "CLOSE_TIMEOUT"
                 except Exception as exc:
                     failure = f"CLOSE_ERROR:{type(exc).__name__}"
-                if confirmed:
+                if confirmed is True:
                     self.confirm_client_closed(client)
+                    if self.client_state(client) is not None:
+                        confirmed = False
+                        failure = "CLOSE_NOT_CONFIRMED"
+                if confirmed is True:
                     closed_count += 1
                 else:
                     self.mark_client_close_failed(client)
@@ -871,13 +884,11 @@ class CollectionGate:
 
     @staticmethod
     def _close_confirmed(client: Any) -> bool:
-        """Fechamento confirmado: o cliente declara explicitamente closed=True quando expõe esse estado."""
-        marker = getattr(client, "close_confirmed", None)
-        if marker is None:
-            # Cliente sem confirmação explícita: só é confirmado se não expuser estado contraditório.
-            return True
+        """Fechamento confirmado somente quando close_confirmed fornece explicitamente o booleano True."""
         try:
-            return bool(marker() if callable(marker) else marker)
+            marker = getattr(client, "close_confirmed")
+            value = marker() if callable(marker) else marker
+            return value is True
         except Exception:
             return False
 
@@ -1038,7 +1049,7 @@ class GatedAsyncHttpClient:
         self._gate.confirm_client_closed(self)
 
     def close_confirmed(self) -> bool:
-        return bool(self._closed)
+        return self._closed is True
 
     async def __aenter__(self) -> "GatedAsyncHttpClient":
         self._check("http_client_enter", self._url)
@@ -1172,11 +1183,11 @@ class GatedWebSocketContext:
         return self._ws
 
     def close_confirmed(self) -> bool:
-        return bool(getattr(self, "_close_confirmed", False))
+        return getattr(self, "_close_confirmed", False) is True
 
     async def aclose(self) -> None:
         """Fecha o WebSocket. Falha ou estado não confirmado mantém o cliente registrado como FAILED."""
-        if getattr(self, "_close_confirmed", False):
+        if getattr(self, "_close_confirmed", False) is True:
             self._gate.confirm_client_closed(self)
             return
         self._gate._set_client_state(self, CLIENT_CLOSING)
