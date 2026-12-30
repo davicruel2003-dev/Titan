@@ -282,10 +282,18 @@ def test_11_12_13_14_16_17_18_tools_weather_search_titan_and_offline(ultron_clie
 
 
 def test_19_hf_router_success_and_graceful_fallback_without_token_leak(ultron_client, monkeypatch: pytest.MonkeyPatch):
+    """EXTERNAL_AUXILIARY desligado por padrão: sem rede externa, fallback local e sem vazamento de token.
+
+    O caminho de sucesso do HF Router continua coberto apenas com autorização explícita de teste
+    isolado + urlopen mockado (nenhuma conexão real). A autorização é revogada ao final.
+    """
+    from app.collection_gate import SourceCategory, get_gate
+
     client, app, _store = ultron_client
     h = _auth_headers()
     fake_secret = "_".join(["hf", "TestDummy"]) + "0" * 18
     monkeypatch.setenv("HF_TOKEN", fake_secret)
+    monkeypatch.delenv("TITAN_EXTERNAL_AUXILIARY_ENABLED", raising=False)
 
     def _web_ok(request: httpx.Request) -> httpx.Response:
         if "pt.wikipedia.org/w/api.php" in str(request.url):
@@ -304,36 +312,62 @@ def test_19_hf_router_success_and_graceful_fallback_without_token_leak(ultron_cl
         def read(self):
             return json.dumps({"choices": [{"message": {"content": "Resposta refinada pelo HF Router gratuito em estilo Jarvis."}}]}).encode("utf-8")
 
-    with patch("urllib.request.urlopen", return_value=_FakeResp()):
-        r_ok = client.post("/api/ultron/chat", json={"message": "Qual é o melhor modelo de rede neural para séries temporais?"}, headers=h)
-        assert r_ok.status_code == 200
-        d_ok = r_ok.json()
-        assert d_ok["provider"] == "huggingface_router_free"
-        assert "HF Router gratuito" in d_ok["reply"]
-        assert fake_secret not in json.dumps(d_ok)
+    calls = []
+
+    def _blocked_urlopen(*args, **kwargs):
+        calls.append(True)
+        return _FakeResp()
+
+    # Padrão: auxiliar externo bloqueado, mesmo com token configurado e transporte mockado.
+    with patch("urllib.request.urlopen", side_effect=_blocked_urlopen):
+        r_blocked = client.post("/api/ultron/chat", json={"message": "Qual é o melhor modelo de rede neural para séries temporais?"}, headers=h)
+    assert r_blocked.status_code == 200
+    d_blocked = r_blocked.json()
+    assert d_blocked["provider"] == "local_deterministic"
+    assert calls == []
+    assert fake_secret not in json.dumps(d_blocked)
 
     st = client.get("/api/ultron/status", headers=h).json()
     assert st["models_and_providers"]["hf_configured"] is True
     assert st["models_and_providers"]["claude_used"] is False
     assert fake_secret not in json.dumps(st)
 
-    app.state.ultron.web._cache._store.clear()
-    http_402 = urllib.error.HTTPError(
-        url="https://router.huggingface.co/v1/chat/completions",
-        code=402,
-        msg="Payment Required",
-        hdrs={},
-        fp=io.BytesIO(b'{"error":"credits required"}'),
-    )
-    with patch("urllib.request.urlopen", side_effect=http_402):
-        r_fb = client.post("/api/ultron/chat", json={"message": "Explique redes neurais recorrentes"}, headers=h)
+    # Sucesso mockado somente sob autorização explícita de teste isolado (sem rede real).
+    gate = get_gate()
+    gate.grant_for_isolated_test(SourceCategory.EXTERNAL_AUXILIARY)
+    try:
+        with patch("urllib.request.urlopen", return_value=_FakeResp()):
+            r_ok = client.post("/api/ultron/chat", json={"message": "Qual é o melhor modelo de rede neural para séries temporais?"}, headers=h)
+        assert r_ok.status_code == 200
+        d_ok = r_ok.json()
+        assert d_ok["provider"] == "huggingface_router_free"
+        assert "HF Router gratuito" in d_ok["reply"]
+        assert fake_secret not in json.dumps(d_ok)
+
+        app.state.ultron.web._cache._store.clear()
+        http_402 = urllib.error.HTTPError(
+            url="https://router.huggingface.co/v1/chat/completions",
+            code=402,
+            msg="Payment Required",
+            hdrs={},
+            fp=io.BytesIO(b'{"error":"credits required"}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=http_402):
+            r_fb = client.post("/api/ultron/chat", json={"message": "Explique redes neurais recorrentes"}, headers=h)
         assert r_fb.status_code == 200
         d_fb = r_fb.json()
         assert d_fb["provider"] == "local_deterministic"
         assert d_fb["fallback_used"] is True
         assert fake_secret not in json.dumps(d_fb)
+    finally:
+        gate.revoke_sync(reason="isolated_test_grant_end")
 
-
+    calls.clear()
+    with patch("urllib.request.urlopen", side_effect=_blocked_urlopen):
+        r_again = client.post("/api/ultron/chat", json={"message": "Explique redes neurais recorrentes"}, headers=h)
+    assert r_again.json()["provider"] == "local_deterministic"
+    assert calls == []
+    assert fake_secret not in json.dumps(r_again.json())
 def test_20_21_22_23_security_auth_redaction_streaming_and_latency(ultron_client):
     client, _app, _store = ultron_client
     h = _auth_headers()

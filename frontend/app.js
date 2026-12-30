@@ -31,7 +31,7 @@ const GOAL_PAYOUT_KEY = "titan.goal.payout";
 const GOAL_FRACTION_KEY = "titan.goal.fraction";
 let goalSeq = 0;
 const CHART_TF = { "1m": 60000, "5m": 300000, "15m": 900000, "30m": 1800000, "1h": 3600000 };
-const XGLOBAL_WS = "wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8";
+// Feed WebSocket externo removido: comunicação estritamente same-origin com o backend TITAN.
 const EASE_MS = 200;
 const PRICE_DECIMALS = {
   "ADAUSDT.OTC": 4,
@@ -1061,46 +1061,13 @@ function applyDirectTick(tick) {
 }
 
 function connectPriceFeed() {
-  const attempt = ++priceFeedAttempt;
-  const symbol = state.symbol;
-  priceFeedSymbol = symbol;
+  // Bloqueado pela política de coleta: nenhuma conexão WebSocket externa do navegador.
+  priceFeedAttempt += 1;
+  priceFeedSymbol = state.symbol;
   if (priceFeed) {
     try { priceFeed.onclose = null; priceFeed.close(); } catch (err) { /* socket já fechado */ }
     priceFeed = null;
   }
-  let socket;
-  try { socket = new WebSocket(XGLOBAL_WS); } catch (err) { return; }
-  priceFeed = socket;
-  socket.onopen = () => {
-    if (attempt !== priceFeedAttempt) return;
-    socket.send(JSON.stringify({ action: "subscribe", pair: symbol, slot: "mybroker-8", market: "otc" }));
-  };
-  socket.onmessage = (event) => {
-    if (attempt !== priceFeedAttempt) return;
-    const receivedAt = performance.now();
-    const wall = Date.now();
-    let msg;
-    try { msg = JSON.parse(event.data); } catch (err) { return; }
-    if (msg.event !== "symbol.price.update") return;
-    const payload = msg.payload || {};
-    if (payload.pair !== symbol || payload.pair !== state.symbol) return;
-    const tick = {
-      time: Number(payload.time),
-      processedAt: Number(payload.processedAt),
-      open: Number(payload.openPrice),
-      high: Number(payload.highPrice),
-      low: Number(payload.lowPrice),
-      close: Number(payload.closePrice),
-      receivedAt,
-      wall,
-    };
-    if (![tick.time, tick.open, tick.high, tick.low, tick.close].every(Number.isFinite)) return;
-    applyDirectTick(tick);
-  };
-  socket.onclose = () => {
-    if (attempt !== priceFeedAttempt) return;
-    setTimeout(connectPriceFeed, 1000);
-  };
 }
 
 function onTick(msg) {

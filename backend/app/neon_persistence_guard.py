@@ -209,6 +209,14 @@ def preserve_local_file(path: Path) -> Path:
 
 
 def _default_connector(dsn: str, connect_timeout: int) -> Any:
+    from .collection_gate import SourceCategory, get_gate
+
+    get_gate().require_operation(
+        SourceCategory.PERSISTENCE_EXTERNAL,
+        "neon_postgres",
+        "psycopg_connect",
+        "neon_persistence_guard._default_connector",
+    )
     import psycopg  # Importação tardia: não altera backend/requirements.txt
 
     return psycopg.connect(dsn, connect_timeout=connect_timeout)

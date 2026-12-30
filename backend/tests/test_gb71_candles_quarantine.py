@@ -42,7 +42,9 @@ def test_candles_serves_full_history_fast(tmp_path, monkeypatch):
         assert dt < 2.0
 
 
+
 def test_candles_never_blocks_on_slow_rest_backfill(tmp_path, monkeypatch):
+    """Novo contrato: leitura de /api/candles nunca agenda backfill externo, mesmo com TITAN_CONNECT=1."""
     monkeypatch.setenv("TITAN_CONNECT", "1")
     store = Store(tmp_path / "slow.db")
     app = build_app(store)
@@ -65,20 +67,25 @@ def test_candles_never_blocks_on_slow_rest_backfill(tmp_path, monkeypatch):
             dt = time.perf_counter() - t
             assert r.status_code == 200
             assert dt < 2.0, dt
+            assert len(r.json()["candles"]) == 1  # dado armazenado continua legível
         time.sleep(0.3)
-        assert [s for s in calls if s == "BTCUSDT.OTC"] == ["BTCUSDT.OTC"], calls  # single-flight
-        assert "BTCUSDT.OTC" in hub._candle_backfill_inflight
+        assert calls == [], calls  # nenhum backfill REST iniciado pela leitura
+        assert "BTCUSDT.OTC" not in getattr(hub, "_candle_backfill_inflight", set())
+        assert hub.request_candle_backfill("BTCUSDT.OTC") is False
 
 
 def test_backfill_stores_real_history_in_background(tmp_path, monkeypatch):
+    """Novo contrato: GET /api/candles não dispara backfill; histórico já armazenado continua legível."""
     monkeypatch.setenv("TITAN_CONNECT", "1")
     store = Store(tmp_path / "bg.db")
     app = build_app(store)
     with TestClient(app) as client:
         now = int(time.time() * 1000)
         now -= now % MIN
+        calls = []
 
         async def fake_fetch(client_, symbol, interval, start, end):
+            calls.append(symbol)
             out = []
             for i in range(200):
                 t0 = now - (201 - i) * MIN
@@ -90,15 +97,18 @@ def test_backfill_stores_real_history_in_background(tmp_path, monkeypatch):
         monkeypatch.setattr("app.service.fetch_candles", fake_fetch)
         r = client.get("/api/candles?symbol=ADAUSDT.OTC&interval=1m", headers=AUTH)
         assert r.status_code == 200
-        deadline = time.time() + 5
-        n = 0
-        while time.time() < deadline:
-            n = len(client.get("/api/candles?symbol=ADAUSDT.OTC&interval=1m", headers=AUTH).json()["candles"])
-            if n >= 200:
-                break
-            time.sleep(0.1)
-        assert n >= 200
+        time.sleep(0.3)
+        assert calls == []
+        assert client.get("/api/candles?symbol=ADAUSDT.OTC&interval=1m", headers=AUTH).json()["candles"] == []
 
+        # Histórico previamente armazenado (sem coleta) permanece legível pela mesma rota.
+        history = asyncio.run(fake_fetch(None, "ADAUSDT.OTC", "1m", 0, 0))
+        calls.clear()
+        for c in history:
+            store.insert_candle(c)
+        body = client.get("/api/candles?symbol=ADAUSDT.OTC&interval=1m&limit=500", headers=AUTH).json()
+        assert len(body["candles"]) >= 200
+        assert calls == []
 
 def test_closed_candle_processing_runs_off_event_loop(tmp_path, monkeypatch):
     monkeypatch.setenv("TITAN_CONNECT", "0")

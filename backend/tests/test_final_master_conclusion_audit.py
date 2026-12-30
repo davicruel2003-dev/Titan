@@ -359,7 +359,13 @@ def test_phase9_frontend_responsive_chart_tf_and_security() -> None:
         assert tf in app_js
     assert "AGUARDAR" in app_js
     assert "setTimeout(connectStream" in app_js
-    assert "setTimeout(connectPriceFeed" in app_js
+    # Feed externo removido: connectPriceFeed não abre WebSocket nem agenda reconexão alternativa.
+    price_feed_fn = app_js.split("function connectPriceFeed", 1)[1].split("\nfunction ", 1)[0]
+    assert "new WebSocket" not in price_feed_fn
+    assert "setTimeout" not in price_feed_fn
+    assert "mybrokerdev.com" not in app_js and "XGLOBAL_WS" not in app_js
+    assert app_js.count("new WebSocket(") == 1 and "new WebSocket(streamUrl())" in app_js
+    assert "window.location.host" in app_js.split("function streamUrl", 1)[1].split("\n}", 1)[0]
     assert "/api/" in sw_js and "/ws" in sw_js
 
     for forbidden in ("TITAN_APP_PASSWORD", "DATABASE_URL", "postgres://", "hf_"):

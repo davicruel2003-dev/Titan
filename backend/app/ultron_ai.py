@@ -31,7 +31,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
 from datetime import datetime, timezone
@@ -39,7 +38,7 @@ from pathlib import Path
 from typing import Any, Generator
 from zoneinfo import ZoneInfo
 
-import httpx
+from .collection_gate import SourceCategory, gated_sync_http_get, gated_urllib_post_bytes
 import numpy as np
 
 from .front_aa_evidence_governance import build_evidence_center_payload
@@ -724,17 +723,25 @@ class UltronSelfImprovementEngine:
 class UltronWebTools:
     """Ferramentas gratuitas sem chave obrigatória, com cache TTL e fallback offline honesto."""
 
-    def __init__(self, http_client: httpx.Client | None = None, timeout: float = 5.0) -> None:
+    def __init__(self, http_client: Any | None = None, timeout: float = 5.0) -> None:
         self._client = http_client
         self._timeout = float(timeout)
         self._cache = _TTLCache(max_items=128)
 
-    def _get(self, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
+    def _get(self, url: str, params: dict[str, Any] | None = None) -> Any:
         headers = {"User-Agent": "TITAN-ULTRON-AI/1.0 (free-educational-assistant)"}
         if self._client is not None:
             return self._client.get(url, params=params, headers=headers, timeout=self._timeout)
-        with httpx.Client(timeout=self._timeout, follow_redirects=True, headers=headers) as client:
-            return client.get(url, params=params)
+        return gated_sync_http_get(
+            url,
+            category=SourceCategory.EXTERNAL_AUXILIARY,
+            source="ultron_web_tools",
+            caller="ultron_ai.UltronWebTools._get",
+            params=params,
+            headers=headers,
+            timeout=self._timeout,
+            follow_redirects=True,
+        )
 
     def local_datetime(self) -> dict[str, Any]:
         now = datetime.now(BRT)
@@ -1564,10 +1571,16 @@ class UltronLLMProvider:
 
     def _post_json(self, url: str, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw)
+        raw = gated_urllib_post_bytes(
+            url,
+            data,
+            category=SourceCategory.EXTERNAL_AUXILIARY,
+            source="ultron_llm",
+            caller="ultron_ai.UltronLLMProvider._post_json",
+            headers=headers,
+            timeout=self._timeout,
+        ).decode("utf-8", errors="replace")
+        return json.loads(raw)
 
     def refine_if_configured(self, prompt: str, tool_context: str) -> tuple[str | None, str, str | None]:
         """Tenta refinar a resposta via provedor gratuito rápido; cai instantaneamente no motor local em qualquer erro."""
@@ -1792,7 +1805,7 @@ class UltronOrchestrator:
         *,
         data_dir: Path,
         repo_root: Path,
-        http_client: httpx.Client | None = None,
+        http_client: Any | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.repo_root = Path(repo_root)

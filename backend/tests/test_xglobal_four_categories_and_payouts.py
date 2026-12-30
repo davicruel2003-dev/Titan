@@ -130,6 +130,33 @@ def app_client(tmp_path, monkeypatch):
     STATE.reset()
 
 
+def _table_count(store, table):
+    with store._lock:
+        exists = store._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            return 0
+        return store._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def _assert_payouts_locked(app, client, body):
+    store = app.state.hub.store
+    before = {tb: _table_count(store, tb) for tb in ("candles", "bridge_asset_flags", "bridge_observed_payouts")}
+    locked = client.post("/api/bridge/payouts", headers=_auth(), json=body)
+    assert locked.status_code == 423, locked.text
+    assert locked.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    after = {tb: _table_count(store, tb) for tb in before}
+    assert after == before
+
+
+def _seed_candles_locally(app, body):
+    """Semeadura local direta da lógica de ingestão; a ponte HTTP permanece fechada."""
+    from app.all_assets_scanner import ingest_bridge_candles
+
+    return ingest_bridge_candles(app.state.hub.store, body, ingest_path="isolated_test_local_seed")
+
+
 def test_catalog_contains_all_four_categories_and_strict_domains():
     by_cat: dict[str, list[dict]] = {}
     for item in XGLOBAL_ASSET_CATALOG:
@@ -173,7 +200,7 @@ def test_catalog_contains_all_four_categories_and_strict_domains():
 
 
 def test_bridge_payouts_and_catalog_auth_domain_isolation_and_live_vs_reference(app_client):
-    _, client, _ = app_client
+    app_client_app, client, _ = app_client
 
     # 401 sem senha
     assert client.get("/api/bridge/catalog").status_code == 401
@@ -198,13 +225,15 @@ def test_bridge_payouts_and_catalog_auth_domain_isolation_and_live_vs_reference(
     assert bear0["status"] == "AWAITING_BRIDGE_DATA"
 
     # Rejeita conflito de domínio (isolamento estrito)
-    bad_dom = client.post(
-        "/api/bridge/payouts",
-        headers=_auth(),
-        json={"symbol": "EUR/USD", "category": "STOCKS_OTC", "payout_pct": 81},
-    )
-    assert bad_dom.status_code == 400
-    assert bad_dom.json()["detail"] == "DOMAIN_MISMATCH"
+    from app.xglobal_asset_catalog import ingest_bridge_payouts
+
+    app_ = app_client_app
+    # Ponte de payouts fechada: conflito de domínio chega bloqueado (423) sem persistir.
+    _assert_payouts_locked(app_, client, {"symbol": "EUR/USD", "category": "STOCKS_OTC", "payout_pct": 81})
+    # Isolamento estrito de domínio continua coberto na função local de ingestão.
+    with pytest.raises(ValueError) as dom_exc:
+        ingest_bridge_payouts(app_.state.hub.store, {"symbol": "EUR/USD", "category": "STOCKS_OTC", "payout_pct": 81})
+    assert str(dom_exc.value) == "DOMAIN_MISMATCH"
 
     # Rejeita payload perigoso (ordens reais / martingale)
     bad_exec = client.post(
@@ -215,45 +244,42 @@ def test_bridge_payouts_and_catalog_auth_domain_isolation_and_live_vs_reference(
     assert bad_exec.status_code == 403
 
     # Rejeita payout fora de faixa ou booleano
-    assert client.post("/api/bridge/payouts", headers=_auth(), json={"symbol": "Apple (OTC)", "payout_pct": 0}).status_code == 400
-    assert client.post("/api/bridge/payouts", headers=_auth(), json={"symbol": "Apple (OTC)", "payout_pct": 105}).status_code == 400
-    assert client.post("/api/bridge/payouts", headers=_auth(), json={"symbol": "Apple (OTC)", "payout_pct": True}).status_code == 400
+    for bad_pct in (0, 105, True):
+        _assert_payouts_locked(app_client_app, client, {"symbol": "Apple (OTC)", "payout_pct": bad_pct})
+        with pytest.raises(ValueError):
+            ingest_bridge_payouts(app_client_app.state.hub.store, {"symbol": "Apple (OTC)", "payout_pct": bad_pct})
 
     # Ingestão válida nas 4 categorias via POST /api/bridge/payouts
-    r_in = client.post(
-        "/api/bridge/payouts",
-        headers=_auth(),
-        json={
-            "payouts": [
-                {"symbol": "BCH/USD", "category": "CRYPTO", "payout_pct": 79, "market_open": True},
-                {"symbol": "EUR/USD", "category": "FOREX", "payout_pct": 81, "market_open": True},
-                {"symbol": "McDonald's (OTC)", "category": "STOCKS_OTC", "payout_pct": 95, "market_open": True},
-                {"symbol": "Bear Market", "category": "SYNTHETIC", "payout_pct": 97, "market_open": True},
-            ]
-        },
-    )
-    assert r_in.status_code == 200
-    in_body = r_in.json()
+    payout_body = {
+        "payouts": [
+            {"symbol": "BCH/USD", "category": "CRYPTO", "payout_pct": 79, "market_open": True},
+            {"symbol": "EUR/USD", "category": "FOREX", "payout_pct": 81, "market_open": True},
+            {"symbol": "McDonald's (OTC)", "category": "STOCKS_OTC", "payout_pct": 95, "market_open": True},
+            {"symbol": "Bear Market", "category": "SYNTHETIC", "payout_pct": 97, "market_open": True},
+        ]
+    }
+    _assert_payouts_locked(app_client_app, client, payout_body)
+    # Semântica de ingestão das 4 categorias preservada por chamada local direta.
+    in_body = ingest_bridge_payouts(app_client_app.state.hub.store, payout_body)
     assert in_body["ok"] is True
     assert in_body["ingested_count"] == 4
     assert in_body["real_orders"] == 0
     assert in_body["decision"] == "AGUARDAR"
 
     # Também aceita payout_pct embutido em POST /api/bridge/candles
-    r_c = client.post(
-        "/api/bridge/candles",
-        headers=_auth(),
-        json={
-            "symbol": "Bear Market",
-            "category": "SYNTHETIC",
-            "payout_pct": 96,
-            "market_open": True,
-            "candles": _make_candles(35),
-        },
-    )
-    assert r_c.status_code == 200
-    assert r_c.json()["ok"] is True
-    assert r_c.json()["inserted"] == 35
+    candle_body = {
+        "symbol": "Bear Market",
+        "category": "SYNTHETIC",
+        "payout_pct": 96,
+        "market_open": True,
+        "candles": _make_candles(35),
+    }
+    assert client.post("/api/bridge/candles", json=candle_body).status_code == 401
+    locked_c = client.post("/api/bridge/candles", headers=_auth(), json=candle_body)
+    assert locked_c.status_code == 423 and locked_c.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    seeded_c = _seed_candles_locally(app_client_app, candle_body)
+    assert seeded_c["ok"] is True
+    assert seeded_c["inserted"] == 35
 
     # Confere GET /api/bridge/catalog atualizado
     r1 = client.get("/api/bridge/catalog", headers=_auth())
@@ -293,9 +319,11 @@ def test_scanner_ranks_beyond_five_cryptos_and_prioritizes_champion_first(app_cl
         }
         for idx, (sym, cat, pct, _, _) in enumerate(assets_spec)
     ]
-    r_ing = client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks})
-    assert r_ing.status_code == 200
-    assert r_ing.json()["ok"] is True, r_ing.json()
+    assert client.post("/api/bridge/candles", json={"assets": blocks}).status_code == 401
+    locked_ing = client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks})
+    assert locked_ing.status_code == 423 and locked_ing.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    seeded_ing = _seed_candles_locally(app, {"assets": blocks})
+    assert seeded_ing["ok"] is True, seeded_ing
 
     for sym, _, _, w, lo in assets_spec:
         _seed_learning_outcomes(app.state.hub.store, canonical_symbol(sym), w, lo)
@@ -350,18 +378,17 @@ def test_scanner_xglobal_only_no_binance_reserve_fallback(app_client):
     assert fb["selected_assets"] == []
 
     # 2) Quando chega BTC/USDT real pela ponte X Global (única fonte ativa), apenas X Global aparece
-    r_bridge = client.post(
-        "/api/bridge/candles",
-        headers=_auth(),
-        json={
-            "symbol": "BTC/USDT",
-            "category": "CRYPTO",
-            "payout_pct": 81,
-            "market_open": True,
-            "candles": _make_candles(35, base_price=95000.0),
-        },
-    )
-    assert r_bridge.status_code == 200
+    bridge_body = {
+        "symbol": "BTC/USDT",
+        "category": "CRYPTO",
+        "payout_pct": 81,
+        "market_open": True,
+        "candles": _make_candles(35, base_price=95000.0),
+    }
+    assert client.post("/api/bridge/candles", json=bridge_body).status_code == 401
+    locked_bridge = client.post("/api/bridge/candles", headers=_auth(), json=bridge_body)
+    assert locked_bridge.status_code == 423 and locked_bridge.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    assert _seed_candles_locally(app, bridge_body)["ok"] is True
     _seed_learning_outcomes(app.state.hub.store, "BTCUSDT", wins=23, losses=12)
 
     r_merged = client.get("/api/scanner/top-ranked?limit=all", headers=_auth())

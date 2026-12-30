@@ -134,9 +134,16 @@ def build_app(
         app.state.symbol = "BTCUSDT.OTC"
         app.state.neon_persistence = neon_lifecycle
         background = asyncio.create_task(app.state.hub.boot())
+        from .collection_gate import SourceCategory, get_gate
+        persistence_allowed = get_gate().authorize(
+            SourceCategory.PERSISTENCE_EXTERNAL,
+            "neon_postgres",
+            "snapshot_loop_start",
+            "main.lifespan",
+        ).allowed
         persistence_task = (
             asyncio.create_task(neon_lifecycle.snapshot_loop(db))
-            if (owns_store and neon_lifecycle.is_enabled() and neon_lifecycle.config.enable_periodic_loop)
+            if (owns_store and persistence_allowed and neon_lifecycle.is_enabled() and neon_lifecycle.config.enable_periodic_loop)
             else None
         )
         app.state.background = background
@@ -193,7 +200,10 @@ def build_app(
         if request.url.path in SHELL_PATHS:
             response.headers["Cache-Control"] = "no-cache"
         for header_name, header_val in SECURITY_HEADERS.items():
-            response.headers.setdefault(header_name, header_val)
+            if header_name == "Content-Security-Policy":
+                response.headers[header_name] = header_val
+            else:
+                response.headers.setdefault(header_name, header_val)
         return response
 
     app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
@@ -286,12 +296,8 @@ def build_app(
         if interval not in ("1m", "5m", "15m", "30m", "1h"):
             raise HTTPException(status_code=400, detail="intervalo inválido")
         app.state.hub.interval = interval
-        if interval == "1m":
-            # Nunca bloqueia: serve o histórico real já gravado e agenda backfill em segundo plano.
-            app.state.hub.ensure_recent_candles(symbol, 120)
+        # Consulta de leitura SOMENTE LOCAL: nunca agenda coleta ou backfill externo.
         frames = app.state.hub._frames(symbol, interval)
-        if interval != "1m" and len(frames) < 24:
-            app.state.hub.ensure_recent_candles(symbol, 120)
         if day:
             frames = [c for c in frames if session_day(c.open_time_ms) == day]
         now_ms = int(time.time() * 1000)
@@ -319,7 +325,12 @@ def build_app(
             "candle_status": candle_contract["candle_status"],
             "real_orders": 0,
             "live_execution": "DISABLED",
-            "source_note": "Candles da XGlobal. Histórico REST não é marcado como ao vivo.",
+            "source_note": "Candles locais armazenados. Coleta externa bloqueada pelo gate.",
+            "offline_mode": True,
+            "collection_blocked": True,
+            "data_available": bool(frames),
+            "last_candle_ms": int(frames[-1].open_time_ms) if frames else None,
+            "stale": (not frames) or (now_ms - int(frames[-1].open_time_ms) > 300_000),
             "candles": candle_dicts,
             "forming": app.state.hub.builders[symbol].snapshot_forming() if interval == "1m" else None,
         }

@@ -1143,16 +1143,30 @@ class Hub:
 
     def refresh_market_closed_if_stale(self, ttl_s: float = 30.0, force: bool = False) -> set[str]:
         """Atualiza metadados marketClosed da XGlobal (/symbols?slot=mybroker-8) com TTL curto."""
+        from .collection_gate import SourceCategory, create_async_http_client, get_gate
+
         now_m = time.monotonic()
         if not force and self._symbols_meta_ts and (now_m - self._symbols_meta_ts) < ttl_s:
+            return self.market_closed_symbols
+        if not get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "xglobal_symbols",
+            "refresh_market_closed_if_stale",
+            "service.Hub.refresh_market_closed_if_stale",
+        ).allowed:
+            self._symbols_meta_ts = now_m
             return self.market_closed_symbols
         if os.environ.get("TITAN_CONNECT", "1") != "1":
             self._symbols_meta_ts = now_m
             return self.market_closed_symbols
-        import httpx
 
         async def _fetch():
-            async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+            async with create_async_http_client(
+                category=SourceCategory.MARKET_DATA,
+                source="xglobal_symbols",
+                caller="service.Hub.refresh_market_closed_if_stale",
+                headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
+            ) as client:
                 return await fetch_symbols_metadata(client)
 
         try:
@@ -1167,16 +1181,30 @@ class Hub:
         return self.market_closed_symbols
 
     async def refresh_market_closed_async(self, force: bool = False, ttl_s: float = 30.0) -> set[str]:
+        from .collection_gate import SourceCategory, create_async_http_client, get_gate
+
         now_m = time.monotonic()
         if not force and self._symbols_meta_ts and (now_m - self._symbols_meta_ts) < ttl_s:
+            return self.market_closed_symbols
+        if not get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "xglobal_symbols",
+            "refresh_market_closed_async",
+            "service.Hub.refresh_market_closed_async",
+        ).allowed:
+            self._symbols_meta_ts = now_m
             return self.market_closed_symbols
         if os.environ.get("TITAN_CONNECT", "1") != "1":
             self._symbols_meta_ts = now_m
             return self.market_closed_symbols
-        import httpx
 
         try:
-            async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+            async with create_async_http_client(
+                category=SourceCategory.MARKET_DATA,
+                source="xglobal_symbols",
+                caller="service.Hub.refresh_market_closed_async",
+                headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
+            ) as client:
                 meta = await fetch_symbols_metadata(client)
             self._apply_symbols_meta(meta)
         except Exception as exc:
@@ -1305,7 +1333,17 @@ class Hub:
         self._audit_safely("llm_votes", {"symbol": symbol, "votes": [ollama, gemini]})
 
     async def backfill(self) -> None:
-        import httpx
+        from .collection_gate import SourceCategory, create_async_http_client, get_gate
+
+        decision = get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "xglobal_backfill",
+            "startup_backfill",
+            "service.Hub.backfill",
+        )
+        if not decision.allowed:
+            self._audit_safely("startup_backfill_blocked", {"reason": decision.reason, "authorization_id": decision.authorization_id})
+            return
 
         now = int(time.time() * 1000)
         start = now - 12 * 3_600_000
@@ -1316,7 +1354,12 @@ class Hub:
             "startup_backfill_started",
             {"symbols_count": len(ASSETS), "interval": "1m", "start_ms": start, "end_ms": now},
         )
-        async with httpx.AsyncClient(headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}) as client:
+        async with create_async_http_client(
+            category=SourceCategory.MARKET_DATA,
+            source="xglobal_backfill",
+            caller="service.Hub.backfill",
+            headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
+        ) as client:
             for symbol in ASSETS:
                 try:
                     candles = await fetch_candles_windowed(client, symbol, "1m", start, now)
@@ -1397,7 +1440,17 @@ class Hub:
         return count
 
     def request_candle_backfill(self, symbol: str) -> bool:
-        """Agenda backfill real em segundo plano. Retorna True se há/foi agendado um."""
+        """Agenda backfill real em segundo plano somente se o gate autorizar MARKET_DATA."""
+        from .collection_gate import SourceCategory, get_gate
+
+        decision = get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "xglobal_backfill_ondemand",
+            "request_candle_backfill",
+            "service.Hub.request_candle_backfill",
+        )
+        if not decision.allowed:
+            return False
         if os.environ.get("TITAN_CONNECT", "1") != "1":
             return False
         inflight = getattr(self, "_candle_backfill_inflight", None)
@@ -1424,7 +1477,19 @@ class Hub:
         return True
 
     async def _backfill_symbol(self, symbol: str) -> None:
-        import httpx
+        from .collection_gate import SourceCategory, create_async_http_client, get_gate
+
+        decision = get_gate().authorize(
+            SourceCategory.MARKET_DATA,
+            "xglobal_backfill_ondemand",
+            "_backfill_symbol",
+            "service.Hub._backfill_symbol",
+        )
+        if not decision.allowed:
+            inflight = getattr(self, "_candle_backfill_inflight", None)
+            if inflight is not None:
+                inflight.discard(symbol)
+            return
 
         ok = False
         now = int(time.time() * 1000)
@@ -1433,7 +1498,10 @@ class Hub:
         fetched = 0
         self._audit_safely("backfill_started", {"symbol": symbol, "interval": "1m", "start_ms": start, "end_ms": now})
         try:
-            async with httpx.AsyncClient(
+            async with create_async_http_client(
+                category=SourceCategory.MARKET_DATA,
+                source="xglobal_backfill_ondemand",
+                caller="service.Hub._backfill_symbol",
                 headers={"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"},
                 timeout=CANDLE_BACKFILL_TIMEOUT_S,
             ) as client:
@@ -1578,9 +1646,10 @@ class Hub:
         base = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
         if not base:
             return
+        from .collection_gate import SourceCategory, create_async_http_client
+
         url = base + "/healthz"
         log = logging.getLogger("titan.keepalive")
-        import httpx
 
         while not self._stop_scan:
             try:
@@ -1590,7 +1659,13 @@ class Hub:
             if self._stop_scan:
                 return
             try:
-                async with httpx.AsyncClient(timeout=5.0) as client:
+                async with create_async_http_client(
+                    category=SourceCategory.SELF_HEALTHCHECK,
+                    source="self_keepalive",
+                    caller="service.Hub.keep_alive",
+                    url=url,
+                    timeout=5.0,
+                ) as client:
                     await client.get(url)
             except Exception as exc:
                 log.info("keep-alive não alcançou o próprio /healthz (%s)", type(exc).__name__)
@@ -1604,9 +1679,25 @@ class Hub:
         if is_keepalive_enabled():
             ping = asyncio.create_task(self.keep_alive(), name="titan-keepalive")
         self._keepalive_task = ping
+        from .collection_gate import SourceCategory, get_gate
+
         try:
-            if os.environ.get("TITAN_CONNECT", "1") == "1":
-                feed = asyncio.create_task(self._feed())
+            if (
+                os.environ.get("TITAN_CONNECT", "1") == "1"
+                and get_gate().authorize(
+                    SourceCategory.MARKET_DATA,
+                    "xglobal_feed",
+                    "hub_boot_feed",
+                    "service.Hub.boot",
+                ).allowed
+            ):
+                feed = get_gate().start_named_task(
+                    "titan-xglobal-feed",
+                    lambda _epoch: self._feed(),
+                    category=SourceCategory.MARKET_DATA,
+                    source="xglobal_feed",
+                    caller="service.Hub.boot",
+                )
             await self.scan_forever()
         except Exception as exc:
             self.boot_error = repr(exc)

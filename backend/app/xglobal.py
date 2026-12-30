@@ -7,9 +7,10 @@ import json
 import math
 import time
 from numbers import Integral
+from typing import Any
 from urllib.parse import urlencode, urlparse
 
-import httpx
+from .collection_gate import SourceCategory, connect_websocket, get_gate
 
 from .candles import Candle, check_integrity
 from .protocol import INTERVAL_MS
@@ -137,7 +138,7 @@ def rest_candle(row: dict, symbol: str, interval: str, received_at_ms: int) -> C
 
 
 async def fetch_candles(
-    client: httpx.AsyncClient,
+    client: Any,
     symbol: str,
     interval: str,
     start_ms: int,
@@ -156,6 +157,13 @@ async def fetch_candles(
         "endTime": int(end_ms),
     }
     guard_rest(CANDLES_URL)
+    get_gate().require_operation(
+        SourceCategory.MARKET_DATA,
+        "xglobal_rest",
+        "fetch_candles",
+        "xglobal.fetch_candles",
+        url=CANDLES_URL,
+    )
     response = await client.get(CANDLES_URL, params=params, timeout=30)
     received = int(time.time() * 1000)
     if response.status_code == 401:
@@ -179,9 +187,16 @@ async def fetch_candles(
     return candles
 
 
-async def fetch_symbols_metadata(client: httpx.AsyncClient) -> dict[str, dict]:
+async def fetch_symbols_metadata(client: Any) -> dict[str, dict]:
     """Busca metadados públicos dos ativos na XGlobal (/symbols?slot=mybroker-8), incluindo marketClosed."""
     guard_rest(SYMBOLS_URL)
+    get_gate().require_operation(
+        SourceCategory.MARKET_DATA,
+        "xglobal_symbols",
+        "fetch_symbols_metadata",
+        "xglobal.fetch_symbols_metadata",
+        url=SYMBOLS_URL,
+    )
     response = await client.get(SYMBOLS_URL, params={"slot": SLOT}, timeout=15)
     if response.status_code == 401:
         raise SafetyError("401 no agregador — sem tentativa de contorno")
@@ -227,50 +242,90 @@ class XGlobalSocket:
         self._stop.set()
 
     async def run(self) -> None:
-        import websockets
-
+        gate = get_gate()
+        gate.register_revocation_event(self._stop)
         delay = 1.0
-        while not self._stop.is_set():
-            try:
-                self.on_status("CONECTANDO")
-                async with websockets.connect(
-                    self.url,
-                    open_timeout=15,
-                    ping_interval=20,
-                    ping_timeout=20,
-                    max_size=2**20,
-                ) as ws:
-                    self.connected = True
-                    delay = 1.0
-                    self.on_status("CONECTADO")
-                    for symbol in self.symbols:
-                        await ws.send(subscribe_payload(symbol))
-                    self.last_price_monotonic = time.monotonic()
-                    while not self._stop.is_set():
-                        try:
-                            raw = await asyncio.wait_for(ws.recv(), timeout=5)
-                        except asyncio.TimeoutError:
-                            if time.monotonic() - self.last_price_monotonic > 45:
-                                raise TimeoutError("watchdog 45s sem preço")
-                            continue
-                        parsed = parse_ws_message(raw if isinstance(raw, str) else raw.decode())
-                        if not parsed:
-                            continue
-                        if parsed["kind"] == "price":
-                            self.last_price_monotonic = time.monotonic()
-                            self.on_price(parsed, int(time.time() * 1000))
-                        elif parsed["kind"] == "error":
-                            self.last_error = parsed.get("message") or ""
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.connected = False
-                self.last_error = type(exc).__name__
-                self.on_status("RECONECTANDO")
-                try:
-                    await asyncio.wait_for(self._stop.wait(), timeout=delay)
+        try:
+            while not self._stop.is_set():
+                decision = gate.authorize(
+                    SourceCategory.MARKET_DATA,
+                    "xglobal_ws",
+                    "ws_connect_or_reconnect",
+                    "xglobal.XGlobalSocket.run",
+                    url=self.url,
+                )
+                if not decision.allowed:
+                    self.connected = False
+                    self.last_error = decision.reason
+                    self.on_status("BLOQUEADO")
                     return
-                except asyncio.TimeoutError:
-                    delay = min(delay * 2, 30)
-        self.connected = False
-        self.on_status("PARADO")
+                epoch = decision.epoch
+                try:
+                    self.on_status("CONECTANDO")
+                    async with connect_websocket(
+                        self.url,
+                        category=SourceCategory.MARKET_DATA,
+                        source="xglobal_ws",
+                        caller="xglobal.XGlobalSocket.run",
+                        gate=gate,
+                        epoch=epoch,
+                        open_timeout=15,
+                        ping_interval=20,
+                        ping_timeout=20,
+                        max_size=2**20,
+                    ) as ws:
+                        self.connected = True
+                        delay = 1.0
+                        self.on_status("CONECTADO")
+                        for symbol in self.symbols:
+                            gate.require_operation(
+                                SourceCategory.MARKET_DATA,
+                                "xglobal_ws",
+                                "ws_subscribe",
+                                "xglobal.XGlobalSocket.run",
+                                epoch=epoch,
+                                url=self.url,
+                            )
+                            await ws.send(subscribe_payload(symbol))
+                        self.last_price_monotonic = time.monotonic()
+                        while not self._stop.is_set() and gate.is_epoch_valid(epoch):
+                            try:
+                                raw = await asyncio.wait_for(ws.recv(), timeout=5)
+                            except asyncio.TimeoutError:
+                                if time.monotonic() - self.last_price_monotonic > 45:
+                                    raise TimeoutError("watchdog 45s sem preço")
+                                continue
+                            if not gate.is_epoch_valid(epoch):
+                                break
+                            parsed = parse_ws_message(raw if isinstance(raw, str) else raw.decode())
+                            if not parsed:
+                                continue
+                            if parsed["kind"] == "price":
+                                self.last_price_monotonic = time.monotonic()
+                                self.on_price(parsed, int(time.time() * 1000))
+                            elif parsed["kind"] == "error":
+                                self.last_error = parsed.get("message") or ""
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.connected = False
+                    self.last_error = type(exc).__name__
+                    if not gate.authorize(
+                        SourceCategory.MARKET_DATA,
+                        "xglobal_ws",
+                        "ws_reconnect_check",
+                        "xglobal.XGlobalSocket.run",
+                        url=self.url,
+                    ).allowed:
+                        self.on_status("BLOQUEADO")
+                        return
+                    self.on_status("RECONECTANDO")
+                    try:
+                        await asyncio.wait_for(self._stop.wait(), timeout=delay)
+                        return
+                    except asyncio.TimeoutError:
+                        delay = min(delay * 2, 30)
+        finally:
+            gate.unregister_revocation_event(self._stop)
+            self.connected = False
+            self.on_status("PARADO")

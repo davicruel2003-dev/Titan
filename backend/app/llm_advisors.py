@@ -113,11 +113,17 @@ async def ask_ollama(prompt: str, gate: AdvisorGate, minute_key: str) -> dict:
         return {"member": "ollama", "direction": "AGUARDAR", "probability": 0.5, "rationale": "Ollama desligado", "weight": 0.0, "ok": False}
     if not gate.allow_ollama(minute_key):
         return {"member": "ollama", "direction": "AGUARDAR", "probability": 0.5, "rationale": "limite local de 4 chamadas por minuto", "weight": 0.0, "ok": False}
-    import httpx
+    from .collection_gate import SourceCategory, create_async_http_client
 
     model = os.environ.get("OLLAMA_MODEL", "qwen2.5:0.5b")
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with create_async_http_client(
+            category=SourceCategory.EXTERNAL_AUXILIARY,
+            source="ollama_advisor",
+            caller="llm_advisors.ask_ollama",
+            url="http://127.0.0.1:11434/api/chat",
+            timeout=20,
+        ) as client:
             response = await client.post(
                 "http://127.0.0.1:11434/api/chat",
                 json={
@@ -142,12 +148,18 @@ async def ask_gemini_free(prompt: str, gate: AdvisorGate, day_key: str, now_ms: 
         return {"member": "gemini_free", "direction": "AGUARDAR", "probability": 0.5, "rationale": "sem chave gratuita — desligado", "weight": 0.0, "ok": False}
     if not gate.allow_gemini(day_key, now_ms):
         return {"member": "gemini_free", "direction": "AGUARDAR", "probability": 0.5, "rationale": "limite diário gratuito atingido", "weight": 0.0, "ok": False}
-    import httpx
+    from .collection_gate import SourceCategory, create_async_http_client
 
     model = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with create_async_http_client(
+            category=SourceCategory.EXTERNAL_AUXILIARY,
+            source="gemini_advisor",
+            caller="llm_advisors.ask_gemini_free",
+            url=url,
+            timeout=20,
+        ) as client:
             response = await client.post(
                 url,
                 headers={"x-goog-api-key": key, "Content-Type": "application/json"},

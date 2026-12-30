@@ -13,7 +13,7 @@ import os
 import time
 from typing import Any
 
-import httpx
+from .collection_gate import IngestionType, SourceCategory, create_async_http_client, get_gate
 
 from .safety import ASSETS
 
@@ -29,11 +29,19 @@ LAST_REST_RX: dict[str, int] = {}
 
 
 def xglobal_rest_feed_enabled() -> bool:
-    """Ligado fora de pytest. Pode ser desligado com TITAN_XGLOBAL_REST_FEED=0."""
+    """Fail-closed: depende de autorização explícita do gate central para MARKET_DATA."""
     if "PYTEST_CURRENT_TEST" in os.environ:
         return False
-    flag = os.environ.get("TITAN_XGLOBAL_REST_FEED", "1").strip().lower()
-    return flag not in {"0", "off", "false", "no"}
+    decision = get_gate().authorize(
+        SourceCategory.MARKET_DATA,
+        "xglobal_rest_feed",
+        "check_enabled",
+        "xglobal_rest_feed.xglobal_rest_feed_enabled",
+    )
+    if not decision.allowed:
+        return False
+    flag = os.environ.get("TITAN_XGLOBAL_REST_FEED", "0").strip().lower()
+    return flag in {"1", "on", "true", "yes"}
 
 
 def rest_feed_fresh(symbol: str, now_ms: int) -> bool:
@@ -53,8 +61,25 @@ async def poll_xglobal_rest_candles(store: Any, *, now_ms: int | None = None, lo
         "symbols": {},
         "inserted": 0,
     }
+    decision = get_gate().authorize(
+        SourceCategory.MARKET_DATA,
+        "xglobal_rest_feed",
+        "poll_xglobal_rest_candles",
+        "xglobal_rest_feed.poll_xglobal_rest_candles",
+    )
+    if not decision.allowed:
+        report["enabled"] = False
+        report["blocked"] = True
+        report["reason"] = decision.reason
+        report["authorization_id"] = decision.authorization_id
+        return report
     headers = {"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}
-    async with httpx.AsyncClient(headers=headers) as client:
+    async with create_async_http_client(
+        category=SourceCategory.MARKET_DATA,
+        source="xglobal_rest_feed",
+        caller="xglobal_rest_feed.poll_xglobal_rest_candles",
+        headers=headers,
+    ) as client:
         for symbol in ASSETS:
             window = INITIAL_LOOKBACK_MS if lookback_ms is None else lookback_ms
             start_ms = now_ms - int(window)
@@ -73,7 +98,7 @@ async def poll_xglobal_rest_candles(store: Any, *, now_ms: int | None = None, lo
                 if not str(candle.symbol).upper().endswith(".OTC"):
                     continue
                 closed += 1
-                inserted += int(bool(store.insert_candle(candle)))
+                inserted += int(bool(store.insert_candle(candle, authorization_id=decision.authorization_id, ingest_path="xglobal_rest_feed", ingestion_type=IngestionType.TITAN_COLLECTION)))
             if closed:
                 LAST_REST_RX[symbol] = int(time.time() * 1000)
             report["symbols"][symbol] = {
