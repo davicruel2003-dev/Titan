@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -536,14 +537,18 @@ def build_router() -> APIRouter:
             "bridge_routes.post_candles",
         )
         if not decision.allowed:
-            gate.record_bridge_attempt(
-                client_ip=client_ip,
-                body_bytes=len(raw),
-                declared_candles=declared_candles,
-                status_code=423,
-                reason=decision.reason,
-                authorization_id=decision.authorization_id,
-            )
+            # Falha no registro da tentativa nunca libera a ingestão: a recusa 423 é mantida.
+            try:
+                gate.record_bridge_attempt(
+                    client_ip=client_ip,
+                    body_bytes=len(raw),
+                    declared_candles=declared_candles,
+                    status_code=423,
+                    reason=decision.reason,
+                    authorization_id=decision.authorization_id,
+                )
+            except Exception:
+                logging.getLogger("titan.bridge").warning("titan_bridge_attempt audit_failed; ingest continua bloqueada")
             return JSONResponse(
                 status_code=423,
                 content={
@@ -588,6 +593,47 @@ def build_router() -> APIRouter:
             _scan_forbidden_candles(body)
         except Rejected as exc:
             return _error(exc)
+        # Recebimento externo de payouts pela ponte também grava bridge_asset_flags:
+        # mesma política fail-closed de POST /candles enquanto a coleta estiver bloqueada.
+        from .collection_gate import SourceCategory, get_gate
+
+        raw_len = len(await request.body())
+        client_ip = request.client.host if request.client else "unknown"
+        declared = None
+        if isinstance(body, dict):
+            for key in ("payouts", "assets"):
+                if isinstance(body.get(key), list):
+                    declared = len(body[key])
+            if declared is None:
+                declared = 1
+        gate = get_gate()
+        decision = gate.authorize(
+            SourceCategory.MARKET_DATA,
+            "bridge_post_payouts",
+            "bridge_ingest",
+            "bridge_routes.post_payouts",
+        )
+        if not decision.allowed:
+            try:
+                gate.record_bridge_attempt(
+                    client_ip=client_ip,
+                    body_bytes=raw_len,
+                    declared_candles=declared,
+                    status_code=423,
+                    reason=decision.reason,
+                    authorization_id=decision.authorization_id,
+                )
+            except Exception:
+                logging.getLogger("titan.bridge").warning("titan_bridge_attempt audit_failed; ingest de payouts continua bloqueada")
+            return JSONResponse(
+                status_code=423,
+                content={
+                    "ok": False,
+                    "reason": "BRIDGE_INGEST_BLOCKED",
+                    "authorization_id": decision.authorization_id,
+                    **SAFETY,
+                },
+            )
         hub = getattr(request.app.state, "hub", None)
         if hub is None:
             return JSONResponse(status_code=503, content={"ok": False, "reason": "STORE_UNAVAILABLE", **SAFETY})

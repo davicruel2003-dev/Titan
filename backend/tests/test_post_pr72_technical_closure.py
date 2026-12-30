@@ -335,6 +335,7 @@ def test_candle_window_coverage_flags_invalid_ohlc_and_incomplete_candles_as_agu
     assert "INCOMPLETE_CANDLE" in cov["gate_reasons"]
 
 
+
 def test_fetch_candles_windowed_timeout_and_hub_backfill_incomplete_audit(monkeypatch, tmp_path: Path) -> None:
     async def slow_fetch(client, symbol: str, interval: str, s: int, e: int):
         await asyncio.sleep(0.2)
@@ -353,33 +354,51 @@ def test_fetch_candles_windowed_timeout_and_hub_backfill_incomplete_audit(monkey
             )
         )
 
-    # Hub.backfill com resposta parcial do provedor deve auditar coverage_complete=False e decision='AGUARDAR'
+    # Novo contrato: Hub.backfill bloqueado não consulta provedor nem grava candles.
     store = Store(tmp_path / "hub-backfill.db")
     try:
         hub = service_module.Hub(store)
         monkeypatch.setattr(service_module, "ASSETS", ("BTCUSDT.OTC",))
+        called = []
 
         async def partial_windowed(client, symbol: str, interval: str, s: int, e: int):
+            called.append(symbol)
             bar_ms = INTERVAL_MS["1m"]
             first = ((s + bar_ms - 1) // bar_ms) * bar_ms
             return [_make_candle(first + i * bar_ms, symbol=symbol, interval="1m") for i in range(5)]
 
         monkeypatch.setattr(service_module, "fetch_candles_windowed", partial_windowed)
         asyncio.run(hub.backfill())
+        assert called == []
+        assert store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0] == 0
+        blocked = store._conn.execute(
+            "SELECT kind FROM audit WHERE kind = 'startup_backfill_blocked'"
+        ).fetchall()
+        assert len(blocked) >= 1
+
+        # Cobertura da auditoria de cobertura incompleta preservada com autorização explícita
+        # somente de teste isolado (mock local, sem rede), revogada ao final.
+        from app.collection_gate import SourceCategory, get_gate
+
+        gate = get_gate()
+        gate.grant_for_isolated_test(SourceCategory.MARKET_DATA)
+        try:
+            asyncio.run(hub.backfill())
+        finally:
+            gate.revoke_sync(reason="isolated_test_grant_end")
+        assert called == ["BTCUSDT.OTC"]
         rows = store._conn.execute(
             "SELECT kind, payload_json FROM audit WHERE kind = 'startup_backfill_symbol_completed'"
         ).fetchall()
         assert len(rows) == 1
         assert '"coverage_complete": false' in rows[0][1] or '"coverage_complete":false' in rows[0][1]
         assert '"decision": "AGUARDAR"' in rows[0][1] or '"decision":"AGUARDAR"' in rows[0][1]
+        # Após revogar, volta a bloquear.
+        called.clear()
+        asyncio.run(hub.backfill())
+        assert called == []
     finally:
         store.close()
-
-
-# =============================================================================
-# FASE 2 — INTEGRAÇÃO ARQUITETURAL DO NEON PERSISTENCE GUARD EM main.py
-# =============================================================================
-
 
 def test_main_startup_local_sqlite_independent_when_database_url_unset(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)

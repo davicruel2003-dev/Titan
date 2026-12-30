@@ -540,30 +540,32 @@ class MethodDiscovery:
             "method_discovery.MethodDiscovery.poll_and_score",
         )
         if not decision.allowed:
+            # Coleta bloqueada: nenhuma requisição externa, mas o processamento interno
+            # sobre candles já armazenados continua (separação coleta x processamento).
             report["blocked"] = True
             report["reason"] = decision.reason
             report["authorization_id"] = decision.authorization_id
-            return report
-        headers = {"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}
-        async with create_async_http_client(
-            category=SourceCategory.MARKET_DATA,
-            source="xglobal_method_discovery",
-            caller="method_discovery.MethodDiscovery.poll_and_score",
-            headers=headers,
-            timeout=20,
-        ) as client:
-            jobs = [(s, "otc", iv) for s in OTC_ASSETS for iv in INTERVALS]
-            jobs += [(s, REAL_MARKET[s], iv) for s in REAL_ASSETS for iv in INTERVALS]
-            for symbol, market, interval in jobs:
-                start = now_ms - LOOKBACK_MS[interval]
-                report["requests"] += 1
-                try:
-                    candles = await _fetch(client, symbol, market, interval, start, now_ms)
-                except Exception as exc:
-                    report["errors"].append(f"{symbol}:{interval}:{type(exc).__name__}")
-                    continue
-                report["fetched"] += len(candles)
-                report["inserted"] += self._store(symbol, interval, candles)
+        else:
+            headers = {"User-Agent": "TitanVisionAI/1.0", "Accept": "application/json"}
+            async with create_async_http_client(
+                category=SourceCategory.MARKET_DATA,
+                source="xglobal_method_discovery",
+                caller="method_discovery.MethodDiscovery.poll_and_score",
+                headers=headers,
+                timeout=20,
+            ) as client:
+                jobs = [(s, "otc", iv) for s in OTC_ASSETS for iv in INTERVALS]
+                jobs += [(s, REAL_MARKET[s], iv) for s in REAL_ASSETS for iv in INTERVALS]
+                for symbol, market, interval in jobs:
+                    start = now_ms - LOOKBACK_MS[interval]
+                    report["requests"] += 1
+                    try:
+                        candles = await _fetch(client, symbol, market, interval, start, now_ms)
+                    except Exception as exc:
+                        report["errors"].append(f"{symbol}:{interval}:{type(exc).__name__}")
+                        continue
+                    report["fetched"] += len(candles)
+                    report["inserted"] += self._store(symbol, interval, candles)
         self.score_new()
         self.record_ledger(now_ms)
         self.settle_ledger(now_ms)

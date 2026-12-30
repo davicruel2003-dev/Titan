@@ -53,9 +53,51 @@ def _candles(n=40, base=1.0, step=0.001, start=BASE_T):
     return out
 
 
+class _Seeded:
+    """Resultado da semeadura local direta (caminho de leitura armazenada)."""
+
+    def __init__(self, body):
+        self.status_code = 200
+        self._body = body
+        self.text = str(body)
+
+    def json(self):
+        return self._body
+
+
+def _flags_count(store):
+    with store._lock:
+        exists = store._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='bridge_asset_flags'"
+        ).fetchone()
+        if not exists:
+            return 0
+        return store._conn.execute("SELECT COUNT(*) FROM bridge_asset_flags").fetchone()[0]
+
+
+def _assert_bridge_locked(client, body):
+    """Contrato novo: POST autenticado -> 423 sem persistir; sem autenticação -> 401."""
+    store = client.app_ref.state.hub.store
+    before_c = _count(store)
+    before_f = _flags_count(store)
+    unauth = client.post("/api/bridge/candles", json=body)
+    assert unauth.status_code == 401, unauth.text
+    locked = client.post("/api/bridge/candles", json=body, headers=_basic())
+    assert locked.status_code == 423, locked.text
+    assert locked.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    assert _count(store) == before_c
+    assert _flags_count(store) == before_f
+    return locked
+
+
 def _ingest(client, symbol, candles=None, closed=False, interval="1m"):
+    """Prova o bloqueio HTTP e semeia o armazenamento local diretamente (sem abrir a ponte)."""
+    from app.all_assets_scanner import ingest_bridge_candles
+
     body = {"symbol": symbol, "interval": interval, "marketClosed": closed, "candles": candles if candles is not None else _candles()}
-    return client.post("/api/bridge/candles", json=body, headers=_basic())
+    _assert_bridge_locked(client, body)
+    store = client.app_ref.state.hub.store
+    return _Seeded(ingest_bridge_candles(store, body, ingest_path="isolated_test_local_seed"))
 
 
 def _samples(store, symbol, wins, losses, method="engine_a", regime="TREND"):
@@ -97,11 +139,14 @@ def test_bridge_requires_auth(client):
 
 
 def test_ingest_18_distinct_assets_no_cap(client):
-    r = client.post("/api/bridge/candles", headers=_basic(), json={
+    from app.all_assets_scanner import ingest_bridge_candles
+
+    payload = {
         "assets": [{"symbol": s, "marketClosed": False, "candles": _candles(base=1.0 + k)} for k, s in enumerate(SYMBOLS)]
-    })
-    assert r.status_code == 200, r.text
-    body = r.json()
+    }
+    _assert_bridge_locked(client, payload)
+    # Cobertura da lógica de ingestão preservada por semeadura local direta (ponte continua fechada).
+    body = ingest_bridge_candles(client.app_ref.state.hub.store, payload, ingest_path="isolated_test_local_seed")
     assert body["distinct_assets_accepted"] == len(SYMBOLS) == 18
     assert body["inserted"] == 18 * 40
     assert body["rejected_symbols"] == []
@@ -168,17 +213,54 @@ def test_cross_asset_isolation(client):
 
 
 def test_invalid_symbols_and_bad_candles_rejected(client):
-    r = _ingest(client, "<script>alert(1)</script>")
-    assert r.status_code == 403  # texto com padrão de código é bloqueado pela ponte
+    from app.all_assets_scanner import IngestRejected, ingest_bridge_candles
+
+    store = client.app_ref.state.hub.store
+    r = client.post("/api/bridge/candles", headers=_basic(),
+                    json={"symbol": "<script>alert(1)</script>", "interval": "1m", "candles": _candles()})
+    assert r.status_code == 403  # texto com padrão de código é bloqueado pela ponte antes do gate
+    # Símbolo inválido: HTTP bloqueado (423); a rejeição SYMBOL_INVALID continua coberta na ingestão local.
     r = _ingest(client, "../etc")
-    assert r.status_code == 200
     assert r.json()["rejected_symbols"][0]["reason"] == "SYMBOL_INVALID"
     bad = _candles(3)
     bad[1]["high"] = 0.0001
     r = _ingest(client, "AUDUSD.OTC", candles=bad).json()
     assert r["rejected_candles"] == 1 and r["inserted"] == 2
-    assert client.post("/api/bridge/candles", json={"assets": []}, headers=_basic()).status_code == 400
+    # Lista vazia: HTTP bloqueado (423) antes da validação; ASSETS_INVALID continua coberto localmente.
+    _assert_bridge_locked(client, {"assets": []})
+    with pytest.raises(IngestRejected) as exc:
+        ingest_bridge_candles(store, {"assets": []})
+    assert exc.value.reason == "ASSETS_INVALID"
     assert client.post("/api/bridge/candles", json={"symbol": "AUDUSD.OTC", "place_order": True, "candles": []}, headers=_basic()).status_code == 403
+
+
+def test_bridge_locked_attempt_logged_without_payload_and_audit_failure_keeps_lock(client, monkeypatch):
+    """Tentativa bloqueada é registrada sem conteúdo do payload; falha no registro não libera ingestão."""
+    from app.collection_gate import get_gate
+
+    store = client.app_ref.state.hub.store
+    marker = 1.23456789
+    payload = {"symbol": "NZDUSD.OTC", "interval": "1m", "marketClosed": True,
+               "candles": [{"open_time_ms": BASE_T, "open": marker, "high": marker, "low": marker, "close": marker, "volume": 1}]}
+    gate = get_gate()
+    gate.clear_audit_for_tests()
+    locked = _assert_bridge_locked(client, payload)
+    assert locked.json()["authorization_id"].startswith("gate-")
+    entries = [e for e in gate.bridge_audit_log() if e["status_code"] == 423]
+    assert entries
+    for e in entries:
+        assert "candles" not in e and "symbol" not in e
+        assert "1.23456789" not in str(e) and "NZDUSD" not in str(e)
+        assert e["declared_candles"] == 1
+
+    def boom(**kwargs):
+        raise OSError("auditoria indisponível")
+
+    monkeypatch.setattr(gate, "record_bridge_attempt", boom)
+    r = client.post("/api/bridge/candles", json=payload, headers=_basic())
+    assert r.status_code == 423, r.text
+    assert _count(store) == 0
+    assert _flags_count(store) == 0
 
 
 def test_zero_candles_returns_aguardar_without_fabrication(client):

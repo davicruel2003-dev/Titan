@@ -70,15 +70,25 @@ def test_ws_forwards_each_price_tick(tmp_path, monkeypatch):
         assert app.state.hub._tick_listeners == []
 
 
+
 def test_chart_uses_xglobal_clock_and_direct_feed(tmp_path, monkeypatch):
+    """Novo contrato: gráfico sem feed WebSocket externo; stream e chamadas somente same-origin."""
     monkeypatch.setenv("APP_PASSWORD", "titan-test-secret")
     monkeypatch.setenv("TITAN_CONNECT", "0")
     app = build_app(Store(tmp_path / "chart.db"))
     token = base64.b64encode(b"titan:titan-test-secret").decode()
     with TestClient(app) as client:
         script = client.get("/static/app.js", headers={"Authorization": f"Basic {token}"}).text
-    assert 'wss://symbol-ws.mybrokerdev.com/ws?slot=mybroker-8' in script
-    assert "symbol.price.update" in script
+    assert "mybrokerdev.com" not in script
+    assert "XGLOBAL_WS" not in script
+    assert "wss://symbol-ws" not in script
+    feed_fn = script.split("function connectPriceFeed", 1)[1].split("\nfunction ", 1)[0]
+    assert "new WebSocket" not in feed_fn
+    assert "setTimeout" not in feed_fn  # nenhuma reconexão alternativa do feed externo
+    assert "window.location.host" in script.split("function streamUrl", 1)[1].split("\n}", 1)[0]
+    assert script.count("new WebSocket(") == 1
+    assert "new WebSocket(streamUrl())" in script
+    assert 'fetch("http' not in script and "fetch('http" not in script
     assert "Math.floor(Number(openMs) / 1000)" in script
     assert "EASE_MS = 200" in script
     assert '"USDJPY.OTC": 4' in script
@@ -90,7 +100,6 @@ def test_chart_uses_xglobal_clock_and_direct_feed(tmp_path, monkeypatch):
     ease = script.split("function easeTo", 1)[1].split("function paintChartTick", 1)[0]
     assert "setData" not in ease
     assert "liveSeries.update" in script
-
 
 def test_ws_missing_volume_is_rejected_before_candle_builder():
     import json

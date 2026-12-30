@@ -269,7 +269,19 @@ def test_scanner_exposes_profit_and_daily_per_asset(app_client):
         {"symbol": "EUR/USD", "category": "FOREX", "payout_pct": 90, "market_open": True, "candles": _candles()},
         {"symbol": "Bear Market", "category": "SYNTHETIC", "market_open": True, "candles": _candles(base_price=50.0)},
     ]
-    assert client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks}).status_code == 200
+    from app.all_assets_scanner import ingest_bridge_candles
+
+    # Ponte fechada: sem autenticação 401, autenticado 423 e nada persistido.
+    assert client.post("/api/bridge/candles", json={"assets": blocks}).status_code == 401
+    with store._lock:
+        candles_before_lock = store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0]
+    locked = client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks})
+    assert locked.status_code == 423 and locked.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    with store._lock:
+        assert store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0] == candles_before_lock
+    # Lógica downstream do scanner preservada por semeadura local direta (ponte não é aberta).
+    seeded = ingest_bridge_candles(store, {"assets": blocks}, ingest_path="isolated_test_local_seed")
+    assert seeded["ok"] is True
 
     from app.all_assets_scanner import canonical_symbol
     eur = canonical_symbol("EUR/USD")
@@ -481,7 +493,19 @@ def test_scanner_never_recommends_negative_profit_asset(app_client):
         {"symbol": "EUR/USD", "category": "FOREX", "payout_pct": 90, "market_open": True, "candles": _candles()},
         {"symbol": "Bear Market", "category": "SYNTHETIC", "market_open": True, "candles": _candles(base_price=50.0)},
     ]
-    assert client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks}).status_code == 200
+    from app.all_assets_scanner import ingest_bridge_candles
+
+    # Ponte fechada: sem autenticação 401, autenticado 423 e nada persistido.
+    assert client.post("/api/bridge/candles", json={"assets": blocks}).status_code == 401
+    with store._lock:
+        candles_before_lock = store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0]
+    locked = client.post("/api/bridge/candles", headers=_auth(), json={"assets": blocks})
+    assert locked.status_code == 423 and locked.json()["reason"] == "BRIDGE_INGEST_BLOCKED"
+    with store._lock:
+        assert store._conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0] == candles_before_lock
+    # Lógica downstream do scanner preservada por semeadura local direta (ponte não é aberta).
+    seeded = ingest_bridge_candles(store, {"assets": blocks}, ingest_path="isolated_test_local_seed")
+    assert seeded["ok"] is True
     from app.all_assets_scanner import canonical_symbol
     eur = canonical_symbol("EUR/USD")
     bear = canonical_symbol("Bear Market")

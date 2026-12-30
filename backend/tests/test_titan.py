@@ -217,45 +217,51 @@ def test_api_and_android_shell(tmp_path, monkeypatch):
     store.close()
 
 
+
 def test_reconnect_watchdog_parse_roundtrip():
+    """Novo contrato: XGlobalSocket.run não conecta nem reconecta; o parse local continua coberto."""
     async def scenario():
         from websockets.asyncio.server import serve
         import websockets
-        from app.xglobal import XGlobalSocket
+        from app.xglobal import XGlobalSocket, parse_ws_message
 
         seen = []
+        statuses = []
+        accepted = []
 
         async def handler(ws):
+            accepted.append(True)
             async for raw in ws:
-                msg = json.loads(raw)
-                if msg.get("action") == "subscribe":
-                    await ws.send(json.dumps({"type": "subscribed", "slot": "mybroker-8", "ticker": msg["pair"]}))
-                    await ws.send(json.dumps({
-                        "event": "symbol.price.update",
-                        "payload": {
-                            "pair": msg["pair"], "slot": "mybroker-8", "type": "otc", "time": 60_000,
-                            "openPrice": 1, "highPrice": 1.1, "lowPrice": 0.9, "closePrice": 1, "volume": 1,
-                        },
-                    }))
-                    await asyncio.sleep(0.2)
-                    return
+                await asyncio.sleep(0)
 
         server = await serve(handler, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         socket = XGlobalSocket(
             lambda micro, ts: seen.append(micro),
-            lambda status: None,
+            lambda status: statuses.append(status),
             url=f"ws://127.0.0.1:{port}",
             enforce_host=False,
         )
         socket.symbols = ["ADAUSDT.OTC"]
         task = asyncio.create_task(socket.run())
-        await asyncio.sleep(0.8)
-        socket.stop()
-        task.cancel()
+        await asyncio.wait_for(task, timeout=2)
         server.close()
         await server.wait_closed()
-        assert seen and seen[0]["symbol"] == "ADAUSDT.OTC"
+        assert accepted == []  # nenhuma conexão, nem local, nem reconexão
+        assert seen == []
+        assert socket.connected is False
+        assert "BLOQUEADO" in statuses
+
+        raw = json.dumps({
+            "event": "symbol.price.update",
+            "payload": {
+                "pair": "ADAUSDT.OTC", "slot": "mybroker-8", "type": "otc", "time": 60_000,
+                "openPrice": 1, "highPrice": 1.1, "lowPrice": 0.9, "closePrice": 1, "volume": 1,
+            },
+        })
+        parsed = parse_ws_message(raw)
+        assert parsed["kind"] == "price" and parsed["symbol"] == "ADAUSDT.OTC"
+        assert parse_ws_message(json.dumps({"type": "subscribed", "slot": "mybroker-8", "ticker": "ADAUSDT.OTC"}))["kind"] == "subscribed"
         assert websockets.__version__
 
     asyncio.run(scenario())
@@ -957,8 +963,10 @@ def test_frames_never_promotes_persisted_incomplete_or_invalid_candles():
     assert [item.open_time_ms for item in frames] == [start]
 
 
+
 def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, monkeypatch):
     from app import service as service_module
+    from app.collection_gate import SourceCategory, get_gate
 
     store = Store(tmp_path / "backfill-proof.db")
     hub = object.__new__(Hub)
@@ -985,14 +993,29 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
         )
         for i in range(120)
     ]
+    calls = []
 
     async def fake_fetch_candles(client, symbol, interval, start_ms, end_ms):
+        calls.append(symbol)
         assert symbol == "BTCUSDT.OTC"
         assert interval == "1m"
         return candles
 
     monkeypatch.setattr(service_module, "fetch_candles", fake_fetch_candles)
+    # Bloqueado por padrão: não busca, não persiste, libera inflight.
     asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+    assert calls == []
+    assert store.recent_candles("BTCUSDT.OTC", "1m", 120) == []
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
+
+    # Persistência e auditoria do backfill preservadas com autorização explícita só de teste isolado.
+    gate = get_gate()
+    hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
+    gate.grant_for_isolated_test(SourceCategory.MARKET_DATA)
+    try:
+        asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+    finally:
+        gate.revoke_sync(reason="isolated_test_grant_end")
 
     tail = store.recent_candles("BTCUSDT.OTC", "1m", 120)
     assert len(tail) == 120
@@ -1009,7 +1032,6 @@ def test_backfill_persists_rest_history_and_audits_continuous_tail(tmp_path, mon
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" not in hub._candle_backfill_failed_at
     store.close()
-
 
 def test_live_probability_scoring_runs_with_auto_disabled(tmp_path, monkeypatch):
     store = Store(tmp_path / "live-score.db")
@@ -1128,13 +1150,17 @@ def test_live_probability_cache_is_cleared_when_history_becomes_insufficient(tmp
     assert hub._prob_cache == {}
     store.close()
 
+
 def test_backfill_failure_audit_cannot_mask_original_error(tmp_path, monkeypatch):
     import app.service as service
+    from app.collection_gate import SourceCategory, get_gate
 
     store = Store(tmp_path / "backfill-audit.db")
     hub = Hub(store)
+    calls = []
 
     async def fail_fetch(*args, **kwargs):
+        calls.append(True)
         raise RuntimeError("feed indisponível")
 
     def fail_audit(*args, **kwargs):
@@ -1144,8 +1170,21 @@ def test_backfill_failure_audit_cannot_mask_original_error(tmp_path, monkeypatch
     monkeypatch.setattr(store, "audit", fail_audit)
     hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
 
+    # Bloqueado: não tenta o feed e libera inflight.
     asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+    assert calls == []
+    assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
 
+    # Falha de auditoria não mascara o erro original: preservado sob autorização só de teste isolado.
+    gate = get_gate()
+    hub._candle_backfill_inflight = {"BTCUSDT.OTC"}
+    gate.grant_for_isolated_test(SourceCategory.MARKET_DATA)
+    try:
+        asyncio.run(hub._backfill_symbol("BTCUSDT.OTC"))
+    finally:
+        gate.revoke_sync(reason="isolated_test_grant_end")
+
+    assert calls == [True]
     assert "BTCUSDT.OTC" not in hub._candle_backfill_inflight
     assert "BTCUSDT.OTC" in hub._candle_backfill_failed_at
     store.close()
